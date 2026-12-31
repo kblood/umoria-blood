@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_app
+
+priv fn game() -> umoria_core.GameState {
+    umoria_core.new_game(42, 0, 0, "Tester", .ClassicMoria, .Tiles2D, .ArrowsNumpad)
+}
+
+priv fn refused(args: Vec<str>) -> bool {
+    try {
+        let _ = parse_args(args)?
+        false
+    } catch { Usage { .. } => true }
+}
+
+test "no arguments give the documented defaults" {
+    let c = parse_args([])?
+    assert c.mode.is_none() && c.seed == 42 && c.width == 960 && c.height == 600
+    assert c.save == "umoria_save.txt" && c.assets == "assets" && c.name == "Adventurer"
+    let gs = provide { std.sys.MemFs } { start_game(c, false)? }
+    assert gs.screen == .Title && gs.render_mode == .Tiles2D && gs.controls == .ArrowsNumpad
+}
+
+test "options are read, and the 3D view defaults to WASD" {
+    let c = parse_args(["--mode", "3d", "--gen", "cavern", "--depth", "2", "--seed", "77", "--name", "Åse"])?
+    let gs = provide { std.sys.MemFs } { start_game(c, false)? }
+    assert gs.screen == .Playing && gs.dungeon.level == 2 && gs.world_gen == .CavernBsp
+    // Seed 77 arrives with a wall to the north.
+    assert gs.dungeon.get_tile(gs.player.pos.step(gs.player.facing)).is_open()
+    assert gs.render_mode == .FirstPerson3D && gs.controls == .Wasd3D && gs.player.name == "Åse"
+}
+
+test "bad command lines are refused" {
+    assert refused(["--mode"])
+    assert refused(["--mode", "4d"])
+    assert refused(["--race", "8"])
+    assert refused(["--class", "6"])
+    assert refused(["--seed", "4294967296"])
+    assert refused(["--depth", "-1"])
+    assert refused(["--width", "0"])
+    assert refused(["--bogus", "1"])
+    assert refused(["stray"])
+}
+
+test "start and end screens answer Enter, Space, Escape and q" {
+    let gs = game()
+    let screens: Vec<umoria_core.UiScreen> = [.Title, .Death, .Victory]
+    for s in screens {
+        gs.screen = s
+        assert command_for(gs, umoria_input.KeyInput.new(.Enter)) == .Play(.Confirm)
+        assert command_for(gs, umoria_input.KeyInput.new(.Space)) == .Play(.Confirm)
+        assert command_for(gs, umoria_input.KeyInput.new(.Escape)) == .Play(.Quit)
+        assert command_for(gs, umoria_input.KeyInput.new(.Char('q'))) == .Play(.Quit)
+        assert command_for(gs, umoria_input.KeyInput.new(.F1)) == .Play(.SetRenderMode(.Ascii))
+    }
+}
+
+test "Shift is dropped from typed punctuation but kept for letters, digits and arrows" {
+    let gs = game()
+    let hash = window_key('#', true, false) ?? umoria_input.KeyInput.new(.Tab)
+    assert command_for(gs, hash) == .Play(.ToggleSearchMode)
+    let slash = window_key('/', true, false) ?? umoria_input.KeyInput.new(.Tab)
+    assert command_for(gs, slash) == .Play(.IdentifySymbol)
+    let up = window_key(umoria_window.KEY_UP, true, false) ?? umoria_input.KeyInput.new(.Tab)
+    assert command_for(gs, up) == .Play(.Run(.N))
+    let eight = window_key('8', true, false) ?? umoria_input.KeyInput.new(.Tab)
+    assert command_for(gs, eight) == .Play(.Run(.N))
+    assert window_key(5000, false, false).is_none()
+}
+
+test "Ctrl+G and Shift+F5 switch the level generator; F5 alone switches the view" {
+    let gs = game()
+    let ctrl_g = window_key('g', false, true) ?? umoria_input.KeyInput.new(.Tab)
+    assert command_for(gs, ctrl_g) == .ToggleWorldGen
+    assert command_for(gs, umoria_input.KeyInput.shifted(.F5)) == .ToggleWorldGen
+    assert command_for(gs, umoria_input.KeyInput.new(.F5)) == .Play(.CycleRenderMode)
+    provide { std.sys.MemFs } {
+        assert perform(mut gs, .ToggleWorldGen, "s") && gs.world_gen == .CavernBsp
+        assert perform(mut gs, .ToggleWorldGen, "s") && gs.world_gen == .ClassicMoria
+    }
+}
+
+test "terminal bytes become keys" {
+    let k = terminal_keys(std.bytes.of_str("h\x1b[A\x1b[1;2B\x1b[15;2~\x1bOP\x1b[[C\x13\r \x1b"))
+    assert k.len() == 10
+    assert k[0] == umoria_input.KeyInput.new(.Char('h'))
+    assert k[1] == umoria_input.KeyInput.new(.Up)
+    assert k[2] == umoria_input.KeyInput.shifted(.Down)
+    assert k[3] == umoria_input.KeyInput.shifted(.F5)
+    assert k[4] == umoria_input.KeyInput.new(.F1)
+    assert k[5] == umoria_input.KeyInput.new(.F3)
+    assert k[6] == umoria_input.KeyInput.ctrl(.Char('s'))
+    assert k[7] == umoria_input.KeyInput.new(.Enter)
+    assert k[8] == umoria_input.KeyInput.new(.Space)
+    assert k[9] == umoria_input.KeyInput.new(.Escape)
+}
+
+test "clicks are scaled from the window to the frame" {
+    let gs = game()
+    let frame = Size { w: 960, h: 600 }
+    let double = Size { w: 1920, h: 1200 }
+    // The map view is centred at x = 220 + 370, y = 34 + 263, with 32 pixel tiles.
+    assert click_action(gs, frame, frame, 590 + 32, 297, 1) == .Move(.E)
+    assert click_action(gs, frame, double, (590 + 32) * 2, 297 * 2, 1) == .Move(.E)
+    assert click_action(gs, frame, frame, 590, 297, 1) == .PickUp
+    assert click_action(gs, frame, frame, 590 + 32, 297, 4) == .NoOp
+    gs.render_mode = .Ascii
+    assert click_action(gs, frame, frame, 590 + 32, 297, 1) == .NoOp
+}
+
+test "live frames keep the window's shape and a bounded size" {
+    assert frame_size(Size { w: 960, h: 600 }) == Size { w: 960, h: 600 }
+    assert frame_size(Size { w: 3840, h: 2160 }) == Size { w: 1600, h: 900 }
+    assert frame_size(Size { w: 100, h: 4000 }) == Size { w: 25, h: 1000 }
+}
+
+test "a saved game loads again, and a damaged one is refused" {
+    provide { std.sys.MemFs } {
+        let gs = game()
+        gs.player.gold = 777
+        assert perform(mut gs, .Play(.Save), "hero.txt")
+        assert gs.messages[gs.messages.len() - 1] == "Game saved."
+        let back = load_game("hero.txt")?
+        assert back.player.gold == 777 && back.player.name == "Tester"
+        std.sys.Fs.write("bad.txt", std.bytes.of_str("not a save"))?
+        for path in ["bad.txt", "missing.txt"] {
+            let ok = try {
+                let _ = load_game(path)?
+                true
+            } catch { Failed { .. } => false }
+            assert !ok
+        }
+    }
+}

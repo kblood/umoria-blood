@@ -1,0 +1,455 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+
+// Player tables, translated from UMoria's data_player.cpp (races, classes, spells,
+// class starting provisions) and data_tables.cpp (blows_table).
+
+namespace umoria_core
+
+// ------------------------------------------------------ races and classes
+
+/// One of UMoria's eight playable races (`character_races[]`, data_player.cpp).
+pub fn get_race(id: u8) -> RaceDef {
+    match id {
+        0 => RaceDef {
+            name: "Human", stat_adj: [0, 0, 0, 0, 0, 0],
+            base_age: 14, max_age: 6, male_height_base: 72, male_height_mod: 6,
+            male_weight_base: 180, male_weight_mod: 25, female_height_base: 66,
+            female_height_mod: 4, female_weight_base: 150, female_weight_mod: 20,
+            disarm_chance: 0, search_chance: 0, stealth: 0, fos: 0,
+            base_to_hit: 0, base_to_hit_bows: 0, saving_throw: 0,
+            hit_points: 10, infra_vision: 0, exp_factor: 100, classes_bits: 0x3F,
+        },
+        1 => RaceDef {
+            name: "Half-Elf", stat_adj: [-1, 1, 0, 1, -1, 1],
+            base_age: 24, max_age: 16, male_height_base: 66, male_height_mod: 6,
+            male_weight_base: 130, male_weight_mod: 15, female_height_base: 62,
+            female_height_mod: 6, female_weight_base: 100, female_weight_mod: 10,
+            disarm_chance: 2, search_chance: 6, stealth: 1, fos: -1,
+            base_to_hit: -1, base_to_hit_bows: 5, saving_throw: 3,
+            hit_points: 9, infra_vision: 2, exp_factor: 110, classes_bits: 0x3F,
+        },
+        2 => RaceDef {
+            name: "Elf", stat_adj: [-1, 2, 1, 1, -2, 1],
+            base_age: 75, max_age: 75, male_height_base: 60, male_height_mod: 4,
+            male_weight_base: 100, male_weight_mod: 6, female_height_base: 54,
+            female_height_mod: 4, female_weight_base: 80, female_weight_mod: 6,
+            disarm_chance: 5, search_chance: 8, stealth: 1, fos: -2,
+            base_to_hit: -5, base_to_hit_bows: 15, saving_throw: 6,
+            hit_points: 8, infra_vision: 3, exp_factor: 120, classes_bits: 0x1F,
+        },
+        3 => RaceDef {
+            name: "Halfling", stat_adj: [-2, 2, 1, 3, 1, 1],
+            base_age: 21, max_age: 12, male_height_base: 36, male_height_mod: 3,
+            male_weight_base: 60, male_weight_mod: 3, female_height_base: 33,
+            female_height_mod: 3, female_weight_base: 50, female_weight_mod: 3,
+            disarm_chance: 15, search_chance: 12, stealth: 4, fos: -5,
+            base_to_hit: -10, base_to_hit_bows: 20, saving_throw: 18,
+            hit_points: 6, infra_vision: 4, exp_factor: 110, classes_bits: 0x0B,
+        },
+        4 => RaceDef {
+            name: "Gnome", stat_adj: [-1, 2, 0, 2, 1, -2],
+            base_age: 50, max_age: 40, male_height_base: 42, male_height_mod: 3,
+            male_weight_base: 90, male_weight_mod: 6, female_height_base: 39,
+            female_height_mod: 3, female_weight_base: 75, female_weight_mod: 3,
+            disarm_chance: 10, search_chance: 6, stealth: 3, fos: -3,
+            base_to_hit: -8, base_to_hit_bows: 12, saving_throw: 12,
+            hit_points: 7, infra_vision: 4, exp_factor: 125, classes_bits: 0x0F,
+        },
+        5 => RaceDef {
+            name: "Dwarf", stat_adj: [2, -3, 1, -2, 2, -3],
+            base_age: 35, max_age: 15, male_height_base: 48, male_height_mod: 3,
+            male_weight_base: 150, male_weight_mod: 10, female_height_base: 46,
+            female_height_mod: 3, female_weight_base: 120, female_weight_mod: 10,
+            disarm_chance: 2, search_chance: 7, stealth: -1, fos: 0,
+            base_to_hit: 15, base_to_hit_bows: 0, saving_throw: 9,
+            hit_points: 9, infra_vision: 5, exp_factor: 120, classes_bits: 0x05,
+        },
+        6 => RaceDef {
+            name: "Half-Orc", stat_adj: [2, -1, 0, 0, 1, -4],
+            base_age: 11, max_age: 4, male_height_base: 66, male_height_mod: 1,
+            male_weight_base: 150, male_weight_mod: 5, female_height_base: 62,
+            female_height_mod: 1, female_weight_base: 120, female_weight_mod: 5,
+            disarm_chance: -3, search_chance: 0, stealth: -1, fos: 3,
+            base_to_hit: 12, base_to_hit_bows: -5, saving_throw: -3,
+            hit_points: 10, infra_vision: 3, exp_factor: 110, classes_bits: 0x0D,
+        },
+        7 => RaceDef {
+            name: "Half-Troll", stat_adj: [4, -4, -2, -4, 3, -6],
+            base_age: 20, max_age: 10, male_height_base: 96, male_height_mod: 10,
+            male_weight_base: 255, male_weight_mod: 50, female_height_base: 84,
+            female_height_mod: 8, female_weight_base: 225, female_weight_mod: 40,
+            disarm_chance: -5, search_chance: -1, stealth: -2, fos: 5,
+            base_to_hit: 20, base_to_hit_bows: -10, saving_throw: -8,
+            hit_points: 12, infra_vision: 3, exp_factor: 120, classes_bits: 0x05,
+        },
+        _ => RaceDef {
+            name: "", stat_adj: [0, 0, 0, 0, 0, 0],
+            base_age: 0, max_age: 0, male_height_base: 0, male_height_mod: 0,
+            male_weight_base: 0, male_weight_mod: 0, female_height_base: 0,
+            female_height_mod: 0, female_weight_base: 0, female_weight_mod: 0,
+            disarm_chance: 0, search_chance: 0, stealth: 0, fos: 0,
+            base_to_hit: 0, base_to_hit_bows: 0, saving_throw: 0,
+            hit_points: 0, infra_vision: 0, exp_factor: 0, classes_bits: 0,
+        },
+    }
+}
+
+/// One of UMoria's six playable classes (`classes[]`, data_player.cpp).
+pub fn get_class(id: u8) -> ClassDef {
+    match id {
+        0 => ClassDef {
+            title: "Warrior", hit_points: 9, disarm: 25, searching: 14,
+            stealth: 1, fos: 38, base_to_hit: 70, base_to_hit_bows: 55,
+            saving_throw: 18, stat_adj: [5, -2, -2, 2, 2, -1], magic: MagicKind.NoMagic,
+            exp_factor: 0, min_spell_level: 0,
+        },
+        1 => ClassDef {
+            title: "Mage", hit_points: 0, disarm: 30, searching: 16,
+            stealth: 2, fos: 20, base_to_hit: 34, base_to_hit_bows: 20,
+            saving_throw: 36, stat_adj: [-5, 3, 0, 1, -2, 1], magic: MagicKind.Mage,
+            exp_factor: 30, min_spell_level: 1,
+        },
+        2 => ClassDef {
+            title: "Priest", hit_points: 2, disarm: 25, searching: 16,
+            stealth: 2, fos: 32, base_to_hit: 48, base_to_hit_bows: 35,
+            saving_throw: 30, stat_adj: [-3, -3, 3, -1, 0, 2], magic: MagicKind.Priest,
+            exp_factor: 20, min_spell_level: 1,
+        },
+        3 => ClassDef {
+            title: "Rogue", hit_points: 6, disarm: 45, searching: 32,
+            stealth: 5, fos: 16, base_to_hit: 60, base_to_hit_bows: 66,
+            saving_throw: 30, stat_adj: [2, 1, -2, 3, 1, -1], magic: MagicKind.Mage,
+            exp_factor: 0, min_spell_level: 5,
+        },
+        4 => ClassDef {
+            title: "Ranger", hit_points: 4, disarm: 30, searching: 24,
+            stealth: 3, fos: 24, base_to_hit: 56, base_to_hit_bows: 72,
+            saving_throw: 30, stat_adj: [2, 2, 0, 1, 1, 1], magic: MagicKind.Mage,
+            exp_factor: 40, min_spell_level: 3,
+        },
+        5 => ClassDef {
+            title: "Paladin", hit_points: 6, disarm: 20, searching: 12,
+            stealth: 1, fos: 38, base_to_hit: 68, base_to_hit_bows: 40,
+            saving_throw: 24, stat_adj: [3, -3, 1, 0, 2, 2], magic: MagicKind.Priest,
+            exp_factor: 35, min_spell_level: 1,
+        },
+        _ => ClassDef {
+            title: "", hit_points: 0, disarm: 0, searching: 0,
+            stealth: 0, fos: 0, base_to_hit: 0, base_to_hit_bows: 0,
+            saving_throw: 0, stat_adj: [0, 0, 0, 0, 0, 0], magic: MagicKind.NoMagic,
+            exp_factor: 0, min_spell_level: 0,
+        },
+    }
+}
+
+// ------------------------------------------------------------------- spells
+//
+// UMoria's `magic_spells[PLAYER_MAX_CLASSES - 1][31]`: four bytes per spell
+// (level required, mana required, failure chance, experience gain), indexed by
+// `class_id - 1` because a Warrior has no spells.
+
+priv const DT_MAGIC_SPELLS: [[[u8; 4]; 31]; 5] = [
+    // Mage (class 1)
+    [
+        [1, 1, 22, 1],
+        [1, 1, 23, 1],
+        [1, 2, 24, 1],
+        [1, 2, 26, 1],
+        [3, 3, 25, 2],
+        [3, 3, 25, 1],
+        [3, 3, 27, 2],
+        [3, 4, 30, 1],
+        [5, 4, 30, 6],
+        [5, 5, 30, 8],
+        [5, 5, 30, 5],
+        [5, 5, 35, 6],
+        [7, 6, 35, 9],
+        [7, 6, 50, 10],
+        [7, 6, 40, 12],
+        [9, 7, 44, 19],
+        [9, 7, 45, 19],
+        [9, 7, 75, 22],
+        [9, 7, 45, 19],
+        [11, 7, 45, 25],
+        [11, 7, 99, 19],
+        [13, 7, 50, 22],
+        [15, 9, 50, 25],
+        [17, 9, 50, 31],
+        [19, 12, 55, 38],
+        [21, 12, 90, 44],
+        [23, 12, 60, 50],
+        [25, 12, 65, 63],
+        [29, 18, 65, 88],
+        [33, 21, 80, 125],
+        [37, 25, 95, 200],
+    ],
+    // Priest (class 2)
+    [
+        [1, 1, 10, 1],
+        [1, 2, 15, 1],
+        [1, 2, 20, 1],
+        [1, 2, 25, 1],
+        [3, 2, 25, 1],
+        [3, 3, 27, 2],
+        [3, 3, 27, 2],
+        [3, 3, 28, 3],
+        [5, 4, 29, 4],
+        [5, 4, 30, 5],
+        [5, 4, 32, 5],
+        [5, 5, 34, 5],
+        [7, 5, 36, 6],
+        [7, 5, 38, 7],
+        [7, 6, 38, 9],
+        [7, 7, 38, 9],
+        [9, 6, 38, 10],
+        [9, 7, 38, 10],
+        [9, 7, 40, 10],
+        [11, 8, 42, 10],
+        [11, 8, 42, 12],
+        [11, 9, 55, 15],
+        [13, 10, 45, 15],
+        [13, 11, 45, 16],
+        [15, 12, 50, 20],
+        [15, 14, 50, 22],
+        [17, 14, 55, 32],
+        [21, 16, 60, 38],
+        [25, 20, 70, 75],
+        [33, 24, 90, 125],
+        [39, 32, 80, 200],
+    ],
+    // Rogue (class 3)
+    [
+        [99, 99, 0, 0],
+        [5, 1, 50, 1],
+        [7, 2, 55, 1],
+        [9, 3, 60, 2],
+        [11, 4, 65, 2],
+        [13, 5, 70, 3],
+        [99, 99, 0, 0],
+        [15, 6, 75, 3],
+        [99, 99, 0, 0],
+        [17, 7, 80, 4],
+        [19, 8, 85, 5],
+        [21, 9, 90, 6],
+        [99, 99, 0, 0],
+        [23, 10, 95, 7],
+        [99, 99, 0, 0],
+        [99, 99, 0, 0],
+        [25, 12, 95, 9],
+        [27, 15, 99, 11],
+        [99, 99, 0, 0],
+        [99, 99, 0, 0],
+        [29, 18, 99, 19],
+        [99, 99, 0, 0],
+        [99, 99, 0, 0],
+        [99, 99, 0, 0],
+        [99, 99, 0, 0],
+        [99, 99, 0, 0],
+        [99, 99, 0, 0],
+        [99, 99, 0, 0],
+        [99, 99, 0, 0],
+        [99, 99, 0, 0],
+        [99, 99, 0, 0],
+    ],
+    // Ranger (class 4)
+    [
+        [3, 1, 30, 1],
+        [3, 2, 35, 2],
+        [3, 2, 35, 2],
+        [5, 3, 35, 2],
+        [5, 3, 40, 2],
+        [5, 4, 45, 3],
+        [7, 5, 40, 6],
+        [7, 6, 40, 5],
+        [9, 7, 40, 7],
+        [9, 8, 45, 8],
+        [11, 8, 40, 10],
+        [11, 9, 45, 10],
+        [13, 10, 45, 12],
+        [13, 11, 55, 13],
+        [15, 12, 50, 15],
+        [15, 13, 50, 15],
+        [17, 17, 55, 15],
+        [17, 17, 90, 17],
+        [21, 17, 55, 17],
+        [21, 19, 60, 18],
+        [23, 25, 95, 20],
+        [23, 20, 60, 20],
+        [25, 20, 60, 20],
+        [25, 21, 65, 20],
+        [27, 21, 65, 22],
+        [29, 23, 95, 23],
+        [31, 25, 70, 25],
+        [33, 25, 75, 38],
+        [35, 25, 80, 50],
+        [37, 30, 95, 100],
+        [99, 99, 0, 0],
+    ],
+    // Paladin (class 5)
+    [
+        [1, 1, 30, 1],
+        [2, 2, 35, 2],
+        [3, 3, 35, 3],
+        [5, 3, 35, 5],
+        [5, 4, 35, 5],
+        [7, 5, 40, 6],
+        [7, 5, 40, 6],
+        [9, 7, 40, 7],
+        [9, 7, 40, 8],
+        [9, 8, 40, 8],
+        [11, 9, 40, 10],
+        [11, 10, 45, 10],
+        [11, 10, 45, 10],
+        [13, 10, 45, 12],
+        [13, 11, 45, 13],
+        [15, 13, 45, 15],
+        [15, 15, 50, 15],
+        [17, 15, 50, 17],
+        [17, 15, 50, 18],
+        [19, 15, 50, 19],
+        [19, 15, 50, 19],
+        [21, 17, 50, 20],
+        [23, 17, 50, 20],
+        [25, 20, 50, 20],
+        [27, 21, 50, 22],
+        [29, 22, 50, 24],
+        [31, 24, 60, 25],
+        [33, 28, 60, 31],
+        [35, 32, 70, 38],
+        [37, 36, 90, 50],
+        [39, 38, 90, 100],
+    ],
+]
+
+/// Name of spell `spell_idx` (`0..31`): from UMoria's mage list, or the priest
+/// list when `is_priest` is true (`spell_names[0..31]` / `spell_names[31..62]`).
+/// An index of 31 or more yields the empty string.
+pub fn spell_name(is_priest: bool, spell_idx: u8) -> str {
+    match spell_idx {
+        0 => if is_priest { "Detect Evil" } else { "Magic Missile" },
+        1 => if is_priest { "Cure Light Wounds" } else { "Detect Monsters" },
+        2 => if is_priest { "Bless" } else { "Phase Door" },
+        3 => if is_priest { "Remove Fear" } else { "Light Area" },
+        4 => if is_priest { "Call Light" } else { "Cure Light Wounds" },
+        5 => if is_priest { "Find Traps" } else { "Find Hidden Traps/Doors" },
+        6 => if is_priest { "Detect Doors/Stairs" } else { "Stinking Cloud" },
+        7 => if is_priest { "Slow Poison" } else { "Confusion" },
+        8 => if is_priest { "Blind Creature" } else { "Lightning Bolt" },
+        9 => if is_priest { "Portal" } else { "Trap/Door Destruction" },
+        10 => if is_priest { "Cure Medium Wounds" } else { "Sleep I" },
+        11 => if is_priest { "Chant" } else { "Cure Poison" },
+        12 => if is_priest { "Sanctuary" } else { "Teleport Self" },
+        13 => if is_priest { "Create Food" } else { "Remove Curse" },
+        14 => if is_priest { "Remove Curse" } else { "Frost Bolt" },
+        15 => if is_priest { "Resist Heat and Cold" } else { "Turn Stone to Mud" },
+        16 => if is_priest { "Neutralize Poison" } else { "Create Food" },
+        17 => if is_priest { "Orb of Draining" } else { "Recharge Item I" },
+        18 => if is_priest { "Cure Serious Wounds" } else { "Sleep II" },
+        19 => if is_priest { "Sense Invisible" } else { "Polymorph Other" },
+        20 => if is_priest { "Protection from Evil" } else { "Identify" },
+        21 => if is_priest { "Earthquake" } else { "Sleep III" },
+        22 => if is_priest { "Sense Surroundings" } else { "Fire Bolt" },
+        23 => if is_priest { "Cure Critical Wounds" } else { "Slow Monster" },
+        24 => if is_priest { "Turn Undead" } else { "Frost Ball" },
+        25 => if is_priest { "Prayer" } else { "Recharge Item II" },
+        26 => if is_priest { "Dispel Undead" } else { "Teleport Other" },
+        27 => if is_priest { "Heal" } else { "Haste Self" },
+        28 => if is_priest { "Dispel Evil" } else { "Fire Ball" },
+        29 => if is_priest { "Glyph of Warding" } else { "Word of Destruction" },
+        30 => if is_priest { "Holy Word" } else { "Genocide" },
+        _ => "",
+    }
+}
+
+/// A class's spell entry (`magic_spells[class_id - 1][spell_idx]`) with its name.
+/// Classes 1, 3 and 4 (Mage, Rogue, Ranger) use the mage list; classes 2 and 5
+/// (Priest, Paladin) use the priest list. `level` 99 marks a spell the class can
+/// never learn. A Warrior (class 0) or an out-of-range index yields an empty,
+/// unlearnable spell.
+pub fn get_spell(class_id: u8, spell_idx: u8) -> SpellDef {
+    if class_id == 0 || class_id > 5 || spell_idx >= 31 {
+        return SpellDef { name: "", level: 99, mana: 99, fail_chance: 0, exp_gain: 0 }
+    }
+    let row = DT_MAGIC_SPELLS[(class_id - 1).to_u64()][spell_idx.to_u64()]
+    let is_priest = class_id == 2 || class_id == 5
+    SpellDef {
+        name: spell_name(is_priest, spell_idx),
+        level: row[0],
+        mana: row[1],
+        fail_chance: row[2],
+        exp_gain: row[3],
+    }
+}
+
+// ------------------------------------------------------ starting provisions
+
+/// The five `game_objects[]` template ids a new character starts with
+/// (`class_base_provisions`, data_player.cpp): food, torch, cloak, dagger, and
+/// either soft leather armour (Warrior) or the class's first spell book.
+pub fn class_starting_provisions(class_id: u8) -> Vec<u16> {
+    match class_id {
+        0 => [344u16, 365, 123, 30, 103].to_vec(),
+        1 => [344u16, 365, 123, 30, 318].to_vec(),
+        2 => [344u16, 365, 123, 30, 322].to_vec(),
+        3 => [344u16, 365, 123, 30, 318].to_vec(),
+        4 => [344u16, 365, 123, 30, 318].to_vec(),
+        5 => [344u16, 365, 123, 30, 322].to_vec(),
+        _ => Vec.new<u16>(),
+    }
+}
+
+// ------------------------------------------------------------ combat blows
+
+/// UMoria's `blows_table[7][6]`: strength class (rows) by dexterity class (columns).
+priv const DT_BLOWS_TABLE: [[u8; 6]; 7] = [
+    [1, 1, 1, 1, 1, 1],
+    [1, 1, 1, 1, 2, 2],
+    [1, 1, 1, 2, 2, 3],
+    [1, 1, 2, 2, 3, 3],
+    [1, 2, 2, 3, 3, 4],
+    [1, 2, 2, 3, 4, 4],
+    [2, 2, 3, 3, 4, 4],
+]
+
+/// UMoria's `playerAttackBlows(weight, weight_to_hit)`: the number of melee blows
+/// for `str_stat` and `dex_stat` wielding something of `weight`. Strength * 15
+/// below the weight gives a single blow; a zero weight is treated as 1.
+pub fn blows_for_stats(str_stat: u8, dex_stat: u8, weight: u16) -> i32 {
+    let str_i = str_stat.to_i32()
+    let w = if weight == 0 { 1 } else { weight.to_i32() }
+    if str_i * 15 < w { return 1 }
+    let dex_i = dex_stat.to_i32()
+    let dex_idx: u64 = if dex_i < 10 {
+        0
+    } else if dex_i < 19 {
+        1
+    } else if dex_i < 68 {
+        2
+    } else if dex_i < 108 {
+        3
+    } else if dex_i < 118 {
+        4
+    } else {
+        5
+    }
+    let adj_weight = str_i * 10 / w
+    let str_idx: u64 = if adj_weight < 2 {
+        0
+    } else if adj_weight < 3 {
+        1
+    } else if adj_weight < 4 {
+        2
+    } else if adj_weight < 5 {
+        3
+    } else if adj_weight < 7 {
+        4
+    } else if adj_weight < 9 {
+        5
+    } else {
+        6
+    }
+    DT_BLOWS_TABLE[str_idx][dex_idx].to_i32()
+}

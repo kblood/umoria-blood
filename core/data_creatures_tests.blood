@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_core
+
+test "creature table has all 279 rows" {
+    assert creature_count() == 279
+    assert monster_attack_count() == 215
+
+    let townies: u64 = 0
+    let max_level: u8 = 0
+    for i in 0..279 {
+        let c = get_creature(i.to_u16())
+        assert c.id == i.to_u16()
+        assert c.name.len() > 0
+        assert c.movement != 0
+        assert c.hit_die.count > 0
+        assert c.hit_die.sides > 0
+        assert c.atk0 <= 214
+        assert c.atk1 <= 214
+        assert c.atk2 <= 214
+        assert c.atk3 <= 214
+        if c.level == 0 { townies += 1 }
+        if c.level > max_level { max_level = c.level }
+    }
+    assert townies == 8
+    assert max_level == 100
+}
+
+test "townsfolk occupy the first eight slots at level 0" {
+    let urchin = get_creature(0)
+    assert urchin.name == "Filthy Street Urchin"
+    assert urchin.movement == 0x0012000A
+    assert urchin.spells == 0x00000000
+    assert urchin.defenses == 0x2034
+    assert urchin.kill_exp == 0
+    assert urchin.sleep_counter == 40
+    assert urchin.area_radius == 4
+    assert urchin.ac == 1
+    assert urchin.speed == 11
+    assert urchin.sprite == 'p'
+    assert urchin.hit_die == Dice.new(1, 4)
+    assert urchin.atk0 == 72
+    assert urchin.atk1 == 148
+    assert urchin.atk2 == 0
+    assert urchin.atk3 == 0
+    assert urchin.level == 0
+
+    let veteran = get_creature(7)
+    assert veteran.name == "Battle-Scarred Veteran"
+    assert veteran.kill_exp == 0
+    assert veteran.sleep_counter == 250
+    assert veteran.level == 0
+
+    for i in 0..8 {
+        let c = get_creature(i.to_u16())
+        assert c.level == 0
+    }
+    assert get_creature(8).level == 1
+}
+
+test "balrog is the CM_WIN creature at level 100" {
+    let id = balrog_creature_id()
+    assert id == 278
+    assert id == BALROG_CREATURE_ID
+    let balrog = get_creature(id)
+    assert balrog.id == 278
+    assert balrog.name == "Balrog"
+    assert (balrog.movement & 0x80000000) != 0
+    assert (balrog.movement & CM_WIN) != 0
+    assert balrog.movement == 0xFF1F0002
+    assert balrog.spells == 0x0081C743
+    assert balrog.defenses == 0x5004
+    assert balrog.kill_exp == 55000
+    assert balrog.sleep_counter == 0
+    assert balrog.area_radius == 40
+    assert balrog.ac == 125
+    assert balrog.speed == 13
+    assert balrog.sprite == 'B'
+    assert balrog.hit_die == Dice.new(75, 40)
+    assert balrog.atk0 == 104
+    assert balrog.atk1 == 78
+    assert balrog.atk2 == 214
+    assert balrog.atk3 == 0
+    assert balrog.level == 100
+}
+
+test "evil iggy is level 50 but not a win creature" {
+    let iggy = get_creature(EVIL_IGGY_CREATURE_ID)
+    assert EVIL_IGGY_CREATURE_ID == 277
+    assert iggy.id == 277
+    assert iggy.name == "Evil Iggy"
+    assert iggy.level == 50
+    assert (iggy.movement & CM_WIN) == 0
+    assert iggy.sprite == 'p'
+    assert iggy.kill_exp == 18000
+    assert iggy.hit_die == Dice.new(60, 40)
+    assert iggy.atk0 == 81
+    assert iggy.atk1 == 150
+}
+
+test "dungeon monster rows match UMoria" {
+    let dragon = get_creature(276)
+    assert dragon.name == "Ancient Multi-Hued Dragon"
+    assert dragon.movement == 0x7F000002
+    assert dragon.spells == 0x00F89E05
+    assert dragon.defenses == 0x6005
+    assert dragon.kill_exp == 12000
+    assert dragon.ac == 100
+    assert dragon.speed == 12
+    assert dragon.sprite == 'D'
+    assert dragon.hit_die == Dice.new(52, 40)
+    assert dragon.atk0 == 57
+    assert dragon.atk1 == 57
+    assert dragon.atk2 == 42
+    assert dragon.atk3 == 0
+    assert dragon.level == 40
+
+    let bat = get_creature(100)
+    assert bat.name == "Giant Black Bat"
+    assert bat.level == 9
+    assert bat.sprite == 'b'
+
+    let mold = get_creature(200)
+    assert mold.name == "Wooden Mold"
+    assert mold.level == 25
+    assert mold.hit_die == Dice.new(25, 8)
+}
+
+test "unknown creature ids fall back to row zero" {
+    let c = get_creature(999)
+    assert c.id == 0
+    assert c.name == "Filthy Street Urchin"
+    assert c.level == 0
+}
+
+test "monster attack table matches UMoria" {
+    let blank = get_monster_attack(0)
+    assert blank == MonsterAttack { type_id: 0, desc_id: 0, dice: Dice { count: 0, sides: 0 } }
+
+    let first = get_monster_attack(1)
+    assert first.type_id == 1
+    assert first.desc_id == 1
+    assert first.dice == Dice.new(1, 2)
+
+    let mid = get_monster_attack(100)
+    assert mid.type_id == 4
+    assert mid.desc_id == 13
+    assert mid.dice == Dice.new(1, 6)
+
+    let last = get_monster_attack(214)
+    assert last.type_id == 24
+    assert last.desc_id == 5
+    assert last.dice == Dice.new(0, 0)
+
+    for i in 0..215 {
+        let a = get_monster_attack(i.to_u8())
+        assert a.type_id <= 24
+        assert a.desc_id <= 19
+    }
+
+    assert get_monster_attack(250) == get_monster_attack(0)
+}
+
+test "random_creature_for_level returns townies at level 0" {
+    let r = Rng.new(1234)
+    let seen: Vec<u64> = Vec.filled(8, 0)
+    for _ in 0..2000 {
+        let id = random_creature_for_level(mut r, 0)
+        assert id < 8
+        let c = get_creature(id)
+        assert c.id == id
+        assert c.level == 0
+        seen[id.to_u64()] += 1
+    }
+    for i in 0..8 {
+        assert seen[i] > 150
+    }
+    // Negative depth is treated like the town level.
+    for _ in 0..20 {
+        assert random_creature_for_level(mut r, -3) < 8
+    }
+}
+
+test "random_creature_for_level returns dungeon creatures at levels 1..40" {
+    let r = Rng.new(99)
+    for lvl in 1..=40 {
+        for _ in 0..100 {
+            let id = random_creature_for_level(mut r, lvl.to_i32())
+            assert id >= 8 && id <= 276
+            let c = get_creature(id)
+            assert c.id == id
+            assert c.level >= 1 && c.level <= 40
+        }
+    }
+}
+
+test "random_creature_for_level can roll a nastier creature" {
+    let r = Rng.new(2026)
+    let above: u64 = 0
+    for _ in 0..4000 {
+        let id = random_creature_for_level(mut r, 1)
+        assert id >= 8 && id <= 276
+        let c = get_creature(id)
+        assert c.level >= 1 && c.level <= 40
+        if c.level > 1 { above += 1 }
+    }
+    // 1 in 50 draws takes the nasty branch; level 1 then bumps to at least level 2.
+    assert above > 0
+    assert above < 400
+}
+
+test "random_creature_for_level clamps deep levels and is deterministic" {
+    let a = Rng.new(31337)
+    let b = Rng.new(31337)
+    for _ in 0..50 {
+        assert random_creature_for_level(mut a, 20) == random_creature_for_level(mut b, 20)
+    }
+
+    let r = Rng.new(5)
+    for _ in 0..200 {
+        let id = random_creature_for_level(mut r, 100)
+        assert id >= 8 && id <= 276
+        assert get_creature(id).level <= 40
+    }
+}
+
+test "endgame_creature_id picks evil iggy or balrog" {
+    let r = Rng.new(777)
+    let saw_iggy = false
+    let saw_balrog = false
+    for _ in 0..200 {
+        let id = endgame_creature_id(mut r)
+        assert id == EVIL_IGGY_CREATURE_ID || id == BALROG_CREATURE_ID
+        let c = get_creature(id)
+        if id == balrog_creature_id() {
+            saw_balrog = true
+            assert c.name == "Balrog"
+            assert (c.movement & CM_WIN) != 0
+        } else {
+            saw_iggy = true
+            assert c.name == "Evil Iggy"
+            assert (c.movement & CM_WIN) == 0
+        }
+    }
+    assert saw_iggy && saw_balrog
+}

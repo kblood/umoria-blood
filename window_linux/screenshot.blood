@@ -1,0 +1,82 @@
+/// Headless screenshot writers. They need no display and no FFI.
+namespace umoria_window
+
+priv const STORED_BLOCK_MAX: u64 = 65535
+
+priv fn valid_image(rgba: Vec<u8>, w: u32, h: u32) -> bool {
+    w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && rgba.len() == w.to_u64() * h.to_u64() * 4
+}
+
+priv fn write_file(path: str, move data: Vec<u8>) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.write(path, data)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Writes a binary P6 PPM, dropping alpha. False on a size mismatch or an I/O error.
+pub fn save_ppm(path: str, rgba: Vec<u8>, w: u32, h: u32) -> bool needs { std.sys.Fs } {
+    if !valid_image(rgba, w, h) { return false }
+    let pixels = w.to_u64() * h.to_u64()
+    let out = std.bytes.Bytes.with_capacity(pixels * 3 + 32)
+    out.push_str("P6\n$w $h\n255\n")
+    for i in 0..pixels { out.push_bytes(rgba[i * 4..i * 4 + 3]) }
+    write_file(path, std.bytes.Bytes.into_vec(move out))
+}
+
+/// Writes an uncompressed 8-bit RGBA PNG. False on a size mismatch or an I/O error.
+pub fn save_png(path: str, rgba: Vec<u8>, w: u32, h: u32) -> bool needs { std.sys.Fs } {
+    if !valid_image(rgba, w, h) { return false }
+    write_file(path, encode_png(rgba, w, h))
+}
+
+priv fn encode_png(rgba: Vec<u8>, w: u32, h: u32) -> Vec<u8> {
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(w)
+    header.push_u32_be(h)
+    // Bit depth 8, color type 6 (RGBA), then default compression, filter and no interlace.
+    header.push_bytes([8, 6, 0, 0, 0])
+
+    let out = std.bytes.Bytes.with_capacity(rgba.len() + rgba.len() / 1024 + h.to_u64() + 128)
+    out.push_bytes([0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'])
+    push_chunk(mut out, "IHDR", header.view_of())
+    push_chunk(mut out, "IDAT", zlib_stored(scanlines(rgba, w, h)))
+    push_chunk(mut out, "IEND", [])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Prefixes every row with filter type 0.
+priv fn scanlines(rgba: Vec<u8>, w: u32, h: u32) -> Vec<u8> {
+    let stride = w.to_u64() * 4
+    let out = std.bytes.Bytes.with_capacity((stride + 1) * h.to_u64())
+    for y in 0..h.to_u64() {
+        out.push_byte(0)
+        out.push_bytes(rgba[y * stride..(y + 1) * stride])
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A zlib stream made of stored deflate blocks. `raw` must not be empty.
+priv fn zlib_stored(raw: Vec<u8>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(raw.len() + raw.len() / 8192 + 16)
+    out.push_bytes([0x78, 0x01])
+    let at: u64 = 0
+    while at < raw.len() {
+        let end = std.num.min(at + STORED_BLOCK_MAX, raw.len())
+        let n = (end - at).to_u16()
+        out.push_byte(if end == raw.len() { 1 } else { 0 })
+        out.push_u16_le(n)
+        out.push_u16_le(n ^ 0xffff)
+        out.push_bytes(raw[at..end])
+        at = end
+    }
+    out.push_u32_be(std.compress.deflate.adler32(raw))
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn push_chunk(mut out: std.bytes.Bytes, tag: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    out.push_str(tag)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(tag), data))
+}

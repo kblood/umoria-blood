@@ -1,0 +1,840 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+//
+// Classic terminal view: a character grid built from `GameState`, turned into ANSI escapes
+// or into RGBA pixels. Pure: no IO.
+
+namespace umoria_ascii
+
+/// Width of the classic stat sidebar; the map starts at this column.
+pub const SIDEBAR_WIDTH: u32 = 14
+
+@derive(Copy, Eq)
+pub struct AsciiCell {
+    pub ch: u8
+    pub fg_r: u8
+    pub fg_g: u8
+    pub fg_b: u8
+    pub bg_r: u8
+    pub bg_g: u8
+    pub bg_b: u8
+}
+
+/// Row-major cells: index `row * cols + col`.
+pub struct AsciiFrame {
+    pub cols: u32
+    pub rows: u32
+    pub cells: Vec<AsciiCell>
+}
+
+/// Out-of-range reads give a blank cell.
+pub fn AsciiFrame.cell(f: AsciiFrame, col: u32, row: u32) -> AsciiCell {
+    if col >= f.cols || row >= f.rows { return blank_cell() }
+    f.cells[row.to_u64() * f.cols.to_u64() + col.to_u64()]
+}
+
+/// The characters of one row, without colors.
+pub fn AsciiFrame.row_text(f: AsciiFrame, row: u32) -> str {
+    let s: str = ""
+    for col in 0..f.cols { push_printable(mut s, f.cell(col, row).ch) }
+    s
+}
+
+/// Appends `b`, or `?` for a control or non-ASCII byte.
+fn push_printable(mut s: str, b: u8) {
+    if b >= ' ' && b <= '~' { s.push_byte(b) } else { s.push_byte('?') }
+}
+
+fn blank_cell() -> AsciiCell {
+    AsciiCell { ch: ' ', fg_r: 0, fg_g: 0, fg_b: 0, bg_r: 0, bg_g: 0, bg_b: 0 }
+}
+
+// ----------------------------------------------------------------- palette
+
+@derive(Copy)
+struct Rgb { r: u8, g: u8, b: u8 }
+
+fn rgb(r: u8, g: u8, b: u8) -> Rgb { Rgb { r, g, b } }
+
+fn c_text() -> Rgb { rgb(200, 200, 200) }
+fn c_white() -> Rgb { rgb(255, 255, 255) }
+fn c_dim() -> Rgb { rgb(120, 120, 120) }
+fn c_yellow() -> Rgb { rgb(255, 230, 80) }
+fn c_red() -> Rgb { rgb(255, 80, 80) }
+fn c_orange() -> Rgb { rgb(255, 160, 60) }
+fn c_green() -> Rgb { rgb(110, 220, 110) }
+fn c_blue() -> Rgb { rgb(100, 160, 255) }
+fn c_cyan() -> Rgb { rgb(90, 220, 220) }
+fn c_magenta() -> Rgb { rgb(225, 110, 225) }
+fn c_brown() -> Rgb { rgb(185, 135, 85) }
+
+/// Writes one cell; writes outside the frame are ignored.
+fn put(mut f: AsciiFrame, col: u32, row: u32, ch: u8, fg: Rgb) {
+    if col >= f.cols || row >= f.rows { return }
+    let shown: u8 = if ch < 32 || ch > 126 { '?' } else { ch }
+    let i = row.to_u64() * f.cols.to_u64() + col.to_u64()
+    f.cells[i] = AsciiCell { ch: shown, fg_r: fg.r, fg_g: fg.g, fg_b: fg.b, bg_r: 0, bg_g: 0, bg_b: 0 }
+}
+
+/// Writes `s`, clipped before column `end`. Non-ASCII bytes show as `?`.
+fn text_clip(mut f: AsciiFrame, col: u32, row: u32, end: u32, s: str, fg: Rgb) {
+    let x = col
+    for i in 0..s.len() {
+        if x >= end { return }
+        put(mut f, x, row, s.byte(i), fg)
+        x = x + 1
+    }
+}
+
+fn text(mut f: AsciiFrame, col: u32, row: u32, s: str, fg: Rgb) {
+    let end = f.cols
+    text_clip(mut f, col, row, end, s, fg)
+}
+
+fn centered(mut f: AsciiFrame, row: u32, s: str, fg: Rgb) {
+    let w = f.cols.to_u64()
+    let n = s.len()
+    let col: u64 = if n < w { (w - n) / 2 } else { 0 }
+    text(mut f, col.to_u32(), row, s, fg)
+}
+
+fn clear_rect(mut f: AsciiFrame, col0: u32, row0: u32, col1: u32, row1: u32) {
+    for row in row0..row1 {
+        for col in col0..col1 { put(mut f, col, row, ' ', c_text()) }
+    }
+}
+
+fn pad_left(s: str, width: u64) -> str {
+    let out: str = ""
+    let n = s.len()
+    if n < width {
+        for _ in 0..(width - n) { out.push_byte(' ') }
+    }
+    out.push(s)
+    out
+}
+
+fn num(v: i32, width: u64) -> str {
+    let s = "$v"
+    pad_left(s, width)
+}
+
+fn letter(i: u64) -> str {
+    let s: str = ""
+    let b: u8 = if i < 26 { 'a' + i.to_u8() } else { '?' }
+    s.push_byte(b)
+    s
+}
+
+/// UMoria stat notation: values above 18 are written `18/xx`.
+pub fn stat_text(v: u8) -> str {
+    if v <= 18 { return num(v.to_i32(), 6) }
+    if v >= 118 { return "18/100" }
+    let pct = v - 18
+    let s: str = " 18/"
+    if pct < 10 { s.push_byte('0') }
+    let p = "$pct"
+    s.push(p)
+    s
+}
+
+// ------------------------------------------------------------------- names
+
+pub fn race_name(id: u8) -> str {
+    match id {
+        0 => "Human"
+        1 => "Half-Elf"
+        2 => "Elf"
+        3 => "Halfling"
+        4 => "Gnome"
+        5 => "Dwarf"
+        6 => "Half-Orc"
+        7 => "Half-Troll"
+        _ => "Unknown"
+    }
+}
+
+pub fn class_name(id: u8) -> str {
+    match id {
+        0 => "Warrior"
+        1 => "Mage"
+        2 => "Priest"
+        3 => "Rogue"
+        4 => "Ranger"
+        5 => "Paladin"
+        _ => "Unknown"
+    }
+}
+
+fn store_name(id: u8) -> str {
+    match id {
+        0 => "General Store"
+        1 => "Armory"
+        2 => "Weaponsmith"
+        3 => "Temple"
+        4 => "Alchemy Shop"
+        5 => "Magic-User Shop"
+        _ => "Store"
+    }
+}
+
+/// Item name with UMoria's template marks removed (`&` article, `~` plural) and a quantity.
+fn item_label(it: umoria_core.Item) -> str {
+    let out: str = ""
+    let many = it.count > 1
+    if many {
+        let n = it.count
+        let q = "$n "
+        out.push(q)
+    }
+    let start: u64 = if it.name.starts_with("& ") { 2 } else { 0 }
+    for i in start..it.name.len() {
+        let b = it.name.byte(i)
+        if b == '~' {
+            if many { out.push_byte('s') }
+        } else if b >= 32 && b <= 126 {
+            out.push_byte(b)
+        } else {
+            out.push_byte('?')
+        }
+    }
+    if it.inscription.len() > 0 {
+        out.push(" {")
+        out.push(it.inscription)
+        out.push("}")
+    }
+    out
+}
+
+fn depth_text(level: i32) -> str {
+    if level <= 0 { return "Town" }
+    let ft = level * 50
+    "$ft ft"
+}
+
+/// "Faint", "Weak", "Hungry" or "" from the food counter.
+fn food_text(food: i16) -> str {
+    if food < 300 { return "Faint" }
+    if food < 1000 { return "Weak" }
+    if food < 2000 { return "Hungry" }
+    ""
+}
+
+// ----------------------------------------------------------------- symbols
+
+fn item_color(sprite: u8) -> Rgb {
+    match sprite {
+        '$' => c_yellow()
+        '!' => c_cyan()
+        '?' => c_white()
+        '/' | '-' | '_' => c_magenta()
+        '=' | '"' => c_yellow()
+        // Mushroom monsters also use a comma and can be green.
+        ',' => rgb(210, 180, 125)
+        '~' => c_orange()
+        ')' | '|' | '\\' | '}' | '{' => c_blue()
+        '[' | ']' | '(' => rgb(150, 190, 220)
+        '+' | '\'' => c_brown()
+        '<' | '>' => c_white()
+        '^' => c_red()
+        ':' => c_brown()
+        '1' | '2' | '3' | '4' | '5' | '6' => c_yellow()
+        _ => c_text()
+    }
+}
+
+fn monster_color(t: umoria_core.CreatureTemplate, depth: i32) -> Rgb {
+    if t.sprite == 'D' || t.sprite == 'd' || (t.movement & umoria_core.CM_WIN) != 0 { return c_magenta() }
+    let lvl = t.level.to_i32()
+    if lvl > depth + 2 { return c_red() }
+    if lvl > depth { return c_orange() }
+    c_green()
+}
+
+/// The character and color UMoria shows for map position `c`.
+fn map_symbol(gs: umoria_core.GameState, c: umoria_core.Coord) -> (u8, Rgb) {
+    if c == gs.player.pos { return ('@', c_yellow()) }
+    let t = gs.dungeon.get_tile(c)
+
+    let m = t.creature_id.to_u64()
+    if m >= umoria_core.MON_MIN_INDEX_ID && m < gs.monsters.len() {
+        if gs.monsters[m].alive && gs.monsters[m].lit {
+            let tpl = umoria_core.get_creature(gs.monsters[m].creature_id)
+            return (tpl.sprite, monster_color(tpl, gs.dungeon.level))
+        }
+    }
+
+    let known = t.permanent_light || t.temporary_light || t.field_mark
+    if !known { return (' ', c_text()) }
+
+    let i = t.treasure_id.to_u64()
+    if i >= umoria_core.MIN_TREASURE_LIST_ID && i < gs.items.len() {
+        let tval = gs.items[i].tval
+        if tval == umoria_core.TV_SECRET_DOOR { return ('#', c_text()) }
+        if tval != umoria_core.TV_NOTHING && tval != umoria_core.TV_INVIS_TRAP {
+            let sprite = gs.items[i].sprite
+            return (sprite, item_color(sprite))
+        }
+    }
+
+    let f = t.feature_id
+    if f == umoria_core.TILE_NULL_WALL { return (' ', c_text()) }
+    if f == umoria_core.TILE_MAGMA_WALL { return ('%', rgb(150, 100, 80)) }
+    if f == umoria_core.TILE_QUARTZ_WALL { return ('%', rgb(220, 220, 240)) }
+    if f >= umoria_core.MIN_CAVE_WALL { return ('#', rgb(160, 160, 160)) }
+    let lit = t.temporary_light || t.permanent_light
+    ('.', if lit { c_text() } else { c_dim() })
+}
+
+// ------------------------------------------------------------------ panels
+
+/// First map coordinate shown on one axis: centred on the player, clamped to the level.
+fn panel_origin(player: i32, view: i32, size: i32) -> i32 {
+    if size <= view { return 0 }
+    std.num.clamp(player - view / 2, 0, size - view)
+}
+
+fn draw_map(mut f: AsciiFrame, gs: umoria_core.GameState) {
+    if f.cols <= SIDEBAR_WIDTH || f.rows <= 2 { return }
+    let view_w = (f.cols - SIDEBAR_WIDTH).to_i32()
+    let view_h = (f.rows - 2).to_i32()
+    let x0 = panel_origin(gs.player.pos.x, view_w, gs.dungeon.width)
+    let y0 = panel_origin(gs.player.pos.y, view_h, gs.dungeon.height)
+    for vy in 0..view_h {
+        for vx in 0..view_w {
+            let c = umoria_core.Coord { y: y0 + vy, x: x0 + vx }
+            if gs.dungeon.in_bounds(c) {
+                let (ch, color) = map_symbol(gs, c)
+                put(mut f, SIDEBAR_WIDTH + vx.to_u32(), 1 + vy.to_u32(), ch, color)
+            }
+        }
+    }
+}
+
+fn side(mut f: AsciiFrame, row: u32, s: str, fg: Rgb) {
+    if row + 1 >= f.rows { return }
+    let end = std.num.min(f.cols, SIDEBAR_WIDTH - 1)
+    text_clip(mut f, 0, row, end, s, fg)
+}
+
+fn stat_label(i: u64) -> str {
+    match i {
+        0 => "STR: "
+        1 => "INT: "
+        2 => "WIS: "
+        3 => "DEX: "
+        4 => "CON: "
+        _ => "CHR: "
+    }
+}
+
+fn draw_sidebar(mut f: AsciiFrame, gs: umoria_core.GameState) {
+    let name = gs.player.name.clone()
+    side(mut f, 1, name, c_white())
+    side(mut f, 2, race_name(gs.player.race_id), c_text())
+    side(mut f, 3, class_name(gs.player.class_id), c_text())
+    for i in 0u64..6u64 {
+        let line: str = stat_label(i)
+        let v = stat_text(gs.player.stats_used[i])
+        line.push(v)
+        side(mut f, 5 + i.to_u32(), line, c_green())
+    }
+    let level = num(gs.player.level.to_i32(), 7)
+    side(mut f, 12, "LEV $level", c_text())
+    let exp = num(gs.player.exp, 7)
+    side(mut f, 13, "EXP $exp", c_text())
+    let gold = num(gs.player.gold, 8)
+    side(mut f, 14, "AU $gold", c_yellow())
+    let ac = num(gs.player.display_ac.to_i32(), 8)
+    side(mut f, 16, "AC $ac", c_text())
+
+    let hp = gs.player.hp
+    let max_hp = gs.player.max_hp
+    let low = hp.to_i64() * 3 < max_hp.to_i64()
+    let hurt = hp < max_hp
+    let hp_color = if low { c_red() } else if hurt { c_yellow() } else { c_green() }
+    side(mut f, 17, "HP $hp/$max_hp", hp_color)
+    let mana = gs.player.mana
+    let max_mana = gs.player.max_mana
+    side(mut f, 18, "MANA $mana/$max_mana", c_blue())
+
+    let food = food_text(gs.player.status.food)
+    if food.len() == 0 { side(mut f, 20, "Fed", c_dim()) } else { side(mut f, 20, food, c_orange()) }
+    let depth = depth_text(gs.dungeon.level)
+    side(mut f, 21, depth, c_white())
+}
+
+fn flag(mut f: AsciiFrame, col: u32, label: str, fg: Rgb) -> u32 {
+    if label.len() == 0 { return col }
+    let row = f.rows - 1
+    text(mut f, col, row, label, fg)
+    col + label.len().to_u32() + 1
+}
+
+fn draw_status(mut f: AsciiFrame, gs: umoria_core.GameState) {
+    if f.rows < 2 { return }
+    let col: u32 = 0
+    let food = food_text(gs.player.status.food)
+    col = flag(mut f, col, food, c_orange())
+    if gs.player.status.blind > 0 { col = flag(mut f, col, "Blind", c_red()) }
+    if gs.player.status.confused > 0 { col = flag(mut f, col, "Confused", c_magenta()) }
+    // PY_SEARCH
+    if (gs.player.status.status & 0x100) != 0 { col = flag(mut f, col, "Search", c_cyan()) }
+
+    // The mode bar starts at a fixed column unless the flags need the room.
+    col = std.num.max(col, 29u32)
+    let ascii_on = gs.render_mode == .Ascii
+    let two_d_on = gs.render_mode == .Tiles2D
+    let three_d_on = gs.render_mode == .FirstPerson3D
+    let row = f.rows - 1
+    text(mut f, col, row, "[", c_dim())
+    text(mut f, col + 1, row, "F1:ASCII", if ascii_on { c_white() } else { c_dim() })
+    text(mut f, col + 10, row, "F2:2D", if two_d_on { c_white() } else { c_dim() })
+    text(mut f, col + 16, row, "F3:3D", if three_d_on { c_white() } else { c_dim() })
+    text(mut f, col + 21, row, "]", c_dim())
+
+    let keys: str = match gs.controls {
+        .ClassicVi => "Vi-keys"
+        .ArrowsNumpad => "Arrows"
+        .Wasd3D => "WASD"
+    }
+    let gen: str = match gs.world_gen {
+        .ClassicMoria => "Moria"
+        .CavernBsp => "Cavern"
+    }
+    text(mut f, col + 23, row, keys, c_text())
+    text(mut f, col + 24 + keys.len().to_u32(), row, gen, c_text())
+}
+
+fn latest_message(gs: umoria_core.GameState) -> str {
+    let n = gs.messages.len()
+    if n == 0 { return "" }
+    gs.messages[n - 1].clone()
+}
+
+// ---------------------------------------------------------------- overlays
+
+/// Blanks the map area (everything between the message and status lines, right of the sidebar).
+fn clear_view(mut f: AsciiFrame) {
+    if f.rows < 2 { return }
+    let right = f.cols
+    let bottom = f.rows - 1
+    clear_rect(mut f, SIDEBAR_WIDTH - 1, 1, right, bottom)
+}
+
+fn clear_all(mut f: AsciiFrame) {
+    let right = f.cols
+    let bottom = f.rows
+    clear_rect(mut f, 0, 0, right, bottom)
+}
+
+/// Last row an overlay list may use (exclusive).
+fn list_bottom(f: AsciiFrame) -> u32 { if f.rows > 2 { f.rows - 2 } else { 0 } }
+
+fn footer(mut f: AsciiFrame, s: str) {
+    if f.rows < 2 { return }
+    let row = f.rows - 2
+    text(mut f, SIDEBAR_WIDTH, row, s, c_dim())
+}
+
+fn draw_inventory(mut f: AsciiFrame, gs: umoria_core.GameState) {
+    clear_view(mut f)
+    let used = gs.player.pack_count
+    let title = "Inventory ($used/22)"
+    text(mut f, SIDEBAR_WIDTH + 1, 1, title, c_white())
+    let row: u32 = 2
+    let bottom = list_bottom(f)
+    let n = std.num.min(gs.player.inventory.len(), umoria_core.EQUIP_WIELD)
+    for slot in 0u64..n {
+        if !gs.player.inventory[slot].is_empty() {
+            if row >= bottom { break }
+            let key = letter(slot)
+            let label = item_label(gs.player.inventory[slot])
+            let line = "$key) $label"
+            text(mut f, SIDEBAR_WIDTH + 1, row, line, c_text())
+            row = row + 1
+        }
+    }
+    if row == 2 { text(mut f, SIDEBAR_WIDTH + 1, row, "You are carrying nothing.", c_dim()) }
+    footer(mut f, "[ESC to close]")
+}
+
+fn equip_label(slot: u64) -> str {
+    match slot {
+        22 => "Wielding  "
+        23 => "On head   "
+        24 => "At neck   "
+        25 => "On body   "
+        26 => "On arm    "
+        27 => "On hands  "
+        28 => "Right ring"
+        29 => "Left ring "
+        30 => "On feet   "
+        31 => "About body"
+        32 => "Light     "
+        _ => "Secondary "
+    }
+}
+
+fn draw_equipment(mut f: AsciiFrame, gs: umoria_core.GameState) {
+    clear_view(mut f)
+    text(mut f, SIDEBAR_WIDTH + 1, 1, "Equipment", c_white())
+    let row: u32 = 2
+    let shown: u64 = 0
+    let bottom = list_bottom(f)
+    let n = std.num.min(gs.player.inventory.len(), umoria_core.PLAYER_INVENTORY_SIZE)
+    for slot in umoria_core.EQUIP_WIELD..n {
+        if !gs.player.inventory[slot].is_empty() {
+            if row >= bottom { break }
+            let key = letter(shown)
+            let where_ = equip_label(slot)
+            let label = item_label(gs.player.inventory[slot])
+            let line = "$key) $where_ : $label"
+            text(mut f, SIDEBAR_WIDTH + 1, row, line, c_text())
+            row = row + 1
+            shown = shown + 1
+        }
+    }
+    if shown == 0 { text(mut f, SIDEBAR_WIDTH + 1, row, "You are not using anything.", c_dim()) }
+    footer(mut f, "[ESC to close]")
+}
+
+fn draw_store(mut f: AsciiFrame, gs: umoria_core.GameState, store_id: u8) {
+    clear_view(mut f)
+    text(mut f, SIDEBAR_WIDTH + 1, 1, store_name(store_id), c_yellow())
+    if f.cols > 12 {
+        let col = f.cols - 12
+        text(mut f, col, 1, "Asking", c_dim())
+    }
+    let s = store_id.to_u64()
+    let row: u32 = 2
+    let bottom = list_bottom(f)
+    let price_col: u32 = if f.cols > 12 { f.cols - 12 } else { f.cols }
+    if s < gs.stores.len() {
+        for i in 0u64..gs.stores[s].stock.len() {
+            if row >= bottom { break }
+            let key = letter(i)
+            let label = item_label(gs.stores[s].stock[i].item)
+            let line = "$key) $label"
+            let end = if price_col > 0 { price_col - 1 } else { 0 }
+            text_clip(mut f, SIDEBAR_WIDTH + 1, row, end, line, c_text())
+            let cost = gs.stores[s].stock[i].cost
+            let price = if cost < 0 { 0 - cost.to_i64() } else { cost.to_i64() }
+            let p = "$price"
+            let padded = pad_left(p, 8)
+            text(mut f, price_col, row, padded, c_yellow())
+            row = row + 1
+        }
+    }
+    if row == 2 { text(mut f, SIDEBAR_WIDTH + 1, row, "The shelves are empty.", c_dim()) }
+    let gold = gs.player.gold
+    let have = "Gold remaining: $gold   [ESC to leave]"
+    footer(mut f, have)
+}
+
+fn draw_help(mut f: AsciiFrame, gs: umoria_core.GameState) {
+    clear_view(mut f)
+    text(mut f, SIDEBAR_WIDTH + 1, 1, "Commands", c_white())
+    let move_help: str = match gs.controls {
+        .ClassicVi => "h j k l y u b n  move   (shift: run)"
+        .ArrowsNumpad => "Arrows / numpad  move   (shift: run)"
+        .Wasd3D => "W/S forward/back  A/D strafe  Q/E turn"
+    }
+    text(mut f, SIDEBAR_WIDTH + 1, 2, move_help, c_text())
+    let lines: [str; 14] = [
+        "i  inventory        e  equipment"
+        "w  wear/wield       t  take off"
+        "d  drop             g  pick up"
+        "E  eat              q  quaff potion"
+        "r  read scroll      a  aim wand"
+        "u  use staff        f  throw/fire"
+        "m  cast spell       p  pray"
+        "o  open door        c  close door"
+        "T  tunnel           D  disarm"
+        "B  bash             s  search"
+        "#  search mode      R  rest"
+        "<  go up stairs     >  go down stairs"
+        "C  character        ?  this help"
+        "F1 ASCII  F2 2D  F3 3D  (switch view)"
+    ]
+    for i in 0u64..14u64 {
+        let row = 4 + i.to_u32()
+        if row < list_bottom(f) { text(mut f, SIDEBAR_WIDTH + 1, row, lines[i], c_text()) }
+    }
+    footer(mut f, "[ESC to close]")
+}
+
+fn draw_sheet(mut f: AsciiFrame, gs: umoria_core.GameState) {
+    clear_all(mut f)
+    let name = gs.player.name.clone()
+    let race = race_name(gs.player.race_id)
+    let class = class_name(gs.player.class_id)
+    let sex: str = if gs.player.male { "Male" } else { "Female" }
+    text(mut f, 1, 1, "Name  : $name", c_white())
+    text(mut f, 1, 2, "Race  : $race", c_text())
+    text(mut f, 1, 3, "Sex   : $sex", c_text())
+    text(mut f, 1, 4, "Class : $class", c_text())
+    let age = gs.player.age
+    let height = gs.player.height
+    let weight = gs.player.weight
+    let social = gs.player.social_class
+    text(mut f, 30, 1, "Age          : $age", c_text())
+    text(mut f, 30, 2, "Height       : $height", c_text())
+    text(mut f, 30, 3, "Weight       : $weight", c_text())
+    text(mut f, 30, 4, "Social Class : $social", c_text())
+    for i in 0u64..6u64 {
+        let line: str = stat_label(i)
+        let v = stat_text(gs.player.stats_used[i])
+        line.push(v)
+        text(mut f, 62, 1 + i.to_u32(), line, c_green())
+    }
+    let to_hit = gs.player.display_to_hit
+    let to_dam = gs.player.display_to_damage
+    let to_ac = gs.player.display_to_ac
+    let ac = gs.player.display_ac
+    text(mut f, 1, 8, "+ To Hit     : $to_hit", c_text())
+    text(mut f, 1, 9, "+ To Damage  : $to_dam", c_text())
+    text(mut f, 1, 10, "+ To AC      : $to_ac", c_text())
+    text(mut f, 1, 11, "  Total AC   : $ac", c_text())
+    let level = gs.player.level
+    let exp = gs.player.exp
+    let max_exp = gs.player.max_exp
+    let gold = gs.player.gold
+    text(mut f, 30, 8, "Level      : $level", c_text())
+    text(mut f, 30, 9, "Experience : $exp", c_text())
+    text(mut f, 30, 10, "Max Exp    : $max_exp", c_text())
+    text(mut f, 30, 11, "Gold       : $gold", c_yellow())
+    let hp = gs.player.hp
+    let max_hp = gs.player.max_hp
+    let mana = gs.player.mana
+    let max_mana = gs.player.max_mana
+    text(mut f, 56, 8, "Hit Points : $hp/$max_hp", c_text())
+    text(mut f, 56, 9, "Mana       : $mana/$max_mana", c_text())
+    text(mut f, 1, 13, "Character Background", c_white())
+    for i in 0u64..std.num.min(gs.player.history.len(), 6u64) {
+        let line = gs.player.history[i].clone()
+        text(mut f, 1, 14 + i.to_u32(), line, c_text())
+    }
+    let bottom = if f.rows > 0 { f.rows - 1 } else { 0 }
+    text(mut f, 1, bottom, "[ESC to close]", c_dim())
+}
+
+fn draw_title(mut f: AsciiFrame) {
+    clear_all(mut f)
+    centered(mut f, 3, "#     #   ###   ####   ###    ##   ", c_brown())
+    centered(mut f, 4, "##   ##  #   #  #   #   #    #  #  ", c_brown())
+    centered(mut f, 5, "# # # #  #   #  ####    #   ###### ", c_orange())
+    centered(mut f, 6, "#  #  #  #   #  #  #    #   #    # ", c_orange())
+    centered(mut f, 7, "#     #   ###   #   #  ###  #    # ", c_yellow())
+    centered(mut f, 9, "The Dungeons of Moria", c_white())
+    centered(mut f, 11, "A Blood port of UMoria 5.7.15", c_text())
+    centered(mut f, 13, "Copyright (c) 1981-86 Robert A. Koeneke", c_dim())
+    centered(mut f, 14, "Copyright (c) 1987-94 James E. Wilson", c_dim())
+    centered(mut f, 15, "Free software under GPL-3.0-or-later", c_dim())
+    centered(mut f, 18, "[Press any key to begin]", c_green())
+}
+
+fn draw_death(mut f: AsciiFrame, gs: umoria_core.GameState) {
+    clear_all(mut f)
+    let stone: [str; 4] = [
+        "    _____________________    "
+        "   /                     \\   "
+        "  /          RIP          \\  "
+        " /                         \\ "
+    ]
+    for i in 0u64..4u64 { centered(mut f, 1 + i.to_u32(), stone[i], c_dim()) }
+    for row in 5u32..18u32 { centered(mut f, row, "|                           |", c_dim()) }
+    centered(mut f, 18, "*|   *   *   *   *   *   *   |*", c_dim())
+    centered(mut f, 19, "_)/\\\\_//\\/\\/\\//\\/\\/\\/\\//_(_", c_green())
+    let name = gs.player.name.clone()
+    let class = class_name(gs.player.class_id)
+    let level = gs.player.level
+    let exp = gs.player.exp
+    let gold = gs.player.gold
+    let depth = depth_text(gs.dungeon.level)
+    let killer = gs.died_from.clone()
+    centered(mut f, 6, name, c_white())
+    centered(mut f, 8, class, c_text())
+    centered(mut f, 9, "Level : $level", c_text())
+    centered(mut f, 10, "$exp Exp", c_text())
+    centered(mut f, 11, "$gold Au", c_yellow())
+    centered(mut f, 13, "Died at $depth", c_text())
+    centered(mut f, 14, "Killed by", c_text())
+    centered(mut f, 15, killer, c_red())
+}
+
+fn draw_victory(mut f: AsciiFrame, gs: umoria_core.GameState) {
+    clear_all(mut f)
+    let name = gs.player.name.clone()
+    let level = gs.player.level
+    let exp = gs.player.exp
+    let gold = gs.player.gold
+    centered(mut f, 5, "*** TOTAL WINNER ***", c_yellow())
+    centered(mut f, 8, name, c_white())
+    centered(mut f, 9, "has slain the Balrog and won the game.", c_text())
+    centered(mut f, 12, "Level $level    $exp Exp    $gold Au", c_text())
+    centered(mut f, 16, "Veni, Vidi, Vici!", c_magenta())
+}
+
+fn draw_messages(mut f: AsciiFrame, gs: umoria_core.GameState) {
+    clear_view(mut f)
+    text(mut f, SIDEBAR_WIDTH + 1, 1, "Message history (newest first)", c_white())
+    let row: u32 = 2
+    let bottom = list_bottom(f)
+    let n = gs.messages.len()
+    for i in 0u64..n {
+        if row >= bottom { break }
+        let line = gs.messages[n - 1 - i].clone()
+        text(mut f, SIDEBAR_WIDTH + 1, row, line, c_text())
+        row = row + 1
+    }
+    footer(mut f, "[ESC to close]")
+}
+
+/// The whole level squeezed into the map area: one cell per block of tiles.
+fn draw_overview(mut f: AsciiFrame, gs: umoria_core.GameState) {
+    clear_view(mut f)
+    if f.cols <= SIDEBAR_WIDTH || f.rows <= 3 { return }
+    let view_w = (f.cols - SIDEBAR_WIDTH).to_i32()
+    let view_h = (f.rows - 3).to_i32()
+    let sx = (gs.dungeon.width + view_w - 1) / view_w
+    let sy = (gs.dungeon.height + view_h - 1) / view_h
+    for y in 0..gs.dungeon.height {
+        for x in 0..gs.dungeon.width {
+            let (ch, color) = map_symbol(gs, umoria_core.Coord { y, x })
+            let col = SIDEBAR_WIDTH + (x / sx).to_u32()
+            let row = 1 + (y / sy).to_u32()
+            // Later tiles replace blanks and floor, never walls or the player with floor.
+            let old = f.cell(col, row).ch
+            if ch == '@' || (ch != ' ' && old != '@' && (old == ' ' || old == '.' || ch != '.')) {
+                put(mut f, col, row, ch, color)
+            }
+        }
+    }
+    footer(mut f, "[ESC to close]")
+}
+
+fn draw_notice(mut f: AsciiFrame, title: str, body: str) {
+    clear_view(mut f)
+    text(mut f, SIDEBAR_WIDTH + 1, 1, title, c_white())
+    text(mut f, SIDEBAR_WIDTH + 1, 3, body, c_text())
+    footer(mut f, "[ESC to close]")
+}
+
+fn draw_spell_book(mut f: AsciiFrame, gs: umoria_core.GameState, book: u8) {
+    clear_view(mut f)
+    text(mut f, SIDEBAR_WIDTH + 1, 1, "Spell book", c_white())
+    let row: u32 = 2
+    while row < list_bottom(f) {
+        let line = (row - 2).to_u64()
+        let .Some(id) = umoria_core.spell_at_book_line(gs, book.to_u64(), line) else { break }
+        let spell = umoria_core.get_spell(gs.player.class_id, id)
+        let label = "${letter(line)}) ${spell.name}  (mana ${spell.mana})"
+        text(mut f, SIDEBAR_WIDTH + 1, row, label, c_text())
+        row += 1
+    }
+    if row == 2 { text(mut f, SIDEBAR_WIDTH + 1, row, "You know no spells from this book.", c_dim()) }
+    footer(mut f, "[a-z] Cast   [ESC to close]")
+}
+
+// ------------------------------------------------------------------ frame
+
+/// Draws the current screen of `gs` into a `cols` x `rows` grid; 80x24 is the classic size.
+/// With `color` false every glyph is green, except white for `@` and other bright text.
+pub fn render_ascii_frame(gs: umoria_core.GameState, cols: u32, rows: u32, color: bool) -> AsciiFrame {
+    let f = AsciiFrame { cols, rows, cells: Vec.filled(cols.to_u64() * rows.to_u64(), blank_cell()) }
+    clear_all(mut f)
+
+    let prompt: str = ""
+    match gs.screen {
+        .Title => draw_title(mut f)
+        .Death => draw_death(mut f, gs)
+        .Victory => draw_victory(mut f, gs)
+        .CharacterSheet => draw_sheet(mut f, gs)
+        _ => {
+            draw_sidebar(mut f, gs)
+            draw_map(mut f, gs)
+            draw_status(mut f, gs)
+            match gs.screen {
+                .Inventory => draw_inventory(mut f, gs)
+                .Equipment => draw_equipment(mut f, gs)
+                .Help => draw_help(mut f, gs)
+                .StoreView { store_id } => draw_store(mut f, gs, store_id)
+                .Messages => draw_messages(mut f, gs)
+                .Map => draw_overview(mut f, gs)
+                .SpellList { book } => draw_spell_book(mut f, gs, book)
+                .Options => draw_notice(mut f, "Options", "Change settings, then press ESC.")
+                .Recall => draw_notice(mut f, "Monster recall", "Name a symbol to recall.")
+                .CharacterCreation => draw_notice(mut f, "Create a character", "Follow the prompts.")
+                .DirPrompt(_) => { prompt.push("Which direction?") }
+                .ItemPrompt(_) => {
+                    draw_inventory(mut f, gs)
+                    prompt.push("Which item? (ESC to cancel)")
+                }
+                .QuitConfirm => { prompt.push("Really quit? (y/n)") }
+                _ => {}
+            }
+            if prompt.len() == 0 {
+                let msg = latest_message(gs)
+                text(mut f, 0, 0, msg, c_white())
+            } else {
+                text(mut f, 0, 0, prompt, c_yellow())
+            }
+        }
+    }
+
+    if !color { to_monochrome(mut f) }
+    f
+}
+
+fn to_monochrome(mut f: AsciiFrame) {
+    for cell in mut f.cells {
+        let bright = cell.ch == '@' || (cell.fg_r == 255 && cell.fg_g == 255 && cell.fg_b == 255)
+        cell.fg_r = if bright { 255 } else { 80 }
+        cell.fg_g = if bright { 255 } else { 220 }
+        cell.fg_b = if bright { 255 } else { 100 }
+    }
+}
+
+// -------------------------------------------------------------------- ANSI
+
+fn push_sgr(mut s: str, lead: str, r: u8, g: u8, b: u8) {
+    s.push_byte(27)
+    s.push(lead)
+    std.text.push_u64(mut s, r.to_u64())
+    s.push_byte(';')
+    std.text.push_u64(mut s, g.to_u64())
+    s.push_byte(';')
+    std.text.push_u64(mut s, b.to_u64())
+    s.push_byte('m')
+}
+
+/// Cursor home, then every row with 24-bit colors. Rows are separated by CR LF (safe in raw
+/// mode) with none after the last, so a full-height terminal does not scroll.
+pub fn frame_to_ansi(frame: AsciiFrame) -> str {
+    let s: str = ""
+    s.push_byte(27)
+    s.push("[H")
+    for row in 0..frame.rows {
+        if row > 0 {
+            s.push_byte(13)
+            s.push_byte(10)
+        }
+        for col in 0..frame.cols {
+            let c = frame.cell(col, row)
+            let prev = if col > 0 { frame.cell(col - 1, row) } else { c }
+            if col == 0 || c.fg_r != prev.fg_r || c.fg_g != prev.fg_g || c.fg_b != prev.fg_b {
+                push_sgr(mut s, "[38;2;", c.fg_r, c.fg_g, c.fg_b)
+            }
+            if col == 0 || c.bg_r != prev.bg_r || c.bg_g != prev.bg_g || c.bg_b != prev.bg_b {
+                push_sgr(mut s, "[48;2;", c.bg_r, c.bg_g, c.bg_b)
+            }
+            push_printable(mut s, c.ch)
+        }
+        s.push_byte(27)
+        s.push("[0m")
+    }
+    s
+}

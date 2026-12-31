@@ -1,0 +1,6 @@
+.refs/
+__pycache__/
+*.pyc
+# compiled binary and its symlink
+/umoria_app
+/umoria-blood

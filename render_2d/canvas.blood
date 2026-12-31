@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_2d
+
+// Drawing primitives. Every one clips to the canvas, so callers may draw partly or fully
+// outside it.
+
+@derive(Copy, Eq)
+struct Rgb { r: u32, g: u32, b: u32 }
+
+priv fn rgb(hex: u32) -> Rgb {
+    Rgb { r: hex >> 16 & 255, g: hex >> 8 & 255, b: hex & 255 }
+}
+
+@derive(Copy, Eq)
+struct Rect { x: i32, y: i32, w: i32, h: i32 }
+
+fn Rect.new(x: i32, y: i32, w: i32, h: i32) -> Rect { Rect { x, y, w, h } }
+
+/// Shrinks a rectangle by `n` pixels on every side.
+fn Rect.inset(r: Rect, n: i32) -> Rect {
+    Rect { x: r.x + n, y: r.y + n, w: r.w - 2 * n, h: r.h - 2 * n }
+}
+
+/// The overlap of two rectangles. Its size is 0 when they do not meet.
+fn Rect.overlap(a: Rect, b: Rect) -> Rect {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    let right = std.num.min(a.x + a.w, b.x + b.w)
+    let bottom = std.num.min(a.y + a.h, b.y + b.h)
+    Rect { x, y, w: std.num.max(right - x, 0), h: std.num.max(bottom - y, 0) }
+}
+
+/// Colour multipliers where 256 leaves a channel unchanged. `grey` (0..=256) removes colour.
+@derive(Copy, Eq)
+struct Tint { r: u32, g: u32, b: u32, grey: u32 }
+
+priv const NO_TINT: Tint = Tint { r: 256, g: 256, b: 256, grey: 0 }
+
+fn Tint.level(n: u32) -> Tint { Tint { r: n, g: n, b: n, grey: 0 } }
+
+fn Tint.apply(t: Tint, c: Rgb) -> Rgb {
+    let mean = (c.r + c.g + c.b) / 3
+    let keep = 256 - t.grey
+    Rgb {
+        r: std.num.min((c.r * keep + mean * t.grey) / 256 * t.r / 256, 255)
+        g: std.num.min((c.g * keep + mean * t.grey) / 256 * t.g / 256, 255)
+        b: std.num.min((c.b * keep + mean * t.grey) / 256 * t.b / 256, 255)
+    }
+}
+
+/// An opaque RGBA8 image.
+struct Canvas { w: i32, h: i32, px: Vec<u8> }
+
+fn Canvas.new(w: i32, h: i32) -> Canvas requires w >= 0 && h >= 0 {
+    Canvas { w, h, px: Vec.filled(w.to_u64() * h.to_u64() * 4, 255) }
+}
+
+fn Canvas.bounds(c: Canvas) -> Rect { Rect { x: 0, y: 0, w: c.w, h: c.h } }
+
+/// Blends `col` over the pixel at byte offset `at`. `alpha` 256 replaces it.
+fn Canvas.blend(mut c: Canvas, at: u64, col: Rgb, alpha: u32) {
+    if alpha >= 256 {
+        c.px[at] = col.r.to_u8()
+        c.px[at + 1] = col.g.to_u8()
+        c.px[at + 2] = col.b.to_u8()
+        return
+    }
+    let keep = 256 - alpha
+    c.px[at] = ((c.px[at].to_u32() * keep + col.r * alpha) >> 8).to_u8()
+    c.px[at + 1] = ((c.px[at + 1].to_u32() * keep + col.g * alpha) >> 8).to_u8()
+    c.px[at + 2] = ((c.px[at + 2].to_u32() * keep + col.b * alpha) >> 8).to_u8()
+}
+
+/// The byte offset of an in-bounds pixel.
+fn Canvas.offset(c: Canvas, x: i32, y: i32) -> u64 {
+    (y.to_u64() * c.w.to_u64() + x.to_u64()) * 4
+}
+
+fn Canvas.fill(mut c: Canvas, area: Rect, col: Rgb, alpha: u32) {
+    let r = area.overlap(c.bounds())
+    for y in r.y..r.y + r.h {
+        let at = c.offset(r.x, y)
+        for _ in 0..r.w {
+            c.blend(at, col, alpha)
+            at += 4
+        }
+    }
+}
+
+/// A one-pixel bevel: `top` on the top and left edges, `bottom` on the others.
+fn Canvas.bevel(mut c: Canvas, r: Rect, top: Rgb, bottom: Rgb) {
+    c.fill(Rect { x: r.x, y: r.y, w: r.w, h: 1 }, top, 256)
+    c.fill(Rect { x: r.x, y: r.y, w: 1, h: r.h }, top, 256)
+    c.fill(Rect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, bottom, 256)
+    c.fill(Rect { x: r.x + r.w - 1, y: r.y, w: 1, h: r.h }, bottom, 256)
+}
+
+/// A soft oval shadow filling `area`.
+fn Canvas.shadow(mut c: Canvas, area: Rect, clip: Rect) {
+    if area.w <= 0 || area.h <= 0 { return }
+    let r = area.overlap(clip).overlap(c.bounds())
+    for y in r.y..r.y + r.h {
+        let v = (2 * (y - area.y) + 1 - area.h) * 128 / area.h
+        for x in r.x..r.x + r.w {
+            let u = (2 * (x - area.x) + 1 - area.w) * 128 / area.w
+            let d = u * u + v * v
+            if d < 16384 {
+                let at = c.offset(x, y)
+                c.blend(at, Rgb { r: 0, g: 0, b: 0 }, ((16384 - d) / 110).to_u32())
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------- sprites
+
+/// The average colour (alpha-weighted) and alpha of the atlas pixels that one of `size` steps
+/// covers in each direction. Averaging keeps detail that skipping pixels would drop.
+priv fn sample(sheet: [u8], tile: u32, sx: i32, sy: i32, w: i32, h: i32) -> (Rgb, u32) {
+    let x0 = sx * TILE_PX / w
+    let y0 = sy * TILE_PX / h
+    let x1 = std.num.max((sx + 1) * TILE_PX / w, x0 + 1)
+    let y1 = std.num.max((sy + 1) * TILE_PX / h, y0 + 1)
+    let left = (tile % 4).to_i32() * TILE_PX
+    let top = (tile / 4 % 4).to_i32() * TILE_PX
+    let r: u32 = 0
+    let g: u32 = 0
+    let b: u32 = 0
+    let a: u32 = 0
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let at = ((top + y) * ATLAS_PX + left + x).to_u64() * 4
+            let alpha = sheet[at + 3].to_u32()
+            r += sheet[at].to_u32() * alpha
+            g += sheet[at + 1].to_u32() * alpha
+            b += sheet[at + 2].to_u32() * alpha
+            a += alpha
+        }
+    }
+    if a == 0 { return (Rgb { r: 0, g: 0, b: 0 }, 0) }
+    let mean = a / ((x1 - x0) * (y1 - y0)).to_u32()
+    // The baked sprites top out near 250, which should still count as solid.
+    (Rgb { r: r / a, g: g / a, b: b / a }, if mean >= 240 { 256 } else { mean })
+}
+
+/// Draws atlas tile `tile` scaled to `dst`, limited to `clip`.
+fn Canvas.sprite(mut c: Canvas, sheet: [u8], tile: u32, dst: Rect, tint: Tint, clip: Rect) {
+    if sheet.len() != ATLAS_BYTES { return }
+    let r = dst.overlap(clip).overlap(c.bounds())
+    for y in r.y..r.y + r.h {
+        let at = c.offset(r.x, y)
+        for x in r.x..r.x + r.w {
+            let (col, alpha) = sample(sheet, tile, x - dst.x, y - dst.y, dst.w, dst.h)
+            if alpha > 0 { c.blend(at, tint.apply(col), alpha) }
+            at += 4
+        }
+    }
+}
+
+/// Covers `area` with repeats of one atlas tile.
+fn Canvas.texture(mut c: Canvas, sheet: [u8], tile: u32, area: Rect, tint: Tint) {
+    let y = area.y
+    while y < area.y + area.h {
+        let x = area.x
+        while x < area.x + area.w {
+            c.sprite(sheet, tile, Rect { x, y, w: TILE_PX, h: TILE_PX }, tint, area)
+            x += TILE_PX
+        }
+        y += TILE_PX
+    }
+}
+
+// -------------------------------------------------------------------- text
+
+/// Glyph codes for `s`. Danish letters lose their accents; other non-ASCII becomes `?`.
+priv fn glyphs(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    let lead: u8 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 32 && b < 127 {
+            out.push(b)
+        } else if b >= 0xC0 {
+            lead = b
+            out.push('?')
+        } else if b >= 0x80 && lead == 0xC3 {
+            let plain: u8 = match b {
+                0xA5 | 0xA6 => 'a',
+                0xB8 => 'o',
+                0x85 | 0x86 => 'A',
+                0x98 => 'O',
+                0xA9 => 'e',
+                _ => '?',
+            }
+            let last = out.len() - 1
+            out[last] = plain
+            lead = 0
+        } else if b < 32 {
+            out.push(' ')
+        }
+    }
+    out
+}
+
+priv fn text_width(s: str, scale: i32) -> i32 { glyphs(s).len().to_i32() * 8 * scale }
+
+fn Canvas.glyph(mut c: Canvas, x: i32, y: i32, code: u8, col: Rgb, scale: i32) {
+    let base = (code - 32).to_u64() * 8
+    for row in 0..8i32 {
+        let bits = FONT[base + row.to_u64()]
+        for i in 0..8i32 {
+            if (bits >> i.to_u8()) & 1 == 1 {
+                c.fill(Rect { x: x + i * scale, y: y + row * scale, w: scale, h: scale }, col, 256)
+            }
+        }
+    }
+}
+
+/// Text with a drop shadow. Text wider than `max_w` ends in `..`.
+fn Canvas.text(mut c: Canvas, x: i32, y: i32, s: str, col: Rgb, scale: i32, max_w: i32) {
+    let codes = glyphs(s)
+    let room = std.num.max(max_w, 0).to_u64() / (8 * scale).to_u64()
+    if codes.len() > room {
+        codes.truncate(room)
+        for i in 0..std.num.min<u64>(room, 2) { codes[room - 1 - i] = '.' }
+    }
+    let at = x
+    for code in codes {
+        c.glyph(at + scale, y + scale, code, Rgb { r: 0, g: 0, b: 0 }, scale)
+        c.glyph(at, y, code, col, scale)
+        at += 8 * scale
+    }
+}
+
+fn Canvas.text_centred(mut c: Canvas, area: Rect, y: i32, s: str, col: Rgb, scale: i32) {
+    let w = std.num.min(text_width(s, scale), area.w)
+    c.text(area.x + (area.w - w) / 2, y, s, col, scale, area.w)
+}
+
+/// Right-aligned text ending at `right`.
+fn Canvas.text_right(mut c: Canvas, right: i32, y: i32, s: str, col: Rgb) {
+    let w = text_width(s, 1)
+    c.text(right - w, y, s, col, 1, w)
+}

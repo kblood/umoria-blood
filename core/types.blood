@@ -1,0 +1,972 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+
+namespace umoria_core
+
+// ---------------------------------------------------------------- geometry
+
+/// A map position. `y` grows south, `x` grows east.
+@derive(Copy, Eq)
+pub struct Coord { pub y: i32, pub x: i32 }
+
+pub fn Coord.new(y: i32, x: i32) -> Coord { Coord { y, x } }
+
+pub fn Coord.add(a: Coord, b: Coord) -> Coord { Coord { y: a.y + b.y, x: a.x + b.x } }
+
+/// The neighbour one step away in direction `d`.
+pub fn Coord.step(c: Coord, d: Dir) -> Coord { c.add(dir_delta(d)) }
+
+/// UMoria's `coordDistanceBetween`: the long axis plus half the short one.
+pub fn Coord.distance(a: Coord, b: Coord) -> i32 {
+    let dy = if a.y > b.y { a.y - b.y } else { b.y - a.y }
+    let dx = if a.x > b.x { a.x - b.x } else { b.x - a.x }
+    let shorter = if dy > dx { dx } else { dy }
+    (((dy + dx) << 1) - shorter) >> 1
+}
+
+/// Keypad directions in UMoria order (`SW` is key 1, `NE` is key 9).
+/// `None` means "not chosen yet"; `Wait` is key 5.
+@derive(Copy, Eq)
+pub enum Dir { None, SW, S, SE, W, Wait, E, NW, N, NE }
+
+pub fn dir_delta(d: Dir) -> Coord {
+    match d {
+        .None | .Wait => Coord { y: 0, x: 0 }
+        .SW => Coord { y: 1, x: -1 }
+        .S => Coord { y: 1, x: 0 }
+        .SE => Coord { y: 1, x: 1 }
+        .W => Coord { y: 0, x: -1 }
+        .E => Coord { y: 0, x: 1 }
+        .NW => Coord { y: -1, x: -1 }
+        .N => Coord { y: -1, x: 0 }
+        .NE => Coord { y: -1, x: 1 }
+    }
+}
+
+/// Turns 45 degrees counter-clockwise. `None` and `Wait` are unchanged.
+pub fn dir_turn_left(d: Dir) -> Dir {
+    match d {
+        .None => .None
+        .Wait => .Wait
+        .N => .NW
+        .NW => .W
+        .W => .SW
+        .SW => .S
+        .S => .SE
+        .SE => .E
+        .E => .NE
+        .NE => .N
+    }
+}
+
+/// Turns 45 degrees clockwise. `None` and `Wait` are unchanged.
+pub fn dir_turn_right(d: Dir) -> Dir {
+    match d {
+        .None => .None
+        .Wait => .Wait
+        .N => .NE
+        .NE => .E
+        .E => .SE
+        .SE => .S
+        .S => .SW
+        .SW => .W
+        .W => .NW
+        .NW => .N
+    }
+}
+
+pub fn dir_opposite(d: Dir) -> Dir { dir_strafe_left(dir_strafe_left(d)) }
+
+/// The direction 90 degrees to the left of facing `d`.
+pub fn dir_strafe_left(d: Dir) -> Dir { dir_turn_left(dir_turn_left(d)) }
+
+/// The direction 90 degrees to the right of facing `d`.
+pub fn dir_strafe_right(d: Dir) -> Dir { dir_turn_right(dir_turn_right(d)) }
+
+@derive(Copy, Eq)
+pub struct Dice { pub count: u8, pub sides: u8 }
+
+pub fn Dice.new(count: u8, sides: u8) -> Dice { Dice { count, sides } }
+
+pub fn Dice.max_roll(d: Dice) -> i32 { d.count.to_i32() * d.sides.to_i32() }
+
+// ------------------------------------------------------------------- tiles
+
+pub const TILE_NULL_WALL: u8 = 0
+pub const TILE_DARK_FLOOR: u8 = 1
+pub const TILE_LIGHT_FLOOR: u8 = 2
+pub const MAX_CAVE_ROOM: u8 = 2
+pub const TILE_CORR_FLOOR: u8 = 3
+pub const MAX_OPEN_SPACE: u8 = 3
+/// Corridor floor holding a closed, stuck or secret door, or rubble.
+pub const TILE_BLOCKED_FLOOR: u8 = 4
+pub const MIN_CLOSED_SPACE: u8 = 4
+pub const MAX_CAVE_FLOOR: u8 = 4
+/// Scratch walls used only while generating a level.
+pub const TMP1_WALL: u8 = 8
+pub const TMP2_WALL: u8 = 9
+pub const MIN_CAVE_WALL: u8 = 12
+pub const TILE_GRANITE_WALL: u8 = 12
+pub const TILE_MAGMA_WALL: u8 = 13
+pub const TILE_QUARTZ_WALL: u8 = 14
+pub const TILE_BOUNDARY_WALL: u8 = 15
+
+/// `creature_id` indexes `GameState.monsters` (0 none, 1 the player) and `treasure_id` indexes
+/// `GameState.items` (0 none). Neither is a template id.
+@derive(Copy, Eq)
+pub struct Tile {
+    pub creature_id: u16
+    pub treasure_id: u16
+    pub feature_id: u8
+    pub perma_lit_room: bool
+    pub field_mark: bool
+    pub permanent_light: bool
+    pub temporary_light: bool
+}
+
+pub fn Tile.empty() -> Tile { Tile.of_feature(TILE_NULL_WALL) }
+
+pub fn Tile.of_feature(feature_id: u8) -> Tile {
+    Tile {
+        creature_id: 0
+        treasure_id: 0
+        feature_id
+        perma_lit_room: false
+        field_mark: false
+        permanent_light: false
+        temporary_light: false
+    }
+}
+
+/// Walkable, see-through floor.
+pub fn Tile.is_open(t: Tile) -> bool {
+    t.feature_id != TILE_NULL_WALL && t.feature_id <= MAX_OPEN_SPACE
+}
+
+pub fn Tile.is_wall(t: Tile) -> bool { t.feature_id >= MIN_CAVE_WALL }
+
+// ---------------------------------------------------- treasure type values
+
+/// UMoria's `TV_NEVER` (-1, "match nothing") has no `u8` form: use `Option<u8>` for searches.
+pub const TV_NOTHING: u8 = 0
+pub const TV_MISC: u8 = 1
+pub const TV_CHEST: u8 = 2
+pub const TV_MIN_WEAR: u8 = 10
+pub const TV_MIN_ENCHANT: u8 = 10
+pub const TV_SLING_AMMO: u8 = 10
+pub const TV_BOLT: u8 = 11
+pub const TV_ARROW: u8 = 12
+pub const TV_SPIKE: u8 = 13
+pub const TV_LIGHT: u8 = 15
+pub const TV_BOW: u8 = 20
+pub const TV_HAFTED: u8 = 21
+pub const TV_POLEARM: u8 = 22
+pub const TV_SWORD: u8 = 23
+pub const TV_DIGGING: u8 = 25
+pub const TV_BOOTS: u8 = 30
+pub const TV_GLOVES: u8 = 31
+pub const TV_CLOAK: u8 = 32
+pub const TV_HELM: u8 = 33
+pub const TV_SHIELD: u8 = 34
+pub const TV_HARD_ARMOR: u8 = 35
+pub const TV_SOFT_ARMOR: u8 = 36
+pub const TV_MAX_ENCHANT: u8 = 39
+pub const TV_AMULET: u8 = 40
+pub const TV_RING: u8 = 45
+pub const TV_MAX_WEAR: u8 = 50
+pub const TV_STAFF: u8 = 55
+pub const TV_WAND: u8 = 65
+pub const TV_SCROLL1: u8 = 70
+pub const TV_SCROLL2: u8 = 71
+pub const TV_POTION1: u8 = 75
+pub const TV_POTION2: u8 = 76
+pub const TV_FLASK: u8 = 77
+pub const TV_FOOD: u8 = 80
+pub const TV_MAGIC_BOOK: u8 = 90
+pub const TV_PRAYER_BOOK: u8 = 91
+pub const TV_MAX_OBJECT: u8 = 99
+pub const TV_GOLD: u8 = 100
+pub const TV_MAX_PICK_UP: u8 = 100
+pub const TV_INVIS_TRAP: u8 = 101
+pub const TV_MIN_VISIBLE: u8 = 102
+pub const TV_VIS_TRAP: u8 = 102
+pub const TV_RUBBLE: u8 = 103
+pub const TV_MIN_DOORS: u8 = 104
+pub const TV_OPEN_DOOR: u8 = 104
+pub const TV_CLOSED_DOOR: u8 = 105
+pub const TV_UP_STAIR: u8 = 107
+pub const TV_DOWN_STAIR: u8 = 108
+pub const TV_SECRET_DOOR: u8 = 109
+pub const TV_STORE_DOOR: u8 = 110
+pub const TV_MAX_VISIBLE: u8 = 110
+
+// ------------------------------------------------------------ table limits
+
+pub const DUNGEON_MAX_HEIGHT: i32 = 66
+pub const DUNGEON_MAX_WIDTH: i32 = 198
+/// Town size, and the size of one map panel.
+pub const SCREEN_HEIGHT: i32 = 22
+pub const SCREEN_WIDTH: i32 = 66
+
+pub const PLAYER_MAX_LEVEL: u64 = 40
+pub const PLAYER_MAX_CLASSES: u64 = 6
+pub const PLAYER_MAX_RACES: u64 = 8
+pub const PLAYER_INVENTORY_SIZE: u64 = 34
+
+pub const MON_MAX_CREATURES: u64 = 279
+pub const MON_ATTACK_TYPES: u64 = 215
+pub const MON_TOTAL_ALLOCATIONS: u64 = 125
+/// First usable slot in `GameState.monsters`: 0 is "none" and 1 is the player.
+pub const MON_MIN_INDEX_ID: u64 = 2
+
+pub const MAX_OBJECTS_IN_GAME: u64 = 420
+pub const MAX_DUNGEON_OBJECTS: u64 = 344
+pub const LEVEL_MAX_OBJECTS: u64 = 175
+/// First usable slot in `GameState.items`: 0 is "none".
+pub const MIN_TREASURE_LIST_ID: u64 = 1
+
+pub const MAX_STORES: u64 = 6
+pub const MAX_OWNERS: u64 = 18
+pub const STORE_MAX_DISCRETE_ITEMS: u64 = 24
+
+// Indexes into the `[_; 6]` stat arrays.
+pub const A_STR: u64 = 0
+pub const A_INT: u64 = 1
+pub const A_WIS: u64 = 2
+pub const A_DEX: u64 = 3
+pub const A_CON: u64 = 4
+pub const A_CHR: u64 = 5
+
+// Slots in `Player.inventory`: 0..=21 is the pack, 22..=33 is worn equipment.
+pub const EQUIP_WIELD: u64 = 22
+pub const EQUIP_HEAD: u64 = 23
+pub const EQUIP_NECK: u64 = 24
+pub const EQUIP_BODY: u64 = 25
+pub const EQUIP_ARM: u64 = 26
+pub const EQUIP_HANDS: u64 = 27
+pub const EQUIP_RIGHT: u64 = 28
+pub const EQUIP_LEFT: u64 = 29
+pub const EQUIP_FEET: u64 = 30
+pub const EQUIP_OUTER: u64 = 31
+pub const EQUIP_LIGHT: u64 = 32
+pub const EQUIP_AUX: u64 = 33
+
+// --------------------------------------------------------------- creatures
+
+/// One row of `creatures_list`. `speed` is stored +10; `atk0..atk3` index the attack table.
+pub struct CreatureTemplate {
+    pub id: u16
+    pub name: str
+    pub movement: u32
+    pub spells: u32
+    pub defenses: u16
+    pub kill_exp: u32
+    pub sleep_counter: u8
+    pub area_radius: u8
+    pub ac: u8
+    pub speed: u8
+    pub sprite: u8
+    pub hit_die: Dice
+    pub atk0: u8
+    pub atk1: u8
+    pub atk2: u8
+    pub atk3: u8
+    pub level: u8
+}
+
+@derive(Copy, Eq)
+pub struct MonsterAttack { pub type_id: u8, pub desc_id: u8, pub dice: Dice }
+
+/// A living monster. `creature_id` is a `CreatureTemplate` id; `speed` has the +10 removed.
+@derive(Copy, Eq)
+pub struct Monster {
+    pub alive: bool
+    pub creature_id: u16
+    pub hp: i32
+    pub max_hp: i32
+    pub sleep_count: i32
+    pub speed: i32
+    pub pos: Coord
+    pub distance: u8
+    pub lit: bool
+    /// Game turn through which a detection effect reveals the monster.
+    pub revealed_until: i32
+    pub stunned: u8
+    pub confused: u8
+}
+
+/// A free monster slot.
+pub fn Monster.empty() -> Monster {
+    Monster {
+        alive: false
+        creature_id: 0
+        hp: 0
+        max_hp: 0
+        sleep_count: 0
+        speed: 0
+        pos: Coord { y: 0, x: 0 }
+        distance: 0
+        lit: false
+        revealed_until: -1
+        stunned: 0
+        confused: 0
+    }
+}
+
+// ------------------------------------------------------------------- items
+
+/// One row of `game_objects`.
+pub struct ItemTemplate {
+    pub id: u16
+    pub name: str
+    pub flags: u32
+    pub tval: u8
+    pub sprite: u8
+    pub p1: i32
+    pub cost: i32
+    pub sval: u8
+    pub count: u8
+    pub weight: u16
+    pub to_hit: i16
+    pub to_damage: i16
+    pub ac: i16
+    pub to_ac: i16
+    pub damage: Dice
+    pub level: u8
+}
+
+/// An item in the pack, on the floor or in a store. The defaulted fields keep UMoria state
+/// that `identified` and `cursed` cannot hold.
+pub struct Item {
+    pub template_id: u16
+    pub name: str
+    pub tval: u8
+    pub sval: u8
+    pub sprite: u8
+    pub flags: u32
+    pub p1: i32
+    pub cost: i32
+    pub count: u16
+    pub weight: u16
+    pub to_hit: i16
+    pub to_damage: i16
+    pub ac: i16
+    pub to_ac: i16
+    pub damage: Dice
+    pub identified: bool
+    pub cursed: bool
+    pub inscription: str
+    /// Index into the special (ego) names, 0 for none.
+    pub special_name_id: u8 = 0
+    /// Raw `config::identification::ID_*` bits.
+    pub ident_flags: u8 = 0
+    /// Dungeon level where the item is first found.
+    pub level: u8 = 0
+}
+
+/// An unused slot: `tval` is `TV_NOTHING`.
+pub fn Item.empty() -> Item {
+    Item {
+        template_id: 0
+        name: ""
+        tval: TV_NOTHING
+        sval: 0
+        sprite: ' '
+        flags: 0
+        p1: 0
+        cost: 0
+        count: 0
+        weight: 0
+        to_hit: 0
+        to_damage: 0
+        ac: 0
+        to_ac: 0
+        damage: Dice { count: 0, sides: 0 }
+        identified: false
+        cursed: false
+        inscription: ""
+    }
+}
+
+/// A plain, unidentified copy of a template. Callers apply enchantments and curses.
+pub fn Item.from_template(t: ItemTemplate) -> Item {
+    Item {
+        template_id: t.id
+        name: t.name.clone()
+        tval: t.tval
+        sval: t.sval
+        sprite: t.sprite
+        flags: t.flags
+        p1: t.p1
+        cost: t.cost
+        count: t.count.to_u16()
+        weight: t.weight
+        to_hit: t.to_hit
+        to_damage: t.to_damage
+        ac: t.ac
+        to_ac: t.to_ac
+        damage: t.damage
+        identified: false
+        cursed: false
+        inscription: ""
+        level: t.level
+    }
+}
+
+pub fn Item.is_empty(i: Item) -> bool { i.tval == TV_NOTHING }
+
+// ------------------------------------------------- races, classes, spells
+
+pub struct RaceDef {
+    pub name: str
+    /// Adjustments indexed by `A_STR..A_CHR`.
+    pub stat_adj: [i16; 6]
+    pub base_age: u8
+    pub max_age: u8
+    pub male_height_base: u8
+    pub male_height_mod: u8
+    pub male_weight_base: u8
+    pub male_weight_mod: u8
+    pub female_height_base: u8
+    pub female_height_mod: u8
+    pub female_weight_base: u8
+    pub female_weight_mod: u8
+    pub disarm_chance: i16
+    pub search_chance: i16
+    pub stealth: i16
+    pub fos: i16
+    pub base_to_hit: i16
+    pub base_to_hit_bows: i16
+    pub saving_throw: i16
+    pub hit_points: u8
+    pub infra_vision: u8
+    pub exp_factor: u8
+    /// Bit `n` set means class `n` is allowed.
+    pub classes_bits: u8
+}
+
+@derive(Copy, Eq)
+pub enum MagicKind { NoMagic, Mage, Priest }
+
+pub struct ClassDef {
+    pub title: str
+    pub hit_points: u8
+    pub disarm: u8
+    pub searching: u8
+    pub stealth: u8
+    pub fos: u8
+    pub base_to_hit: u8
+    pub base_to_hit_bows: u8
+    pub saving_throw: u8
+    /// Adjustments indexed by `A_STR..A_CHR`.
+    pub stat_adj: [i16; 6]
+    pub magic: MagicKind
+    pub exp_factor: u8
+    pub min_spell_level: u8
+}
+
+/// `level` 99 marks a spell the class can never learn, as in UMoria.
+pub struct SpellDef {
+    pub name: str
+    pub level: u8
+    pub mana: u8
+    pub fail_chance: u8
+    /// A quarter of the experience for the first successful cast.
+    pub exp_gain: u8
+}
+
+// ------------------------------------------------------------------ stores
+
+pub struct StoreOwnerDef {
+    pub name: str
+    pub max_cost: i16
+    pub max_inflate: u8
+    pub min_inflate: u8
+    pub haggles_per: u8
+    pub race: u8
+    pub max_insults: u8
+}
+
+/// A stock entry. A negative `cost` is UMoria's "price not settled by haggling yet".
+pub struct StoreRecord { pub cost: i32, pub item: Item }
+
+/// `stock.len()` replaces UMoria's `unique_items_counter`.
+pub struct Store {
+    pub turns_left_before_closing: i32
+    pub insults: i16
+    pub owner_id: u8
+    pub good_purchases: u16
+    pub bad_purchases: u16
+    pub stock: Vec<StoreRecord>
+}
+
+pub fn Store.new(owner_id: u8) -> Store {
+    Store {
+        turns_left_before_closing: 0
+        insults: 0
+        owner_id
+        good_purchases: 0
+        bad_purchases: 0
+        stock: []
+    }
+}
+
+// ------------------------------------------------------------------ player
+
+/// UMoria's `py.flags`, without the spell masks: turn counters, then intrinsic abilities.
+@derive(Eq)
+pub struct StatusEffects {
+    /// Raw `config::player::status::PY_*` bits.
+    pub status: u32 = 0
+    pub rest: i16 = 0
+    pub blind: i16 = 0
+    pub paralysis: i16 = 0
+    pub confused: i16 = 0
+    pub food: i16 = 0
+    pub food_digested: i16 = 0
+    pub protection: i16 = 0
+    pub speed: i16 = 0
+    pub fast: i16 = 0
+    pub slow: i16 = 0
+    pub afraid: i16 = 0
+    pub poisoned: i16 = 0
+    pub image: i16 = 0
+    pub protect_evil: i16 = 0
+    pub invulnerability: i16 = 0
+    pub heroism: i16 = 0
+    pub super_heroism: i16 = 0
+    pub blessed: i16 = 0
+    pub heat_resistance: i16 = 0
+    pub cold_resistance: i16 = 0
+    pub detect_invisible: i16 = 0
+    pub word_of_recall: i16 = 0
+    pub see_infra: i16 = 0
+    pub timed_infra: i16 = 0
+    pub see_invisible: bool = false
+    pub teleport: bool = false
+    pub free_action: bool = false
+    pub slow_digest: bool = false
+    pub aggravate: bool = false
+    pub resistant_to_fire: bool = false
+    pub resistant_to_cold: bool = false
+    pub resistant_to_acid: bool = false
+    pub regenerate_hp: bool = false
+    pub resistant_to_light: bool = false
+    pub free_fall: bool = false
+    pub sustain_str: bool = false
+    pub sustain_int: bool = false
+    pub sustain_wis: bool = false
+    pub sustain_con: bool = false
+    pub sustain_dex: bool = false
+    pub sustain_chr: bool = false
+    pub confuse_monster: bool = false
+}
+
+pub struct Player {
+    pub name: str
+    pub male: bool
+    pub race_id: u8
+    pub class_id: u8
+    pub history: Vec<str>
+    pub age: u16
+    pub height: u16
+    pub weight: u16
+    pub social_class: i16
+
+    pub pos: Coord
+    /// View direction for first-person rendering and relative movement. Not in UMoria.
+    pub facing: Dir
+    pub prev_dir: Dir
+
+    pub gold: i32
+    pub level: u16
+    pub exp: i32
+    pub max_exp: i32
+    pub exp_fraction: u16
+    pub exp_factor: u8
+    pub max_dungeon_depth: u16
+    pub max_score: i32
+
+    pub hp: i32
+    pub max_hp: i32
+    pub hp_fraction: u16
+    pub hit_die: u8
+    pub mana: i32
+    pub max_mana: i32
+    pub mana_fraction: u16
+
+    // Indexed by `A_STR..A_CHR`: restorable, natural, bonus and effective values.
+    pub stats_max: [u8; 6]
+    pub stats_current: [u8; 6]
+    pub stats_modified: [i16; 6]
+    pub stats_used: [u8; 6]
+
+    pub search_chance: i16
+    pub fos: i16
+    pub bth: i16
+    pub bth_bows: i16
+    pub disarm: i16
+    pub saving_throw: i16
+    pub stealth: i16
+
+    pub to_hit: i16
+    pub to_damage: i16
+    pub ac: i16
+    pub magical_ac: i16
+    pub display_to_hit: i16
+    pub display_to_damage: i16
+    pub display_ac: i16
+    pub display_to_ac: i16
+
+    pub status: StatusEffects
+
+    pub new_spells_to_learn: u8
+    pub spells_learnt: u32
+    pub spells_worked: u32
+    pub spells_forgotten: u32
+    /// Spell ids in the order learned.
+    pub spells_order: Vec<u8>
+
+    /// Hit points at each level, so losing and regaining a level is stable.
+    pub base_hp_levels: Vec<u16>
+    pub base_exp_levels: Vec<u32>
+
+    /// Always `PLAYER_INVENTORY_SIZE` slots; see `EQUIP_WIELD` for the layout.
+    pub inventory: Vec<Item>
+    /// Used pack slots, from slot 0.
+    pub pack_count: u16
+    pub pack_weight: i32
+    pub pack_heaviness: i16
+    pub equipment_count: u16
+    pub weapon_is_heavy: bool
+    pub carrying_light: bool
+    pub temporary_light_only: bool
+    pub running: u8
+}
+
+/// A blank character: every number is zero and every inventory slot is empty.
+pub fn Player.new() -> Player {
+    Player {
+        name: ""
+        male: false
+        race_id: 0
+        class_id: 0
+        history: []
+        age: 0
+        height: 0
+        weight: 0
+        social_class: 0
+        pos: Coord { y: 0, x: 0 }
+        facing: .N
+        prev_dir: .None
+        gold: 0
+        level: 1
+        exp: 0
+        max_exp: 0
+        exp_fraction: 0
+        exp_factor: 0
+        max_dungeon_depth: 0
+        max_score: 0
+        hp: 0
+        max_hp: 0
+        hp_fraction: 0
+        hit_die: 0
+        mana: 0
+        max_mana: 0
+        mana_fraction: 0
+        stats_max: [0, 0, 0, 0, 0, 0]
+        stats_current: [0, 0, 0, 0, 0, 0]
+        stats_modified: [0, 0, 0, 0, 0, 0]
+        stats_used: [0, 0, 0, 0, 0, 0]
+        search_chance: 0
+        fos: 0
+        bth: 0
+        bth_bows: 0
+        disarm: 0
+        saving_throw: 0
+        stealth: 0
+        to_hit: 0
+        to_damage: 0
+        ac: 0
+        magical_ac: 0
+        display_to_hit: 0
+        display_to_damage: 0
+        display_ac: 0
+        display_to_ac: 0
+        status: StatusEffects {}
+        new_spells_to_learn: 0
+        spells_learnt: 0
+        spells_worked: 0
+        spells_forgotten: 0
+        spells_order: []
+        base_hp_levels: Vec.filled(PLAYER_MAX_LEVEL, 0)
+        base_exp_levels: Vec.filled(PLAYER_MAX_LEVEL, 0)
+        inventory: Vec.filled(PLAYER_INVENTORY_SIZE, Item.empty())
+        pack_count: 0
+        pack_weight: 0
+        pack_heaviness: 0
+        equipment_count: 0
+        weapon_is_heavy: false
+        carrying_light: false
+        temporary_light_only: false
+        running: 0
+    }
+}
+
+// ----------------------------------------------------------------- dungeon
+
+/// Row-major tiles: index `y * width + x`.
+pub struct Dungeon {
+    pub height: i32
+    pub width: i32
+    /// 0 is the town.
+    pub level: i32
+    pub tiles: Vec<Tile>
+}
+
+/// A level filled with `Tile.empty()`.
+pub fn Dungeon.new(h: i32, w: i32, level: i32) -> Dungeon requires h > 0 && w > 0 {
+    Dungeon {
+        height: h
+        width: w
+        level
+        tiles: Vec.filled(h.to_u64() * w.to_u64(), Tile.empty())
+    }
+}
+
+/// True for every stored tile, including the outer edge.
+pub fn Dungeon.in_bounds(d: Dungeon, c: Coord) -> bool {
+    c.y >= 0 && c.y < d.height && c.x >= 0 && c.x < d.width
+}
+
+/// UMoria's `coordInBounds`: in bounds and not on the outer edge.
+pub fn Dungeon.is_interior(d: Dungeon, c: Coord) -> bool {
+    c.y > 0 && c.y < d.height - 1 && c.x > 0 && c.x < d.width - 1
+}
+
+/// Traps when `c` is out of bounds, so a bad `x` cannot wrap onto another row.
+pub fn Dungeon.tile_idx(d: Dungeon, c: Coord) -> u64 requires d.in_bounds(c) {
+    c.y.to_u64() * d.width.to_u64() + c.x.to_u64()
+}
+
+/// Out-of-bounds reads give a boundary wall.
+pub fn Dungeon.get_tile(d: Dungeon, c: Coord) -> Tile {
+    if !d.in_bounds(c) { return Tile.of_feature(TILE_BOUNDARY_WALL) }
+    d.tiles[d.tile_idx(c)]
+}
+
+/// Traps when `c` is out of bounds.
+pub fn Dungeon.set_tile(mut d: Dungeon, c: Coord, t: Tile) {
+    let i = d.tile_idx(c)
+    d.tiles[i] = t
+}
+
+// ------------------------------------------------------------------- modes
+
+@derive(Copy, Eq)
+pub enum WorldGenKind { ClassicMoria, CavernBsp }
+
+@derive(Copy, Eq)
+pub enum RenderMode { Ascii, Tiles2D, FirstPerson3D }
+
+@derive(Copy, Eq)
+pub enum ControlScheme { ClassicVi, ArrowsNumpad, Wasd3D }
+
+/// In `RealTime` the host also calls `step_realtime_tick` every `GameState.realtime_tick_ms`.
+@derive(Copy, Eq)
+pub enum TimeMode { TurnBased, RealTime }
+
+@derive(Copy, Eq)
+pub enum Camera3DMode { FirstPerson, Tabletop, ThirdPerson }
+
+/// A decoded player command. A `Dir.None` direction or a `.None` slot means the player has not
+/// chosen yet: the engine opens `UiScreen.DirPrompt` or `UiScreen.ItemPrompt` holding the action.
+/// Slots index `Player.inventory`.
+@derive(Copy, Eq)
+pub enum Action {
+    NoOp
+
+    // Movement and terrain.
+    Move(Dir)
+    Run(Dir)
+    TurnLeft
+    TurnRight
+    StepForward
+    StepBack
+    StrafeLeft
+    StrafeRight
+    Stay
+    Rest
+    Search
+    ToggleSearchMode
+    GoUpStairs
+    GoDownStairs
+    Tunnel(Dir)
+    OpenDoor(Dir)
+    CloseDoor(Dir)
+    SpikeDoor(Dir)
+    Bash(Dir)
+    Disarm(Dir)
+    Look(Dir)
+    Locate
+
+    // Items and magic.
+    PickUp
+    Drop(Option<u8>)
+    Wear(Option<u8>)
+    TakeOff(Option<u8>)
+    SwapWeapon
+    Eat(Option<u8>)
+    Quaff(Option<u8>)
+    ReadScroll(Option<u8>)
+    Refuel
+    Inscribe(Option<u8>)
+    AimWand { slot: Option<u8>, dir: Dir }
+    UseStaff(Option<u8>)
+    Throw { slot: Option<u8>, dir: Dir }
+    /// Only inside a store: `slot` is a pack slot.
+    Sell { store_id: u8, slot: Option<u8> }
+    CastSpell { book: Option<u8>, spell: Option<u8>, dir: Dir }
+    Pray { book: Option<u8>, prayer: Option<u8>, dir: Dir }
+    GainSpells
+    BrowseBook(Option<u8>)
+
+    // Interface: these never use a game turn.
+    ShowInventory
+    ShowEquipment
+    ShowCharacter
+    ShowMap
+    ShowHelp
+    ShowMessages
+    ShowOptions
+    ShowRecall
+    IdentifySymbol
+    SetRenderMode(RenderMode)
+    CycleRenderMode
+    ToggleRealTime
+    Cycle3DCamera
+    SetControlScheme(ControlScheme)
+    /// Applies to levels generated from now on.
+    SetWorldGen(WorldGenKind)
+    Select(u8)
+    Confirm
+    Cancel
+    Save
+    Quit
+}
+
+@derive(Copy, Eq)
+pub enum UiScreen {
+    Title
+    CharacterCreation
+    Playing
+    Inventory
+    Equipment
+    CharacterSheet
+    SpellList { book: u8 }
+    StoreView { store_id: u8 }
+    Map
+    Help
+    Messages
+    Options
+    Recall
+    /// Waiting for a direction to complete the action.
+    DirPrompt(Action)
+    /// Waiting for an item to complete the action.
+    ItemPrompt(Action)
+    QuitConfirm
+    Death
+    Victory
+}
+
+@derive(Copy, Eq)
+pub struct GameOptions {
+    pub run_cut_corners: bool = true
+    pub run_examine_corners: bool = true
+    pub run_print_self: bool = false
+    pub find_bound: bool = false
+    pub run_ignore_doors: bool = false
+    pub prompt_to_pickup: bool = false
+    pub show_inventory_weights: bool = false
+    pub highlight_seams: bool = false
+    pub error_beep_sound: bool = true
+    pub display_counts: bool = true
+}
+
+/// The whole game. Renderers read it; only the engine writes it.
+pub struct GameState {
+    pub rng: Rng
+    pub magic_seed: u32
+    pub town_seed: u32
+
+    pub player: Player
+    pub dungeon: Dungeon
+    /// Slots 0 and 1 are reserved (none, player); see `MON_MIN_INDEX_ID`.
+    pub monsters: Vec<Monster>
+    /// Floor items. Slot 0 is reserved; see `MIN_TREASURE_LIST_ID`.
+    pub items: Vec<Item>
+    pub stores: Vec<Store>
+
+    pub turn: i32
+    pub messages: Vec<str>
+    pub died_from: str
+    pub character_generated: bool
+    pub is_dead: bool
+    pub total_winner: bool
+    pub wizard_mode: bool
+    /// The last action took no game time, so monsters do not move.
+    pub free_turn: bool
+    pub teleport_player: bool
+    pub generate_new_level: bool
+    pub quit_requested: bool
+
+    pub screen: UiScreen
+    pub world_gen: WorldGenKind
+    pub render_mode: RenderMode
+    pub controls: ControlScheme
+    pub time_mode: TimeMode
+    pub camera_3d: Camera3DMode
+    /// Milliseconds between two calls of `step_realtime_tick`.
+    pub realtime_tick_ms: u32
+    /// The tiles of this level the player has ever seen, indexed as `Dungeon.tiles`. The tile
+    /// flags alone forget dark floor as soon as the lamp moves on.
+    pub explored: Vec<bool>
+    pub options: GameOptions
+}
+
+/// A fresh game at the title screen: a blank town-sized level and no character.
+/// The engine fills in the seeds, stores, player and level.
+pub fn GameState.new(seed: u64) -> GameState {
+    GameState {
+        rng: Rng.new(seed)
+        magic_seed: 0
+        town_seed: 0
+        player: Player.new()
+        dungeon: Dungeon.new(SCREEN_HEIGHT, SCREEN_WIDTH, 0)
+        monsters: Vec.filled(MON_MIN_INDEX_ID, Monster.empty())
+        items: Vec.filled(MIN_TREASURE_LIST_ID, Item.empty())
+        stores: []
+        turn: 0
+        messages: []
+        died_from: ""
+        character_generated: false
+        is_dead: false
+        total_winner: false
+        wizard_mode: false
+        free_turn: false
+        teleport_player: false
+        generate_new_level: false
+        quit_requested: false
+        screen: .Title
+        world_gen: .ClassicMoria
+        render_mode: .Ascii
+        controls: .ClassicVi
+        time_mode: .TurnBased
+        camera_3d: .FirstPerson
+        realtime_tick_ms: 450
+        explored: []
+        options: GameOptions {}
+    }
+}

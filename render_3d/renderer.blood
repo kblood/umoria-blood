@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// First-person dungeon view: ray-cast walls, floor and ceiling casting, and billboards that
+// test against the wall depth of each column. The frame depends only on its arguments.
+
+namespace umoria_3d
+
+/// Half the width of the view plane at distance 1: a 66.8 degree horizontal field of view.
+const PLANE: f32 = 0.66
+const NEAR: f32 = 0.12
+
+/// Renders one frame as `out_w * out_h * 4` bytes of opaque RGBA8.
+///
+/// The HUD is left out below 200x150. An atlas of the wrong size is replaced by
+/// `atlas3d_procedural`, which is slow to build: call that once and keep the result.
+pub fn render_3d_frame(gs: umoria_core.GameState, atlas: Atlas3D, out_w: u32, out_h: u32) -> Vec<u8> {
+    if out_w == 0 || out_h == 0 { return [] }
+    if !atlas.is_valid() { return render_3d_frame(gs, atlas3d_procedural(), out_w, out_h) }
+    let cv = new_canvas(out_w.to_i32(), out_h.to_i32())
+    let hud = out_w >= 200 && out_h >= 150
+    if gs.screen is .Title | .CharacterCreation {
+        draw_view(mut cv, title_scene(), atlas, out_h.to_i32())
+    } else {
+        let view_h = if hud { out_h.to_i32() - hud_height(cv) } else { out_h.to_i32() }
+        if gs.player.status.blind > 0 {
+            fill_rect(mut cv, 0, 0, cv.w, view_h, 0x050406, 256)
+        } else {
+            draw_view(mut cv, gs, atlas, view_h)
+            if hud { draw_hands(mut cv, gs, atlas, view_h) }
+        }
+        if hud { draw_hud(mut cv, gs, atlas, view_h) }
+    }
+    if hud { draw_screen(mut cv, gs, atlas) }
+    cv.px
+}
+
+/// The camera, in cells. `r` is the unit vector to the right of the view.
+@derive(Copy)
+priv struct Eye { x: f32, y: f32, dx: f32, dy: f32, rx: f32, ry: f32, focal: f32, horizon: f32, w: i32, h: i32 }
+
+priv fn player_eye(p: umoria_core.Player, w: i32, h: i32) -> Eye {
+    let (dx, dy) = facing_vector(p.facing)
+    Eye {
+        x: p.pos.x.to_f32() + 0.5
+        y: p.pos.y.to_f32() + 0.5
+        dx
+        dy
+        rx: -dy
+        ry: dx
+        focal: w.to_f32() / (2.0 * PLANE)
+        horizon: h.to_f32() * 0.5
+        w
+        h
+    }
+}
+
+/// Offset of a column from the view axis at distance 1.
+@inline
+priv fn column_slope(e: Eye, x: i32) -> f32 { ((x.to_f32() + 0.5) - e.w.to_f32() * 0.5) / e.focal }
+
+// ---------------------------------------------------------------------- walls
+
+@derive(Copy)
+priv struct Hit {
+    /// Depth along the view axis.
+    depth: f32
+    tex: u8
+    /// Texture coordinate, growing to the viewer's right.
+    u: f32
+    /// The ray crossed a north-south line, so the face looks east or west.
+    side: bool
+    cell: umoria_core.Coord
+}
+
+/// Walks the grid from the eye to the first solid tile. The eye's own tile never blocks.
+priv fn cast_ray(w: World, ex: f32, ey: f32, rdx: f32, rdy: f32) -> Hit {
+    let big: f32 = 1.0e9
+    let mx = ex.to_i32()
+    let my = ey.to_i32()
+    let ddx = if rdx == 0.0 { big } else { std.f32.abs(1.0 / rdx) }
+    let ddy = if rdy == 0.0 { big } else { std.f32.abs(1.0 / rdy) }
+    let sx = if rdx < 0.0 { -1 } else { 1 }
+    let sy = if rdy < 0.0 { -1 } else { 1 }
+    let tx = if rdx < 0.0 { (ex - mx.to_f32()) * ddx } else { (mx.to_f32() + 1.0 - ex) * ddx }
+    let ty = if rdy < 0.0 { (ey - my.to_f32()) * ddy } else { (my.to_f32() + 1.0 - ey) * ddy }
+    // Every step leaves a row or column, and leaving the level is solid.
+    while true {
+        let side = tx < ty
+        let depth = if side { tx } else { ty }
+        if side {
+            tx += ddx
+            mx += sx
+        } else {
+            ty += ddy
+            my += sy
+        }
+        let s = solid_at(w, mx, my)
+        if s != 0 {
+            let along = if side { ey + depth * rdy } else { ex + depth * rdx }
+            let f = std.num.clamp<f32>(along - std.f32.floor(along), 0.0, 0.9999)
+            let flip = if side { rdx < 0.0 } else { rdy > 0.0 }
+            return Hit {
+                depth: std.f32.max(depth, 0.01)
+                tex: s - 1
+                u: if flip { 0.9999 - f } else { f }
+                side
+                cell: umoria_core.Coord { y: my, x: mx }
+            }
+        }
+    }
+    Hit { depth: big, tex: 0, u: 0.0, side: false, cell: umoria_core.Coord { y: 0, x: 0 } }
+}
+
+/// Everything the row loop needs about one screen column.
+@derive(Copy)
+priv struct Column {
+    /// Screen rows covered by wall: `top <= y < bottom`.
+    top: i32
+    bottom: i32
+    /// Top edge and texels per row, before clipping.
+    edge: f32
+    step: f32
+    /// Byte offset of texel row 0 in the mip chain, and the row stride.
+    base: u64
+    stride: u64
+    last: u64
+    shade: Shade
+    haze: u32
+    /// Bright texels of magma and quartz ignore the dark.
+    glows: bool
+    /// Shop number painted on the door sign, or 0.
+    sign: u8
+    u: f32
+}
+
+priv fn mip_level(texels_per_pixel: f32) -> u64 {
+    if texels_per_pixel < 1.4 { return 0 }
+    if texels_per_pixel < 2.8 { return 1 }
+    if texels_per_pixel < 5.6 { return 2 }
+    3
+}
+
+priv fn mip_base(level: u64, cell: u8) -> u64 {
+    let c = (cell & 15).to_u64()
+    MIP_OFFSET[level] + (c / 4) * MIP_SIZE[level] * MIP_STRIDE[level] + (c % 4) * MIP_SIZE[level] * 4
+}
+
+priv fn wall_column(gs: umoria_core.GameState, w: World, e: Eye, x: i32, hit: Hit) -> Column {
+    let height = e.focal / hit.depth
+    let edge = e.horizon - height * 0.5
+    let level = mip_level(64.0 / height)
+    let size = MIP_SIZE[level]
+    let slope = column_slope(e, x)
+    let rdx = e.dx + e.rx * slope
+    let rdy = e.dy + e.ry * slope
+    // Light comes from the open side of the face.
+    let light = light_at(w, e.x + rdx * hit.depth - rdx * 0.06, e.y + rdy * hit.depth - rdy * 0.06)
+    let f = falloff(w, hit.depth * std.f32.sqrt(1.0 + slope * slope))
+    let shade = shade_with(f, light)
+    let sign: u8 = 0
+    if hit.tex == T_SHOP_DOOR {
+        let id = gs.dungeon.get_tile(hit.cell).treasure_id.to_u64()
+        if id < gs.items.len() { sign = gs.items[id].sprite }
+    }
+    Column {
+        top: std.num.max(0, std.f32.ceil(edge - 0.5).to_i32())
+        bottom: std.num.min(e.h, std.f32.ceil(edge + height - 0.5).to_i32())
+        edge
+        step: size.to_f32() / height
+        base: mip_base(level, hit.tex) + (hit.u * size.to_f32()).to_u64() * 4
+        stride: MIP_STRIDE[level]
+        last: size - 1
+        shade: if hit.side { dim(shade, 196) } else { shade }
+        haze: f.haze
+        glows: hit.tex == T_MAGMA || hit.tex == T_QUARTZ
+        sign
+        u: hit.u
+    }
+}
+
+/// The painted digit at a texel of the shop sign.
+priv fn sign_ink(sign: u8, u: f32, v: f32) -> bool {
+    if sign <= 32 || sign > 126 { return false }
+    let gx = std.f32.floor(u * 64.0 - 28.0).to_i32()
+    let gy = std.f32.floor((v * 64.0 - 28.5) * 1.18).to_i32()
+    if gx < 0 || gx >= GLYPH_W || gy < 0 || gy >= GLYPH_H { return false }
+    FONT_8X13[(sign.to_u64() - 32) * 13 + gy.to_u64()] & (0x80u8 >> gx.to_u8()) != 0
+}
+
+@inline
+priv fn lit_channel(texel: u8, k: u32, haze: u32) -> u8 {
+    let v = ((texel.to_u32() * k) >> 8) + haze
+    if v > 255 { 255 } else { v.to_u8() }
+}
+
+// ----------------------------------------------------------------------- view
+
+priv fn draw_view(mut cv: Canvas, gs: umoria_core.GameState, atlas: Atlas3D, view_h: i32) {
+    if view_h <= 0 { return }
+    let w = build_world(gs)
+    let e = player_eye(gs.player, cv.w, view_h)
+    let tex = terrain_mips(atlas.terrain)
+    let columns = Vec.with_capacity<Column>(cv.w.to_u64())
+    let depth = Vec.with_capacity<f32>(cv.w.to_u64())
+    for x in 0..cv.w {
+        let s = column_slope(e, x)
+        let hit = cast_ray(w, e.x, e.y, e.dx + e.rx * s, e.dy + e.ry * s)
+        columns.push(wall_column(gs, w, e, x, hit))
+        depth.push(hit.depth)
+    }
+    for y in 0..view_h {
+        draw_row(mut cv, w, e, tex, columns, y, gs.player.facing)
+    }
+    draw_sprites(mut cv, gs, atlas, w, e, depth)
+    draw_vignette(mut cv, view_h)
+}
+
+/// One scanline: wall where the column has wall, otherwise floor or ceiling at the row's depth.
+priv fn draw_row(mut cv: Canvas, w: World, e: Eye, tex: Vec<u8>, columns: Vec<Column>, y: i32,
+                 facing: umoria_core.Dir) {
+    let yc = y.to_f32() + 0.5
+    let below = yc - e.horizon
+    let is_floor = below >= 0.0
+    let row_depth = std.f32.min(e.focal * 0.5 / std.f32.max(std.f32.abs(below), 0.25), 400.0)
+    // A pixel spans depth/focal cells across and depth^2/(focal/2) cells away.
+    let span = row_depth / e.focal * 64.0 * std.f32.sqrt(std.f32.max(1.0, row_depth * 1.0))
+    let level = mip_level(span)
+    let size = MIP_SIZE[level].to_f32()
+    let stride = MIP_STRIDE[level]
+    let bases: [u64; 16] = [0; 16]
+    for c in 0..16u64 { bases[c] = mip_base(level, c.to_u8()) }
+    let f = falloff(w, row_depth)
+    let hr = (f.haze >> 16) & 255
+    let hg = (f.haze >> 8) & 255
+    let hb = f.haze & 255
+    let sky = w.town && !is_floor
+    let left = column_slope(e, 0)
+    let wx0 = e.x + row_depth * (e.dx + e.rx * left)
+    let wy0 = e.y + row_depth * (e.dy + e.ry * left)
+    let sx = row_depth * e.rx / e.focal
+    let sy = row_depth * e.ry / e.focal
+    let gw = w.w.to_f32()
+    let gh = w.h.to_f32()
+    let i = y.to_u64() * cv.w.to_u64() * 4
+    let xf: f32 = 0.0
+    for x in 0..cv.w {
+        let xi = x.to_u64()
+        if y >= columns[xi].top && y < columns[xi].bottom {
+            let c = columns[xi]
+            let row = std.num.min(std.f32.max((yc - c.edge) * c.step, 0.0).to_u64(), c.last)
+            let t = c.base + row * c.stride
+            let r = tex[t]
+            let g = tex[t + 1]
+            let b = tex[t + 2]
+            let s = c.shade
+            if c.glows && ((r > 196 && b < 120) || b > 205) {
+                s = Shade { r: std.num.max(s.r, 250u32), g: std.num.max(s.g, if b > 205 { 150u32 } else { 236u32 }), b: std.num.max(s.b, 170u32) }
+            }
+            if c.sign != 0 && sign_ink(c.sign, c.u, (yc - c.edge) * c.step / (c.last + 1).to_f32()) {
+                s = dim(s, 60)
+            }
+            cv.px[i] = lit_channel(r, s.r, (c.haze >> 16) & 255)
+            cv.px[i + 1] = lit_channel(g, s.g, (c.haze >> 8) & 255)
+            cv.px[i + 2] = lit_channel(b, s.b, c.haze & 255)
+        } else if sky {
+            store_rgb(mut cv.px, i, sky_color(w.night, facing, column_slope(e, x), -below / e.focal))
+        } else {
+            let wx = wx0 + sx * xf
+            let wy = wy0 + sy * xf
+            if wx > 0.0 && wy > 0.0 && wx < gw && wy < gh {
+                let cx = wx.to_u64()
+                let cy = wy.to_u64()
+                let cell = if is_floor { w.floor[cy * w.w.to_u64() + cx] } else { T_DARK_FLOOR }
+                let tu = ((wx - cx.to_f32()) * size).to_u64()
+                let tv = ((wy - cy.to_f32()) * size).to_u64()
+                let t = bases[cell.to_u64()] + tv * stride + tu * 4
+                let s = shade_with(f, light_at(w, wx, wy))
+                if !is_floor { s = dim(s, 150) }
+                if cell == T_RUNE && tex[t + 2] > 190 { s = Shade { r: 256, g: 256, b: 256 } }
+                cv.px[i] = lit_channel(tex[t], s.r, hr)
+                cv.px[i + 1] = lit_channel(tex[t + 1], s.g, hg)
+                cv.px[i + 2] = lit_channel(tex[t + 2], s.b, hb)
+            } else {
+                store_rgb(mut cv.px, i, f.haze)
+            }
+        }
+        i += 4
+        xf += 1.0
+    }
+}
+
+/// Smooth noise in 0..1 that repeats every `wrap` cells of x.
+priv fn sky_noise(x: f32, y: f32, wrap: u32) -> f32 {
+    let x0 = std.f32.floor(x)
+    let y0 = std.f32.floor(y)
+    let fx = x - x0
+    let fy = y - y0
+    let ix = x0.to_u32()
+    let iy = y0.to_u32()
+    let a = (hash2(ix % wrap, iy) & 255).to_f32()
+    let b = (hash2((ix + 1) % wrap, iy) & 255).to_f32()
+    let c = (hash2(ix % wrap, iy + 1) & 255).to_f32()
+    let d = (hash2((ix + 1) % wrap, iy + 1) & 255).to_f32()
+    let sx = fx * fx * (3.0 - 2.0 * fx)
+    let sy = fy * fy * (3.0 - 2.0 * fy)
+    let top = a + (b - a) * sx
+    let bot = c + (d - c) * sx
+    (top + (bot - top) * sy) / 255.0
+}
+
+/// The town sky at a view slope. It turns with the player.
+priv fn sky_color(night: bool, facing: umoria_core.Dir, slope: f32, rise: f32) -> u32 {
+    // Turn fraction clockwise from north, 0..1.
+    let az = compass_index(facing).to_f32() * 0.125 + std.f32.atan(slope) / std.f32.TAU + 1.0
+    az = az - std.f32.floor(az)
+    let up = std.f32.min(rise / 0.42, 1.0)
+    if night {
+        let ground = rgb((10.0 + 16.0 * (1.0 - up)).to_u32(), (12.0 + 18.0 * (1.0 - up)).to_u32(), (30.0 + 30.0 * (1.0 - up)).to_u32())
+        // A full moon stands in the south-east.
+        let mx = (az - 0.36) * 6.0
+        let my = rise - 0.27
+        let m = std.f32.sqrt(mx * mx + my * my)
+        if m < 0.055 {
+            let k = 218 + (sky_noise(az * 900.0, rise * 160.0, 900) * 38.0).to_u32()
+            return scale_rgb(rgb(240, 236, 214), k)
+        }
+        if m < 0.16 { ground = add_light(ground, scale_rgb(rgb(58, 60, 70), ((0.16 - m) * 2400.0).to_u32())) }
+        let h = hash2((az * 2200.0).to_u32(), (rise * 360.0).to_u32())
+        if h % 331 == 0 { return add_light(ground, scale_rgb(rgb(255, 250, 235), 70 + (h >> 12) % 186)) }
+        return ground
+    }
+    let r = 168.0 - 100.0 * up
+    let g = 200.0 - 74.0 * up
+    let b = 226.0 - 26.0 * up
+    let n = sky_noise(az * 40.0, rise * 16.0, 40) * 0.65 + sky_noise(az * 120.0, rise * 44.0, 120) * 0.35
+    let cloud = std.num.clamp<f32>((n - 0.5) * 3.4, 0.0, 0.85)
+    rgb((r + (244.0 - r) * cloud).to_u32(), (g + (244.0 - g) * cloud).to_u32(), (b + (246.0 - b) * cloud).to_u32())
+}
+
+/// Darkens the edges of the view.
+priv fn draw_vignette(mut cv: Canvas, view_h: i32) {
+    let curve = Vec.with_capacity<u32>(cv.w.to_u64())
+    for x in 0..cv.w {
+        let s = (x.to_f32() + 0.5) / cv.w.to_f32() * 2.0 - 1.0
+        curve.push((256.0 - 74.0 * s * s * s * s).to_u32())
+    }
+    let i: u64 = 0
+    for y in 0..view_h {
+        let s = (y.to_f32() + 0.5) / view_h.to_f32() * 2.0 - 1.0
+        let ky = (256.0 - 66.0 * s * s * s * s).to_u32()
+        for x in 0..cv.w.to_u64() {
+            let k = (curve[x] * ky) >> 8
+            cv.px[i] = ((cv.px[i].to_u32() * k) >> 8).to_u8()
+            cv.px[i + 1] = ((cv.px[i + 1].to_u32() * k) >> 8).to_u8()
+            cv.px[i + 2] = ((cv.px[i + 2].to_u32() * k) >> 8).to_u8()
+            i += 4
+        }
+    }
+}

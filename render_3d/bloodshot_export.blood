@@ -1,0 +1,859 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Exports the dungeon around the player as a Bloodshot scene or a Wavefront OBJ mesh.
+//
+// Both use tile units with y up: tile (x, y) covers x..x+1 and z = y..y+1, so north is -z.
+// Only what the player knows is exported. A secret door is plain granite here too.
+
+namespace umoria_3d
+
+const SCENE_RADIUS: i32 = 18
+const OBJ_RADIUS: i32 = 24
+/// Covers the town, which is exported whole.
+const TOWN_RADIUS: i32 = 66
+const EYE_HEIGHT: f32 = 0.55
+/// Point lights placed for the nearest magma veins.
+const MAX_MAGMA_LIGHTS: u64 = 6
+
+/// One exported tile. `turn` is the quarter turns, counter-clockwise from above, that face the
+/// tile's south side towards its open neighbour.
+@derive(Copy)
+priv struct Piece { x: i32, z: i32, turn: i32 }
+
+/// Known geometry near the player, sorted by kind.
+priv struct Shell {
+    /// Wall blocks by terrain cell: granite, quartz, magma, obsidian.
+    walls: [Vec<Piece>; 4]
+    /// Floor tiles by terrain cell: lit, dark, corridor, street.
+    floors: [Vec<Piece>; 4]
+    doors: Vec<Piece>
+    shop_doors: Vec<Piece>
+    open_doors: Vec<Piece>
+    up_stairs: Vec<Piece>
+    down_stairs: Vec<Piece>
+    rubble: Vec<Piece>
+    /// Tile bounds of everything open: x0, z0, x1, z1, inclusive.
+    bounds: (i32, i32, i32, i32)
+}
+
+/// True for tiles that are not solid rock. A closed door stands in the middle of its tile.
+priv fn is_hollow(gs: umoria_core.GameState, x: i32, z: i32) -> bool {
+    let c = umoria_core.Coord { y: z, x }
+    if !gs.dungeon.in_bounds(c) { return false }
+    let t = gs.dungeon.get_tile(c)
+    if c == gs.player.pos { return true }
+    if !is_known(t) { return false }
+    match solid_texture(gs, c, t) {
+        .None => true
+        .Some(tex) => tex == T_CLOSED_DOOR || tex == T_SHOP_DOOR
+    }
+}
+
+/// The turn that faces the first open neighbour, trying south, east, north and west.
+priv fn facing_turn(gs: umoria_core.GameState, x: i32, z: i32) -> i32 {
+    if is_hollow(gs, x, z + 1) { return 0 }
+    if is_hollow(gs, x + 1, z) { return 1 }
+    if is_hollow(gs, x, z - 1) { return 2 }
+    if is_hollow(gs, x - 1, z) { return 3 }
+    0
+}
+
+/// How many tiles from the player to export.
+priv fn reach(gs: umoria_core.GameState, radius: i32) -> i32 {
+    if gs.dungeon.level == 0 { TOWN_RADIUS } else { radius }
+}
+
+priv fn collect_shell(gs: umoria_core.GameState, radius: i32) -> Shell {
+    let p = gs.player.pos
+    let s = Shell {
+        walls: [[], [], [], []], floors: [[], [], [], []]
+        doors: [], shop_doors: [], open_doors: [], up_stairs: [], down_stairs: [], rubble: []
+        bounds: (p.x, p.y, p.x, p.y)
+    }
+    for z in p.y - radius..=p.y + radius {
+        for x in p.x - radius..=p.x + radius {
+            let c = umoria_core.Coord { y: z, x }
+            let at = Piece { x, z, turn: 0 }
+            if !is_hollow(gs, x, z) {
+                // Rock with no open neighbour cannot be seen.
+                let seen = is_hollow(gs, x - 1, z) || is_hollow(gs, x + 1, z)
+                    || is_hollow(gs, x, z - 1) || is_hollow(gs, x, z + 1)
+                if !seen { continue }
+                let t = gs.dungeon.get_tile(c)
+                // An unseen border tile closes the shell as plain granite.
+                let known = gs.dungeon.in_bounds(c) && is_known(t)
+                let tex = if known { solid_texture(gs, c, t) ?? T_GRANITE } else { T_GRANITE }
+                s.walls[std.num.min(tex, T_OBSIDIAN).to_u64()].push(at)
+                continue
+            }
+            s.bounds = (std.num.min(s.bounds.0, x), std.num.min(s.bounds.1, z),
+                        std.num.max(s.bounds.2, x), std.num.max(s.bounds.3, z))
+            let t = gs.dungeon.get_tile(c)
+            let tv = tile_tval(gs, t)
+            at.turn = facing_turn(gs, x, z)
+            if tv == umoria_core.TV_DOWN_STAIR { s.down_stairs.push(at); continue }
+            let floor = std.num.clamp<u8>(floor_texture(gs, t), T_LIT_FLOOR, T_STREET)
+            let kind = if is_plain_floor(floor_texture(gs, t)) { floor } else { T_CORRIDOR }
+            s.floors[(kind - T_LIT_FLOOR).to_u64()].push(at)
+            if tv == umoria_core.TV_CLOSED_DOOR { s.doors.push(at) }
+            if tv == umoria_core.TV_STORE_DOOR { s.shop_doors.push(at) }
+            if tv == umoria_core.TV_OPEN_DOOR { s.open_doors.push(at) }
+            if tv == umoria_core.TV_UP_STAIR { s.up_stairs.push(at) }
+            if tv == umoria_core.TV_RUBBLE { s.rubble.push(at) }
+        }
+    }
+    s
+}
+
+priv fn is_plain_floor(tex: u8) -> bool { tex >= T_LIT_FLOOR && tex <= T_STREET }
+
+/// A box in a tile, from its centre: x0, y0, z0, x1, y1, z1. South is +z.
+priv const DOOR_BOXES: [[f32; 6]; 1] = [[-0.5, 0.0, -0.06, 0.5, 1.0, 0.06]]
+
+/// A door swung open against the side of its tile, and its lintel.
+priv const OPEN_DOOR_BOXES: [[f32; 6]; 2] = [
+    [-0.48, 0.0, -0.42, -0.40, 0.92, 0.46]
+    [-0.5, 0.92, -0.08, 0.5, 1.0, 0.08]
+]
+
+/// Climbs away from the south side.
+priv const UP_STAIR_BOXES: [[f32; 6]; 5] = [
+    [-0.42, 0.0, 0.26, 0.42, 0.16, 0.46]
+    [-0.42, 0.0, 0.07, 0.42, 0.34, 0.26]
+    [-0.42, 0.0, -0.12, 0.42, 0.52, 0.07]
+    [-0.42, 0.0, -0.31, 0.42, 0.70, -0.12]
+    [-0.42, 0.0, -0.5, 0.42, 0.88, -0.31]
+]
+
+/// Steps into a lined shaft, down from the south side.
+priv const DOWN_STAIR_BOXES: [[f32; 6]; 9] = [
+    [-0.44, -1.2, 0.30, 0.44, -0.16, 0.5]
+    [-0.44, -1.2, 0.10, 0.44, -0.36, 0.30]
+    [-0.44, -1.2, -0.10, 0.44, -0.56, 0.10]
+    [-0.44, -1.2, -0.30, 0.44, -0.76, -0.10]
+    [-0.44, -1.2, -0.44, 0.44, -0.96, -0.30]
+    [-0.5, -1.2, -0.5, -0.44, 0.0, 0.5]
+    [0.44, -1.2, -0.5, 0.5, 0.0, 0.5]
+    [-0.44, -1.2, -0.5, 0.44, 0.0, -0.44]
+    [-0.5, -1.3, -0.5, 0.5, -1.2, 0.5]
+]
+
+priv const RUBBLE_BOXES: [[f32; 6]; 5] = [
+    [-0.40, 0.0, -0.30, 0.10, 0.34, 0.24]
+    [-0.06, 0.0, -0.40, 0.40, 0.26, 0.04]
+    [0.02, 0.0, 0.02, 0.36, 0.20, 0.40]
+    [-0.24, 0.30, -0.24, 0.16, 0.54, 0.12]
+    [-0.42, 0.0, 0.22, -0.10, 0.14, 0.44]
+]
+
+// ------------------------------------------------------------------ Bloodshot
+
+/// A complete Bloodshot scene of the known dungeon near the player, seen through the player's
+/// eyes. It is ready to save as `main.blood` in a package that depends on `bloodshot` and `ui`.
+pub fn export_bloodshot_scene_code(gs: umoria_core.GameState) -> str {
+    let s = collect_shell(gs, reach(gs, SCENE_RADIUS))
+    let town = gs.dungeon.level == 0
+    let out = r#"/// A dungeon hall from UMoria in Blood, exported as a Bloodshot scene.
+///
+/// One scene unit is one dungeon tile. North is -z. Try `--still hall.png --size 1280x720`.
+namespace umoria_dungeon
+
+"#
+    out.push("// ${depth_label(gs.dungeon.level)}, turn ${gs.turn}. ${comment_text(gs.player.name)} at (${gs.player.pos.x}, ${gs.player.pos.y}), facing ${COMPASS[compass_index(gs.player.facing).to_u64()]}.\n\n")
+    out.push(SCENE_HELPERS)
+    write_tables(mut out, gs, s)
+    out.push(SCENE_MESHES)
+    write_box_mesh(mut out, "plank_door", DOOR_BOXES)
+    write_box_mesh(mut out, "open_door", OPEN_DOOR_BOXES)
+    write_box_mesh(mut out, "stairs_up", UP_STAIR_BOXES)
+    write_box_mesh(mut out, "stairs_down", DOWN_STAIR_BOXES)
+    write_box_mesh(mut out, "rubble_heap", RUBBLE_BOXES)
+    write_camera(mut out, gs)
+    write_build(mut out, gs, s, town)
+    out.push(SCENE_TAIL)
+    out
+}
+
+/// Text that is safe inside a line comment.
+priv fn comment_text(s: str) -> str {
+    if s.trim().is_empty() { return "The hero" }
+    s.replace("\n", " ").replace("\r", " ")
+}
+
+priv const SCENE_HELPERS: str = r#"priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn p(radius: f32, height: f32) -> bloodshot.Profile3D { bloodshot.profile3d(radius, height) }
+
+/// The corner of a tile.
+priv fn corner(c: [i32; 2]) -> bloodshot.Transform3D {
+    bloodshot.Transform3D.at(v(c[0].to_f32(), 0.0, c[1].to_f32()))
+}
+
+/// The middle of a tile, turned by quarter turns.
+priv fn middle(c: [i32; 3]) -> bloodshot.Transform3D {
+    bloodshot.Transform3D.at(v(c[0].to_f32() + 0.5, 0.0, c[1].to_f32() + 0.5)).yaw(c[2].to_f32() * std.f32.PI * 0.5)
+}
+
+@derive(Copy)
+priv enum Shape { Biped, Beast, Slime, Shade, Drake, Flask, Scroll, Blade, Staff, Trinket, Chest, Coins, Rune }
+
+/// A monster or an object standing on the floor. `size` scales it, `glow` is its own light.
+@derive(Copy)
+priv struct Prop { shape: Shape, x: f32, z: f32, size: f32, tint: bloodshot.V3, glow: f32 }
+
+"#
+
+/// `name` as a table of tiles, or nothing when it is empty.
+priv fn write_table(mut out: str, name: str, list: Vec<Piece>, turned: bool) {
+    if list.is_empty() { return }
+    let n = list.len()
+    out.push("priv const $name: [[i32; ${if turned { 3u64 } else { 2 }}]; $n] = [")
+    for i in 0..n {
+        let c = list[i]
+        if i % 8 == 0 { out.push("\n   ") }
+        out.push(if turned { " [${c.x}, ${c.z}, ${c.turn}]" } else { " [${c.x}, ${c.z}]" })
+        // A line break also separates items.
+        if i % 8 != 7 && i + 1 < n { out.push(",") }
+    }
+    out.push("\n]\n")
+}
+
+priv const WALL_TABLES: [str; 4] = ["GRANITE", "QUARTZ", "MAGMA", "OBSIDIAN"]
+priv const FLOOR_TABLES: [str; 4] = ["ROOM_FLOOR", "DARK_FLOOR", "CORRIDOR_FLOOR", "STREET"]
+
+priv fn write_tables(mut out: str, gs: umoria_core.GameState, s: Shell) {
+    out.push("// The map: tile x and z, and quarter turns for whatever has a front.\n")
+    for i in 0..4u64 { write_table(mut out, WALL_TABLES[i], s.walls[i], false) }
+    for i in 0..4u64 { write_table(mut out, FLOOR_TABLES[i], s.floors[i], false) }
+    write_table(mut out, "DOORS", s.doors, true)
+    write_table(mut out, "SHOP_DOORS", s.shop_doors, true)
+    write_table(mut out, "OPEN_DOORS", s.open_doors, true)
+    write_table(mut out, "STAIRS_UP", s.up_stairs, true)
+    write_table(mut out, "STAIRS_DOWN", s.down_stairs, true)
+    write_table(mut out, "RUBBLE", s.rubble, true)
+    out.push("\n")
+    let props = scene_props(gs)
+    if !props.is_empty() {
+        out.push("priv const PROPS: [Prop; ${props.len()}] = [\n")
+        for p in props { out.push(p) }
+        out.push("]\n\n")
+    }
+}
+
+/// One `Prop` literal, with the thing's name as a comment.
+priv fn prop_line(name: str, shape: str, x: i32, z: i32, size: f32, tint: u32, glow: f32) -> str {
+    let fx = x.to_f32() + 0.5
+    let fz = z.to_f32() + 0.5
+    "    // ${comment_text(name)}\n    Prop { shape: .$shape, x: $fx, z: $fz, size: $size, tint: ${linear(tint)}, glow: $glow }\n"
+}
+
+/// An sRGB colour as a linear `V3` literal with three decimals.
+priv fn linear(c: u32) -> str {
+    "bloodshot.V3 { x: ${linear_part(c >> 16)}, y: ${linear_part(c >> 8)}, z: ${linear_part(c)} }"
+}
+
+/// The low byte by a square law, rounded to thousandths.
+priv fn linear_part(c: u32) -> f32 {
+    let f = (c & 255).to_f32() / 255.0
+    (f * f * 1000.0 + 0.5).to_u32().to_f32() / 1000.0
+}
+
+priv fn near_player(gs: umoria_core.GameState, x: i32, z: i32) -> bool {
+    let dx = x - gs.player.pos.x
+    let dz = z - gs.player.pos.y
+    std.num.max(dx, -dx) <= reach(gs, SCENE_RADIUS) && std.num.max(dz, -dz) <= reach(gs, SCENE_RADIUS)
+}
+
+/// Monsters in view and known objects near the player.
+priv fn scene_props(gs: umoria_core.GameState) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in umoria_core.MON_MIN_INDEX_ID..gs.monsters.len() {
+        let m = gs.monsters[n]
+        if !m.alive || !m.lit || !near_player(gs, m.pos.x, m.pos.y) { continue }
+        let kind = umoria_core.get_creature(m.creature_id)
+        let cell = creature_cell(kind)
+        let (shape, tint, glow) = creature_look(cell)
+        out.push(prop_line(kind.name, shape, m.pos.x, m.pos.y, entity_height(cell), tint, glow))
+    }
+    let r = reach(gs, SCENE_RADIUS)
+    for z in gs.player.pos.y - r..=gs.player.pos.y + r {
+        for x in gs.player.pos.x - r..=gs.player.pos.x + r {
+            let t = gs.dungeon.get_tile(umoria_core.Coord { y: z, x })
+            if !is_hollow(gs, x, z) || !is_known(t) { continue }
+            let tv = tile_tval(gs, t)
+            if tv == umoria_core.TV_VIS_TRAP {
+                out.push(prop_line("A trap", "Rune", x, z, 1.0, 0xC83818, 2.5))
+            } else if tv != umoria_core.TV_NOTHING && tv <= umoria_core.TV_MAX_PICK_UP {
+                let it = gs.items[t.treasure_id.to_u64()]
+                let (shape, tint, glow) = item_look(it.tval, it.sval)
+                out.push(prop_line(item_label(it), shape, x, z, 1.0, tint, glow))
+            }
+        }
+    }
+    out
+}
+
+priv fn creature_look(cell: u8) -> (str, u32, f32) {
+    match cell {
+        1 => ("Biped", 0x5C8038, 0.0)
+        2 => ("Biped", 0x6C8C34, 0.0)
+        3 => ("Biped", 0xD8D0B8, 0.0)
+        4 => ("Biped", 0xA84428, 0.0)
+        5 => ("Beast", 0x6A5850, 0.0)
+        6 => ("Biped", 0x808890, 0.0)
+        7 => ("Beast", 0x342834, 0.0)
+        8 => ("Slime", 0x70E020, 0.08)
+        9 => ("Drake", 0xC02818, 0.0)
+        10 => ("Shade", 0x70D8D0, 0.14)
+        11 => ("Shade", 0x4C3070, 0.0)
+        13 => ("Shade", 0x583890, 0.2)
+        14 => ("Drake", 0xFF6010, 1.2)
+        15 => ("Chest", 0x7C4C24, 0.0)
+        _ => ("Biped", 0x98683C, 0.0)
+    }
+}
+
+priv fn item_look(tval: u8, sval: u8) -> (str, u32, f32) {
+    match item_cell(tval, sval) {
+        0 => ("Flask", 0xD82018, 0.15)
+        1 => ("Flask", 0x2058E0, 0.15)
+        2 => ("Scroll", 0xD8B878, 0.0)
+        3 | 4 | 5 => ("Blade", 0xC8D0D8, 0.0)
+        9 | 10 => ("Trinket", 0xF0B840, 0.1)
+        11 | 12 => ("Staff", 0x8C5C30, 0.0)
+        14 => ("Staff", 0xFF9030, 4.0)
+        15 => ("Coins", 0xF0B030, 0.0)
+        _ => ("Chest", 0x8C6038, 0.0)
+    }
+}
+
+/// A function that builds a mesh from boxes.
+priv fn write_box_mesh(mut out: str, name: str, boxes: [[f32; 6]]) {
+    out.push("priv fn $name() -> bloodshot.Mesh3D {\n    let m = bloodshot.Mesh3D {}\n")
+    for b in boxes {
+        out.push("    m.push_box(v(${b[0]}, ${b[1]}, ${b[2]}), v(${b[3]}, ${b[4]}, ${b[5]}), 1.0)\n")
+    }
+    out.push("    m\n}\n\n")
+}
+
+priv const SCENE_MESHES: str = r#"/// A one tile block with the whole texture on every face.
+priv fn block(lo_y: f32, hi_y: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box_unit_uv(v(0.0, lo_y, 0.0), v(1.0, hi_y, 1.0))
+    m
+}
+
+/// Molten cracks standing a hair proud of a wall block.
+priv fn veins() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let e: f32 = 0.006
+    for k in 0..5 {
+        let f = k.to_f32()
+        let a = 0.08 + f * 0.19
+        let y = 0.14 + f * 0.16
+        m.push_box(v(a, y, -e), v(a + 0.21, y + 0.022, 1.0 + e), 1.0)
+        m.push_box(v(a + 0.19, y, -e), v(a + 0.212, y + 0.18, 1.0 + e), 1.0)
+        m.push_box(v(-e, y, 1.0 - a - 0.21), v(1.0 + e, y + 0.022, 1.0 - a), 1.0)
+        m.push_box(v(-e, y, 1.0 - a - 0.21), v(1.0 + e, y + 0.18, 1.0 - a - 0.188), 1.0)
+    }
+    m
+}
+
+/// Crystals growing from every side of a quartz block.
+priv fn crystals() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let shard = bloodshot.Mesh3D.lathe([p(0.0, 0.0), p(0.055, 0.0), p(0.045, 0.16), p(0.0, 0.24)], 6)
+    for side in 0..4 {
+        let face = bloodshot.Transform3D.at(v(0.5, 0.0, 0.5)).yaw(side.to_f32() * std.f32.PI * 0.5)
+        for k in 0..5 {
+            let f = k.to_f32()
+            let root = face.point(v(-0.32 + f * 0.16, 0.24 + 0.13 * ((k * 3) % 5).to_f32(), 0.47))
+            let out = face.vector(v(0.35 - f * 0.17, 0.5, 0.8))
+            m.push_mesh(shard, bloodshot.Transform3D.align_y(root, out))
+        }
+    }
+    m
+}
+
+/// Courses of stone in a running bond, as an sRGB texture.
+priv fn masonry(mut g: bloodshot.Geometry3D, courses: u32, light: f32) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let size: u32 = 128
+    let px: Vec<u8> = []
+    let tall = size / courses
+    for y in 0..size {
+        let row = y / tall
+        for x in 0..size {
+            let along = (x + (row % 2) * tall) % size
+            let stone = along / (tall * 2)
+            let joint = y % tall < 2 || along % (tall * 2) < 2
+            // One shade per stone plus fine grain.
+            let h = (row * 7 + stone * 13) % 11
+            let grain = (x * 37 + y * 101 + (x * y) % 29) % 17
+            let k = if joint { 0.30 } else { 0.72 + h.to_f32() * 0.016 + grain.to_f32() * 0.006 }
+            let c = (std.f32.min(k * light, 1.0) * 255.0).to_u32()
+            px.push(c.to_u8())
+            px.push((c * 24 / 25).to_u8())
+            px.push((c * 22 / 25).to_u8())
+            px.push(255)
+        }
+    }
+    g.image(size, size, px)?
+}
+
+// Creatures and objects stand on y = 0 and are one unit tall unless noted.
+
+priv fn biped() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D.lathe([
+        p(0.0, 0.40), p(0.13, 0.41), p(0.12, 0.52), p(0.17, 0.72), p(0.13, 0.78), p(0.0, 0.80)
+    ], 24)
+    m.push_mesh(bloodshot.Mesh3D.sphere(0.105, 12), bloodshot.Transform3D.at(v(0.0, 0.89, 0.0)))
+    let limb = bloodshot.Mesh3D.lathe([p(0.0, 0.0), p(0.055, 0.02), p(0.06, 0.40), p(0.0, 0.44)], 12)
+    for side in [-1.0f32, 1.0] {
+        m.push_mesh(limb, bloodshot.Transform3D.at(v(side * 0.075, 0.0, 0.0)))
+        m.push_mesh(limb, bloodshot.Transform3D.at(v(side * 0.21, 0.34, 0.03)).scaled(0.8, 0.95, 0.8))
+    }
+    m
+}
+
+priv fn beast() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let ball = bloodshot.Mesh3D.sphere(0.5, 14)
+    m.push_mesh(ball, bloodshot.Transform3D.at(v(0.0, 0.42, -0.08)).scaled(0.62, 0.52, 0.95))
+    m.push_mesh(ball, bloodshot.Transform3D.at(v(0.0, 0.42, 0.42)).scaled(0.36, 0.34, 0.42))
+    let leg = bloodshot.Mesh3D.lathe([p(0.0, 0.0), p(0.05, 0.02), p(0.06, 0.36), p(0.0, 0.40)], 10)
+    for side in [-1.0f32, 1.0] {
+        for k in 0..3 { m.push_mesh(leg, bloodshot.Transform3D.at(v(side * 0.27, 0.0, -0.32 + k.to_f32() * 0.28))) }
+    }
+    m
+}
+
+priv fn slime() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.56, 0.0), p(0.60, 0.08), p(0.44, 0.24), p(0.34, 0.52), p(0.20, 0.78), p(0.0, 0.86)
+    ], 32)
+}
+
+/// A robed or ghostly figure.
+priv fn shade() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D.lathe([
+        p(0.0, 0.03), p(0.24, 0.03), p(0.18, 0.30), p(0.13, 0.55), p(0.21, 0.72), p(0.10, 0.80), p(0.0, 0.81)
+    ], 28)
+    m.push_mesh(bloodshot.Mesh3D.sphere(0.11, 12), bloodshot.Transform3D.at(v(0.0, 0.88, 0.0)))
+    m
+}
+
+/// A winged body for dragons and the Balrog.
+priv fn drake() -> bloodshot.Mesh3D {
+    let m = biped()
+    for side in [-1.0f32, 1.0] {
+        let root = v(side * 0.10, 0.70, -0.08)
+        let wing = [root, v(side * 0.34, 1.0, -0.16), v(side * 0.58, 0.62, -0.20), v(side * 0.24, 0.42, -0.12)]
+        m.push_quad(wing, bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+        m.push_quad([wing[3], wing[2], wing[1], wing[0]], bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+        let horn = bloodshot.Mesh3D.lathe([p(0.0, 0.0), p(0.03, 0.0), p(0.0, 0.16)], 8)
+        m.push_mesh(horn, bloodshot.Transform3D.align_y(v(side * 0.06, 0.95, 0.0), v(side * 0.5, 0.8, 0.1)))
+    }
+    m
+}
+
+priv fn flask() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.07, 0.0), p(0.105, 0.02), p(0.130, 0.055), p(0.140, 0.10), p(0.132, 0.145)
+        p(0.108, 0.185), p(0.072, 0.215), p(0.045, 0.24), p(0.040, 0.31), p(0.056, 0.32), p(0.056, 0.335), p(0.0, 0.34)
+    ], 48)
+}
+
+priv fn scroll() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let roll = bloodshot.Mesh3D.lathe([p(0.0, -0.17), p(0.05, -0.17), p(0.05, 0.17), p(0.0, 0.17)], 20)
+    m.push_mesh(roll, bloodshot.Transform3D.align_y(v(0.0, 0.05, 0.0), v(1.0, 0.0, 0.35)))
+    m
+}
+
+priv fn blade() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box(v(-0.03, 0.02, -0.12), v(0.03, 0.035, 0.34), 1.0)
+    m.push_box(v(-0.10, 0.012, -0.15), v(0.10, 0.045, -0.12), 1.0)
+    m.push_box(v(-0.02, 0.012, -0.30), v(0.02, 0.045, -0.15), 1.0)
+    m
+}
+
+priv fn staff() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let rod = bloodshot.Mesh3D.lathe([p(0.0, 0.0), p(0.025, 0.0), p(0.03, 0.56), p(0.0, 0.58)], 14)
+    m.push_mesh(rod, bloodshot.Transform3D.align_y(v(-0.24, 0.03, 0.10), v(1.0, 0.0, -0.4)))
+    m.push_mesh(bloodshot.Mesh3D.sphere(0.055, 10), bloodshot.Transform3D.at(v(0.30, 0.055, -0.12)))
+    m
+}
+
+priv fn trinket() -> bloodshot.Mesh3D { bloodshot.Mesh3D.ring(0.06, 0.09, 0.04, 0.008, 40) }
+
+priv fn chest() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box(v(-0.21, 0.0, -0.14), v(0.21, 0.19, 0.14), 1.0)
+    m.push_box(v(-0.23, 0.20, -0.16), v(0.23, 0.30, 0.16), 1.0)
+    m
+}
+
+priv fn coins() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let coin = bloodshot.Mesh3D.lathe([p(0.0, 0.0), p(0.05, 0.0), p(0.05, 0.012), p(0.0, 0.012)], 18)
+    for k in 0..28 {
+        let a = k.to_f32() * 2.4
+        let r = 0.034 * std.f32.sqrt(k.to_f32())
+        m.push_mesh(coin, bloodshot.Transform3D.at(v(r * std.f32.cos(a), 0.11 - r * 0.6, r * std.f32.sin(a))))
+    }
+    m
+}
+
+/// A glowing ring on the floor that marks a trap.
+priv fn rune() -> bloodshot.Mesh3D { bloodshot.Mesh3D.ring(0.28, 0.33, 0.012, 0.003, 48) }
+
+"#
+
+priv fn write_camera(mut out: str, gs: umoria_core.GameState) {
+    let x = gs.player.pos.x.to_f32() + 0.5
+    let z = gs.player.pos.y.to_f32() + 0.5
+    let (dx, dy) = facing_vector(gs.player.facing)
+    out.push("/// The player's eye, looking ${COMPASS[compass_index(gs.player.facing).to_u64()]}.\n")
+    out.push("priv const EYE: bloodshot.V3 = bloodshot.V3 { x: $x, y: $EYE_HEIGHT, z: $z }\n")
+    out.push("priv const AIM: bloodshot.V3 = bloodshot.V3 { x: ${x + dx}, y: 0.52, z: ${z + dy} }\n")
+    // 66 degrees across at 16:9.
+    out.push("priv const FOV_Y_DEG: f32 = 40.7\n\n")
+}
+
+/// `for` over a table, or nothing when the table was not written.
+priv fn write_loop(mut out: str, list: Vec<Piece>, table: str, mesh: str, pose: str, material: str) {
+    if list.is_empty() { return }
+    out.push("    for c in $table { s.instance(hall.$mesh, $pose(c), $material) }\n")
+}
+
+priv fn write_build(mut out: str, gs: umoria_core.GameState, s: Shell, town: bool) {
+    out.push(SCENE_RIG)
+    out.push("priv fn expose(hall: Hall, mut s: bloodshot.Scene3D) {\n")
+    out.push("    let camera = bloodshot.Camera3D { eye: EYE, target: AIM, fov_y_deg: FOV_Y_DEG, focus_distance: 4.0 }\n")
+    let night = is_night(gs.turn)
+    if town && !night {
+        out.push("    s.begin(camera, bloodshot.Trace3D {\n        spp: 64u32, bounces: 5u32, denoise_passes: 3u32, exposure: 0.7\n")
+        out.push("        hdri: bloodshot.Environment3D { daylight: true, strength: 1.0 }\n    })\n")
+        out.push("    s.directional(hall.panel, v(-1.0, -0.62, -0.67), 0.6, v(4.2, 3.8, 3.0))\n")
+    } else {
+        let ambient = if town { "v(0.020, 0.026, 0.050)" } else { "v(0.001, 0.001, 0.002)" }
+        out.push("    s.begin(camera, bloodshot.Trace3D {\n        spp: 96u32, bounces: 6u32, denoise_passes: 4u32\n")
+        out.push("        environment: $ambient, exposure: 1.0\n    })\n")
+    }
+    out.push(SCENE_MATERIALS)
+    let walls = ["granite", "quartz", "basalt", "obsidian"]
+    let floors = ["flagstone", "dark_stone", "cobble", "cobble"]
+    for i in 0..4u64 { write_loop(mut out, s.walls[i], WALL_TABLES[i], "wall", "corner", walls[i]) }
+    write_loop(mut out, s.walls[1], "QUARTZ", "crystals", "corner", "crystal")
+    write_loop(mut out, s.walls[2], "MAGMA", "veins", "corner", "magma")
+    for i in 0..4u64 { write_loop(mut out, s.floors[i], FLOOR_TABLES[i], "floor", "corner", floors[i]) }
+    write_loop(mut out, s.doors, "DOORS", "door", "middle", "wood")
+    write_loop(mut out, s.shop_doors, "SHOP_DOORS", "door", "middle", "painted_wood")
+    write_loop(mut out, s.open_doors, "OPEN_DOORS", "open_door", "middle", "wood")
+    write_loop(mut out, s.up_stairs, "STAIRS_UP", "stairs_up", "middle", "flagstone")
+    write_loop(mut out, s.down_stairs, "STAIRS_DOWN", "stairs_down", "middle", "dark_stone")
+    write_loop(mut out, s.rubble, "RUBBLE", "rubble", "middle", "granite")
+    if !scene_props(gs).is_empty() { out.push("    for item in PROPS { place(hall, mut s, item) }\n") }
+    if !town {
+        let b = s.bounds
+        out.push("\n    // Slabs over the rooms, and one vault that keeps out the light above everything known.\n")
+        for i in 0..4u64 { write_loop(mut out, s.floors[i], FLOOR_TABLES[i], "ceiling", "corner", "dark_stone") }
+        out.push("    s.instance(hall.ceiling, bloodshot.Transform3D.at(v(${b.0 - 1}.0, 0.02, ${b.1 - 1}.0)).scaled(${b.2 - b.0 + 3}.0, 1.0, ${b.3 - b.1 + 3}.0), dark_stone_plain)\n")
+    }
+    write_lights(mut out, gs, s, town && !night)
+    out.push("}\n\n")
+}
+
+priv fn write_lights(mut out: str, gs: umoria_core.GameState, s: Shell, day: bool) {
+    let k = torch_strength(gs)
+    if !day {
+        // The torch is in the left hand, a little ahead of the eye.
+        let (dx, dy) = facing_vector(gs.player.facing)
+        let x = gs.player.pos.x.to_f32() + 0.5 + dx * 0.12 + dy * 0.22
+        let z = gs.player.pos.y.to_f32() + 0.5 + dy * 0.12 - dx * 0.22
+        out.push("\n    // The player's torch.\n")
+        write_light(mut out, x, 0.62, z, 25.0 * k, 15.5 * k, 8.2 * k, 1.6, 0.05)
+    }
+    let lit: u64 = 0
+    let order: Vec<(i32, Piece)> = []
+    for c in s.walls[T_MAGMA.to_u64()] {
+        let dx = c.x - gs.player.pos.x
+        let dz = c.z - gs.player.pos.y
+        order.push((dx * dx + dz * dz, c))
+    }
+    order.sort_by_key { e => e.0 }
+    for e in order {
+        if lit == MAX_MAGMA_LIGHTS { break }
+        if lit == 0 { out.push("\n    // Heat from the nearest magma veins.\n") }
+        lit += 1
+        let c = e.1
+        // Just outside the open face, or the light would be buried in the rock.
+        let turn = facing_turn(gs, c.x, c.z)
+        let (ox, oz) = turned(0.0, 0.62, turn)
+        write_light(mut out, c.x.to_f32() + 0.5 + ox, 0.45, c.z.to_f32() + 0.5 + oz, 1.8, 0.48, 0.07, 0.05, 0.08)
+    }
+}
+
+priv fn write_light(mut out: str, x: f32, y: f32, z: f32, r: f32, g: f32, b: f32, softening2: f32, radius: f32) {
+    out.push("    s.point_light(hall.panel, bloodshot.PointLight3D {\n")
+    out.push("        position: v($x, $y, $z), intensity: v($r, $g, $b), softening2: $softening2, radius: $radius\n    })\n")
+}
+
+/// `(x, z)` after counter-clockwise quarter turns seen from above, as `Transform3D.yaw` turns.
+priv fn turned(x: f32, z: f32, turn: i32) -> (f32, f32) {
+    match turn {
+        1 => (z, -x)
+        2 => (-x, -z)
+        3 => (-z, x)
+        _ => (x, z)
+    }
+}
+
+priv const SCENE_RIG: str = r#"@derive(Copy)
+pub struct Hall {
+    priv wall: bloodshot.MeshId
+    priv floor: bloodshot.MeshId
+    priv ceiling: bloodshot.MeshId
+    priv veins: bloodshot.MeshId
+    priv crystals: bloodshot.MeshId
+    priv door: bloodshot.MeshId
+    priv open_door: bloodshot.MeshId
+    priv stairs_up: bloodshot.MeshId
+    priv stairs_down: bloodshot.MeshId
+    priv rubble: bloodshot.MeshId
+    priv biped: bloodshot.MeshId
+    priv beast: bloodshot.MeshId
+    priv slime: bloodshot.MeshId
+    priv shade: bloodshot.MeshId
+    priv drake: bloodshot.MeshId
+    priv flask: bloodshot.MeshId
+    priv scroll: bloodshot.MeshId
+    priv blade: bloodshot.MeshId
+    priv staff: bloodshot.MeshId
+    priv trinket: bloodshot.MeshId
+    priv chest: bloodshot.MeshId
+    priv coins: bloodshot.MeshId
+    priv rune: bloodshot.MeshId
+    /// Lights are placed on a unit panel.
+    priv panel: bloodshot.MeshId
+    priv ashlar: bloodshot.Map3D
+    priv paving: bloodshot.Map3D
+}
+
+/// Turns a creature or object to face the camera and gives it a fitting finish.
+priv fn place(hall: Hall, mut s: bloodshot.Scene3D, item: Prop) {
+    let to_eye = std.f32.atan2(EYE.x - item.x, EYE.z - item.z)
+    let pose = bloodshot.Transform3D.at(v(item.x, 0.0, item.z)).yaw(to_eye).scaled(item.size, item.size, item.size)
+    let skin = bloodshot.Material3D { albedo: item.tint, roughness: 0.62, emission: item.tint.mul(item.glow) }
+    let metal = bloodshot.Material3D { albedo: item.tint, metallic: 1.0, roughness: 0.28, emission: item.tint.mul(item.glow) }
+    let glazed = bloodshot.Material3D { clearcoat: 0.9, coat_roughness: 0.08, ..skin.clone() }
+    match item.shape {
+        .Biped => s.instance(hall.biped, pose, skin)
+        .Beast => s.instance(hall.beast, pose, skin)
+        .Slime => s.instance(hall.slime, pose, glazed)
+        .Shade => s.instance(hall.shade, pose, skin)
+        .Drake => s.instance(hall.drake, pose, skin)
+        .Flask => s.instance(hall.flask, pose, glazed)
+        .Scroll => s.instance(hall.scroll, pose, skin)
+        .Blade => s.instance(hall.blade, pose, metal)
+        .Staff => s.instance(hall.staff, pose, skin)
+        .Trinket => s.instance(hall.trinket, pose, metal)
+        .Chest => s.instance(hall.chest, pose, skin)
+        .Coins => s.instance(hall.coins, pose, metal)
+        .Rune => s.instance(hall.rune, pose, skin)
+    }
+}
+
+"#
+
+priv const SCENE_MATERIALS: str = r#"
+    let granite = bloodshot.Material3D { albedo: v(0.62, 0.58, 0.52), roughness: 0.86, albedo_map: hall.ashlar }
+    let quartz = bloodshot.Material3D { albedo: v(0.66, 0.68, 0.72), roughness: 0.60, albedo_map: hall.ashlar }
+    let crystal = bloodshot.Material3D { albedo: v(0.82, 0.66, 0.80), roughness: 0.16, clearcoat: 0.8, coat_roughness: 0.05 }
+    let basalt = bloodshot.Material3D { albedo: v(0.20, 0.13, 0.11), roughness: 0.78, albedo_map: hall.ashlar }
+    let magma = bloodshot.Material3D { albedo: v(0.9, 0.3, 0.05), roughness: 0.5, emission: v(9.0, 2.2, 0.25) }
+    let obsidian = bloodshot.Material3D { albedo: v(0.05, 0.045, 0.07), roughness: 0.18, clearcoat: 0.6, albedo_map: hall.ashlar }
+    let flagstone = bloodshot.Material3D { albedo: v(0.66, 0.60, 0.50), roughness: 0.74, albedo_map: hall.paving }
+    let dark_stone = bloodshot.Material3D { albedo: v(0.34, 0.31, 0.27), roughness: 0.82, albedo_map: hall.paving }
+    let dark_stone_plain = bloodshot.Material3D { albedo: v(0.16, 0.145, 0.125), roughness: 0.90 }
+    let cobble = bloodshot.Material3D { albedo: v(0.52, 0.45, 0.36), roughness: 0.78, albedo_map: hall.ashlar }
+    let wood = bloodshot.Material3D { albedo: v(0.20, 0.095, 0.040), roughness: 0.58 }
+    let painted_wood = bloodshot.Material3D { albedo: v(0.30, 0.13, 0.035), roughness: 0.42, clearcoat: 0.4 }
+
+"#
+
+priv const SCENE_TAIL: str = r#"impl bloodshot.Painter for Hall {
+    fn draw(r: Hall, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("dungeon", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            expose(r, mut stage.scene3d)
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.04, bloom_threshold: 1.2, bloom_intensity: 0.06
+                bloom_radius_px: 20.0, vignette: 0.22
+            })
+        }
+    }
+}
+
+pub fn dungeon_scene() -> bloodshot.Scene<Hall> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let ashlar = masonry(mut g, 4, 1.0)?
+    let paving = masonry(mut g, 2, 1.0)?
+    let hall = Hall {
+        wall: g.add(block(0.0, 1.0)), floor: g.add(block(-0.1, 0.0)), ceiling: g.add(block(1.0, 1.1))
+        veins: g.add(veins()), crystals: g.add(crystals())
+        door: g.add(plank_door()), open_door: g.add(open_door())
+        stairs_up: g.add(stairs_up()), stairs_down: g.add(stairs_down()), rubble: g.add(rubble_heap())
+        biped: g.add(biped()), beast: g.add(beast()), slime: g.add(slime()), shade: g.add(shade()), drake: g.add(drake())
+        flask: g.add(flask()), scroll: g.add(scroll()), blade: g.add(blade()), staff: g.add(staff())
+        trinket: g.add(trinket()), chest: g.add(chest()), coins: g.add(coins()), rune: g.add(rune())
+        panel: g.add(bloodshot.Mesh3D.panel()), ashlar, paving
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Dungeon")
+    seq.seek(bloodshot.ms(1000))
+    bloodshot.Scene<Hall> {
+        title: "The Dungeons of Moria", duration_ns: bloodshot.ms(1000), rig: move hall, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(dungeon_scene()?) } catch {
+            e => { std.sys.Stdio.eprintln("Dungeon: ${e.detail}"); 1u8 }
+        }
+    }
+}
+"#
+
+// ------------------------------------------------------------------------ OBJ
+
+/// Names in `export_dungeon_mtl`, by terrain cell for walls then floors.
+priv const OBJ_WALLS: [str; 4] = ["granite", "quartz", "magma", "obsidian"]
+priv const OBJ_FLOORS: [str; 4] = ["lit_floor", "dark_floor", "corridor_floor", "street"]
+
+priv struct Obj { text: str, vertices: u64 }
+
+/// The known dungeon near the player as Wavefront OBJ: walls, floors, ceiling, doors, stairs
+/// and rubble with normals and unit texture coordinates. Faces wind counter-clockwise seen from
+/// the open side. Materials are named in `export_dungeon_mtl`.
+pub fn export_dungeon_obj(gs: umoria_core.GameState) -> str {
+    let s = collect_shell(gs, reach(gs, OBJ_RADIUS))
+    let o = Obj { text: "", vertices: 0 }
+    o.text.push("# UMoria in Blood: ${depth_label(gs.dungeon.level)}, one unit per tile, y up, north is -z\n")
+    o.text.push("mtllib umoria_dungeon.mtl\no dungeon\n")
+    o.text.push("vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n")
+    // South, east, north, west, up, down.
+    o.text.push("vn 0 0 1\nvn 1 0 0\nvn 0 0 -1\nvn -1 0 0\nvn 0 1 0\nvn 0 -1 0\n")
+    for i in 0..4u64 {
+        if s.walls[i].is_empty() { continue }
+        obj_group(mut o, "walls_${OBJ_WALLS[i]}", OBJ_WALLS[i])
+        for c in s.walls[i] {
+            let x = c.x.to_f32()
+            let z = c.z.to_f32()
+            // Only the sides that face open tiles.
+            if is_hollow(gs, c.x, c.z + 1) { obj_side(mut o, [x, 0.0, z, x + 1.0, 1.0, z + 1.0], 0) }
+            if is_hollow(gs, c.x + 1, c.z) { obj_side(mut o, [x, 0.0, z, x + 1.0, 1.0, z + 1.0], 1) }
+            if is_hollow(gs, c.x, c.z - 1) { obj_side(mut o, [x, 0.0, z, x + 1.0, 1.0, z + 1.0], 2) }
+            if is_hollow(gs, c.x - 1, c.z) { obj_side(mut o, [x, 0.0, z, x + 1.0, 1.0, z + 1.0], 3) }
+        }
+    }
+    for i in 0..4u64 {
+        if s.floors[i].is_empty() { continue }
+        obj_group(mut o, "floor_${OBJ_FLOORS[i]}", OBJ_FLOORS[i])
+        for c in s.floors[i] { obj_side(mut o, [c.x.to_f32(), -0.1, c.z.to_f32(), c.x.to_f32() + 1.0, 0.0, c.z.to_f32() + 1.0], 4) }
+    }
+    if gs.dungeon.level > 0 {
+        obj_group(mut o, "ceiling", "ceiling")
+        for list in [s.floors[0].view_of(), s.floors[1].view_of(), s.floors[2].view_of(), s.floors[3].view_of(), s.down_stairs.view_of()] {
+            for c in list { obj_side(mut o, [c.x.to_f32(), 1.0, c.z.to_f32(), c.x.to_f32() + 1.0, 1.1, c.z.to_f32() + 1.0], 5) }
+        }
+    }
+    obj_boxes(mut o, "doors", "wood", s.doors, DOOR_BOXES)
+    obj_boxes(mut o, "shop_doors", "wood", s.shop_doors, DOOR_BOXES)
+    obj_boxes(mut o, "open_doors", "wood", s.open_doors, OPEN_DOOR_BOXES)
+    obj_boxes(mut o, "stairs_up", "stair", s.up_stairs, UP_STAIR_BOXES)
+    obj_boxes(mut o, "stairs_down", "stair", s.down_stairs, DOWN_STAIR_BOXES)
+    obj_boxes(mut o, "rubble", "granite", s.rubble, RUBBLE_BOXES)
+    let Obj { text, .. } = move o
+    text
+}
+
+priv fn obj_group(mut o: Obj, name: str, material: str) { o.text.push("g $name\nusemtl $material\n") }
+
+/// Whole boxes at each piece, turned to its front.
+priv fn obj_boxes(mut o: Obj, name: str, material: str, list: Vec<Piece>, boxes: [[f32; 6]]) {
+    if list.is_empty() { return }
+    obj_group(mut o, name, material)
+    for c in list {
+        for b in boxes {
+            let (ax, az) = turned(b[0], b[2], c.turn)
+            let (bx, bz) = turned(b[3], b[5], c.turn)
+            let x = c.x.to_f32() + 0.5
+            let z = c.z.to_f32() + 0.5
+            let world = [x + std.f32.min(ax, bx), b[1], z + std.f32.min(az, bz), x + std.f32.max(ax, bx), b[4], z + std.f32.max(az, bz)]
+            for side in 0..6 { obj_side(mut o, world, side) }
+        }
+    }
+}
+
+/// One outward face of a box: 0 south, 1 east, 2 north, 3 west, 4 top, 5 bottom.
+priv fn obj_side(mut o: Obj, b: [f32; 6], side: u64) {
+    let (x0, y0, z0, x1, y1, z1) = (b[0], b[1], b[2], b[3], b[4], b[5])
+    let q: [[f32; 3]; 4] = match side {
+        0 => [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]]
+        1 => [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]]
+        2 => [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]]
+        3 => [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]]
+        4 => [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]]
+        _ => [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]]
+    }
+    for p in q { o.text.push("v ${decimal(p[0])} ${decimal(p[1])} ${decimal(p[2])}\n") }
+    let a = o.vertices + 1
+    let n = side + 1
+    o.text.push("f $a/1/$n ${a + 1}/2/$n ${a + 2}/3/$n ${a + 3}/4/$n\n")
+    o.vertices += 4
+}
+
+/// A coordinate rounded to thousandths, so 33.46 is never written 33.459999.
+priv fn decimal(f: f32) -> str {
+    let k = std.f32.round(f * 1000.0).to_i64()
+    let sign = if k < 0 { "-" } else { "" }
+    let a = if k < 0 { -k } else { k }
+    let part = a % 1000
+    if part == 0 { return "$sign${a / 1000}" }
+    let zeros = if part < 10 { "00" } else if part < 100 { "0" } else { "" }
+    "$sign${a / 1000}.$zeros$part"
+}
+
+/// Materials for `export_dungeon_obj`, to be saved beside it as `umoria_dungeon.mtl`.
+pub fn export_dungeon_mtl() -> str {
+    r#"# Materials for the exported UMoria dungeon
+newmtl granite
+Kd 0.36 0.34 0.30
+Ks 0.02 0.02 0.02
+newmtl quartz
+Kd 0.55 0.58 0.62
+Ks 0.30 0.30 0.32
+newmtl magma
+Kd 0.22 0.09 0.05
+Ke 1.60 0.42 0.06
+newmtl obsidian
+Kd 0.05 0.05 0.07
+Ks 0.50 0.50 0.55
+newmtl lit_floor
+Kd 0.40 0.38 0.33
+newmtl dark_floor
+Kd 0.20 0.19 0.17
+newmtl corridor_floor
+Kd 0.34 0.30 0.24
+newmtl street
+Kd 0.42 0.38 0.31
+newmtl ceiling
+Kd 0.16 0.15 0.13
+newmtl wood
+Kd 0.26 0.14 0.07
+newmtl stair
+Kd 0.38 0.36 0.32
+"#
+}

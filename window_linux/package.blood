@@ -1,0 +1,18 @@
+/// `umoria_window`: native Linux X11 window host plus headless PPM/PNG screenshot writers.
+///
+/// `x11_host.c` runs as trusted native code. Dependents opt in with
+/// `Dep { name: "umoria_window", allow_ffi: true, caps: [.Fs, .Stdio, .Env] }` and wire
+/// `provide { umoria_window.X11Host }` in `main`. The screenshot writers need only `std.sys.Fs`.
+Package {
+    name: "umoria_window"
+    caps: [.Fs, .Stdio, .Env]
+    deps: [Dep { name: "umoria_core" }]
+    ffi: Ffi {
+        symbols: ["umoria_win_*"]
+        linux: Link {
+            c_sources: ["x11_host.c"]
+            c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra"]
+            libs: ["X11", "GL", "m"]
+        }
+    }
+}

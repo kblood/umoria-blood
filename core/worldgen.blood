@@ -1,0 +1,1148 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15 level generation, plus a cavern generator.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+
+namespace umoria_core
+
+// Generators only shape tiles. Objects and creatures are described by a
+// `LevelBlueprint`; the engine instantiates them and sets `treasure_id`/`creature_id`.
+
+@derive(Copy, Eq)
+pub enum FeatureKind {
+    UpStair
+    DownStair
+    OpenDoor
+    BrokenDoor
+    ClosedDoor
+    LockedDoor
+    StuckDoor
+    SecretDoor
+    StoreDoor
+    Rubble
+    Trap
+}
+
+/// `p1`: lock strength (positive), stuck strength (negative), 1 for a broken door,
+/// store index 0..5, or trap index 0..17.
+@derive(Copy, Eq)
+pub struct Feature { pub pos: Coord, pub kind: FeatureKind, pub p1: i32 }
+
+pub fn feature_tval(k: FeatureKind) -> u8 {
+    match k {
+        .UpStair => TV_UP_STAIR
+        .DownStair => TV_DOWN_STAIR
+        .OpenDoor | .BrokenDoor => TV_OPEN_DOOR
+        .ClosedDoor | .LockedDoor | .StuckDoor => TV_CLOSED_DOOR
+        .SecretDoor => TV_SECRET_DOOR
+        .StoreDoor => TV_STORE_DOOR
+        .Rubble => TV_RUBBLE
+        .Trap => TV_INVIS_TRAP
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ItemSpawnKind { Object, Gold }
+
+@derive(Copy, Eq)
+pub struct ItemSpawn { pub pos: Coord, pub kind: ItemSpawnKind }
+
+/// `vault` marks UMoria's guardians, summoned at the level's depth next to a treasure.
+@derive(Copy, Eq)
+pub struct MonsterSpawn { pub pos: Coord, pub asleep: bool, pub vault: bool }
+
+pub struct LevelBlueprint {
+    /// At most one feature per position.
+    pub features: Vec<Feature>
+    pub items: Vec<ItemSpawn>
+    pub monsters: Vec<MonsterSpawn>
+}
+
+pub struct GeneratedLevel {
+    pub dungeon: Dungeon
+    pub spawn: Coord
+    pub blueprint: LevelBlueprint
+}
+
+pub fn generate_level(mut rng: Rng, level: i32, kind: WorldGenKind) -> GeneratedLevel {
+    if level <= 0 { return generate_town_level(mut rng) }
+    match kind {
+        .ClassicMoria => generate_classic_moria_level(mut rng, level)
+        .CavernBsp => generate_cavern_bsp_level(mut rng, level)
+    }
+}
+
+/// Layout only; use `generate_level` to keep stairs, doors and spawn points.
+pub fn generate_dungeon_layout(mut rng: Rng, level: i32, kind: WorldGenKind) -> (Dungeon, Coord) {
+    let GeneratedLevel { dungeon, spawn, .. } = generate_level(mut rng, level, kind)
+    (dungeon, spawn)
+}
+
+pub fn generate_town_layout(mut rng: Rng) -> (Dungeon, Coord) {
+    let GeneratedLevel { dungeon, spawn, .. } = generate_town_level(mut rng)
+    (dungeon, spawn)
+}
+
+pub fn generate_classic_moria_layout(mut rng: Rng, level: i32) -> (Dungeon, Coord) {
+    let GeneratedLevel { dungeon, spawn, .. } = generate_classic_moria_level(mut rng, level)
+    (dungeon, spawn)
+}
+
+pub fn generate_cavern_bsp_layout(mut rng: Rng, level: i32) -> (Dungeon, Coord) {
+    let GeneratedLevel { dungeon, spawn, .. } = generate_cavern_bsp_level(mut rng, level)
+    (dungeon, spawn)
+}
+
+// ------------------------------------------------------------------ builder
+
+const WG_FREE: u8 = 0
+const WG_DOOR: u8 = 1
+const WG_THING: u8 = 2
+const WG_MAX_TRAPS: i32 = 18
+
+priv struct WgBuild {
+    d: Dungeon
+    bp: LevelBlueprint
+    /// What the blueprint already puts on each tile.
+    used: Vec<u8>
+    monster_at: Vec<bool>
+}
+
+priv fn wg_new(h: i32, w: i32, level: i32) -> WgBuild {
+    let n = h.to_u64() * w.to_u64()
+    WgBuild {
+        d: Dungeon.new(h, w, level)
+        bp: LevelBlueprint { features: [], items: [], monsters: [] }
+        used: Vec.filled(n, WG_FREE)
+        monster_at: Vec.filled(n, false)
+    }
+}
+
+priv fn wg_finish(move b: WgBuild, spawn: Coord) -> GeneratedLevel {
+    let WgBuild { d, bp, .. } = move b
+    GeneratedLevel { dungeon: d, spawn, blueprint: bp }
+}
+
+priv fn wg_get(b: WgBuild, y: i32, x: i32) -> u8 { b.d.get_tile(Coord.new(y, x)).feature_id }
+
+/// Writes outside the map are ignored.
+priv fn wg_set(mut b: WgBuild, y: i32, x: i32, f: u8) {
+    let c = Coord.new(y, x)
+    if !b.d.in_bounds(c) { return }
+    let i = b.d.tile_idx(c)
+    b.d.tiles[i].feature_id = f
+}
+
+priv fn wg_room_tile(mut b: WgBuild, y: i32, x: i32, f: u8) {
+    let c = Coord.new(y, x)
+    if !b.d.in_bounds(c) { return }
+    let i = b.d.tile_idx(c)
+    b.d.tiles[i].feature_id = f
+    b.d.tiles[i].perma_lit_room = true
+}
+
+priv fn wg_used(b: WgBuild, c: Coord) -> u8 { b.used[b.d.tile_idx(c)] }
+
+priv fn wg_add_feature(mut b: WgBuild, pos: Coord, kind: FeatureKind, p1: i32) {
+    if !b.d.in_bounds(pos) { return }
+    let at = b.d.tile_idx(pos)
+    let f = Feature { pos, kind, p1 }
+    let is_door = feature_tval(kind) >= TV_MIN_DOORS
+    let replaced = false
+    if b.used[at] != WG_FREE {
+        for old in mut b.bp.features {
+            if old.pos == pos {
+                old = f
+                replaced = true
+            }
+        }
+    }
+    if !replaced { b.bp.features.push(f) }
+    b.used[at] = if is_door { WG_DOOR } else { WG_THING }
+}
+
+priv fn wg_add_item(mut b: WgBuild, pos: Coord, kind: ItemSpawnKind) {
+    let at = b.d.tile_idx(pos)
+    if b.used[at] != WG_FREE { return }
+    b.bp.items.push(ItemSpawn { pos, kind })
+    b.used[at] = WG_THING
+}
+
+priv fn wg_add_monster(mut b: WgBuild, pos: Coord, asleep: bool, vault: bool) {
+    let at = b.d.tile_idx(pos)
+    b.monster_at[at] = true
+    b.bp.monsters.push(MonsterSpawn { pos, asleep, vault })
+}
+
+priv fn wg_floor_for_level(mut rng: Rng, level: i32) -> u8 {
+    if level <= rng.random_number(25) { TILE_LIGHT_FLOOR } else { TILE_DARK_FLOOR }
+}
+
+// -------------------------------------------------------------------- doors
+
+priv fn wg_open_door(mut b: WgBuild, c: Coord) {
+    wg_add_feature(mut b, c, .OpenDoor, 0)
+    wg_set(mut b, c.y, c.x, TILE_CORR_FLOOR)
+}
+
+priv fn wg_closed_door(mut b: WgBuild, c: Coord, kind: FeatureKind, p1: i32) {
+    wg_add_feature(mut b, c, kind, p1)
+    wg_set(mut b, c.y, c.x, TILE_BLOCKED_FLOOR)
+}
+
+priv fn wg_secret_door(mut b: WgBuild, y: i32, x: i32) {
+    wg_closed_door(mut b, Coord.new(y, x), .SecretDoor, 0)
+}
+
+priv fn wg_door(mut b: WgBuild, mut rng: Rng, c: Coord) {
+    let door_type = rng.random_number(3)
+    if door_type == 1 {
+        if rng.random_number(4) == 1 {
+            wg_add_feature(mut b, c, .BrokenDoor, 1)
+            wg_set(mut b, c.y, c.x, TILE_CORR_FLOOR)
+        } else {
+            wg_open_door(mut b, c)
+        }
+    } else if door_type == 2 {
+        let roll = rng.random_number(12)
+        if roll > 3 {
+            wg_closed_door(mut b, c, .ClosedDoor, 0)
+        } else if roll == 3 {
+            wg_closed_door(mut b, c, .StuckDoor, -rng.random_number(10) - 10)
+        } else {
+            wg_closed_door(mut b, c, .LockedDoor, rng.random_number(10) + 10)
+        }
+    } else {
+        wg_secret_door(mut b, c.y, c.x)
+    }
+}
+
+// --------------------------------------------------------------- placements
+
+priv fn wg_walls_next_to(b: WgBuild, c: Coord) -> i32 {
+    let walls: i32 = 0
+    if wg_get(b, c.y - 1, c.x) >= MIN_CAVE_WALL { walls += 1 }
+    if wg_get(b, c.y + 1, c.x) >= MIN_CAVE_WALL { walls += 1 }
+    if wg_get(b, c.y, c.x - 1) >= MIN_CAVE_WALL { walls += 1 }
+    if wg_get(b, c.y, c.x + 1) >= MIN_CAVE_WALL { walls += 1 }
+    walls
+}
+
+/// Looks through random 12 x 12 windows for a spot with `walls` walls beside it,
+/// asking for one wall fewer each time 30 windows fail.
+priv fn wg_place_stairs(mut b: WgBuild, mut rng: Rng, kind: FeatureKind, number: i32, walls: i32) {
+    let need = walls
+    for _ in 0..number {
+        let placed = false
+        while !placed {
+            for _ in 0..31 {
+                let y0 = rng.random_number(b.d.height - 14)
+                let x0 = rng.random_number(b.d.width - 14)
+                for y in y0..(y0 + 12) {
+                    for x in x0..(x0 + 12) {
+                        let c = Coord.new(y, x)
+                        if !placed && wg_get(b, y, x) <= MAX_OPEN_SPACE && wg_used(b, c) == WG_FREE && wg_walls_next_to(b, c) >= need {
+                            wg_add_feature(mut b, c, kind, 0)
+                            placed = true
+                        }
+                    }
+                }
+                if placed { break }
+            }
+            need -= 1
+        }
+    }
+}
+
+/// A random interior floor tile with nothing on it.
+priv fn wg_new_spot(b: WgBuild, mut rng: Rng) -> Coord {
+    while true {
+        let c = Coord.new(rng.random_number(b.d.height - 2), rng.random_number(b.d.width - 2))
+        let at = b.d.tile_idx(c)
+        if b.d.tiles[at].feature_id < MIN_CLOSED_SPACE && b.used[at] == WG_FREE && !b.monster_at[at] {
+            return c
+        }
+    }
+    Coord.new(1, 1)
+}
+
+/// A random walkable tile without a creature, for engines that re-roll the arrival spot.
+pub fn random_open_spot(mut rng: Rng, d: Dungeon) -> Coord requires d.height > 2 && d.width > 2 {
+    for _ in 0..100000 {
+        let c = Coord.new(rng.random_number(d.height - 2), rng.random_number(d.width - 2))
+        let t = d.get_tile(c)
+        if t.is_open() && t.creature_id == 0 && t.treasure_id == 0 { return c }
+    }
+    Coord.new(1, 1)
+}
+
+priv fn wg_vault_monsters(mut b: WgBuild, mut rng: Rng, at: Coord, number: i32) {
+    for _ in 0..number {
+        for _ in 0..9 {
+            let c = Coord.new(at.y - 2 + rng.random_number(3), at.x - 2 + rng.random_number(3))
+            if !b.d.is_interior(c) { continue }
+            if wg_get(b, c.y, c.x) <= MAX_OPEN_SPACE && !b.monster_at[b.d.tile_idx(c)] {
+                wg_add_monster(mut b, c, true, true)
+                break
+            }
+        }
+    }
+}
+
+priv fn wg_vault_traps(mut b: WgBuild, mut rng: Rng, at: Coord, dy: i32, dx: i32, number: i32) {
+    for _ in 0..number {
+        for _ in 0..6 {
+            let c = Coord.new(
+                at.y - dy - 1 + rng.random_number(2 * dy + 1),
+                at.x - dx - 1 + rng.random_number(2 * dx + 1),
+            )
+            if !b.d.is_interior(c) { continue }
+            let f = wg_get(b, c.y, c.x)
+            if f != TILE_NULL_WALL && f <= MAX_CAVE_FLOOR && wg_used(b, c) == WG_FREE {
+                wg_add_feature(mut b, c, .Trap, rng.random_number(WG_MAX_TRAPS) - 1)
+                break
+            }
+        }
+    }
+}
+
+priv fn wg_objects_near(mut b: WgBuild, mut rng: Rng, at: Coord, number: i32) {
+    for _ in 0..number {
+        for _ in 0..11 {
+            let c = Coord.new(at.y - 3 + rng.random_number(5), at.x - 4 + rng.random_number(7))
+            if !b.d.is_interior(c) { continue }
+            if wg_get(b, c.y, c.x) <= MAX_CAVE_FLOOR && wg_used(b, c) == WG_FREE {
+                let kind: ItemSpawnKind = if rng.random_number(100) < 75 { .Object } else { .Gold }
+                wg_add_item(mut b, c, kind)
+                break
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum WgWhere { Rooms, Corridors, Floors }
+
+@derive(Copy, Eq)
+priv enum WgWhat { Trap, Rubble, Gold, Object }
+
+priv fn wg_allocate(mut b: WgBuild, mut rng: Rng, place: WgWhere, what: WgWhat, number: i32, player: Coord) {
+    for _ in 0..number {
+        // Bounded, since a cavern can have very few tiles of one sort.
+        for _ in 0..20000 {
+            let c = Coord.new(rng.random_number(b.d.height) - 1, rng.random_number(b.d.width) - 1)
+            let f = wg_get(b, c.y, c.x)
+            let fits = match place {
+                .Rooms => f == TILE_DARK_FLOOR || f == TILE_LIGHT_FLOOR
+                .Corridors => f == TILE_CORR_FLOOR || f == TILE_BLOCKED_FLOOR
+                .Floors => f <= MAX_CAVE_FLOOR
+            }
+            if !fits || wg_used(b, c) != WG_FREE || c == player { continue }
+            match what {
+                .Trap => wg_add_feature(mut b, c, .Trap, rng.random_number(WG_MAX_TRAPS) - 1)
+                .Rubble => {
+                    wg_add_feature(mut b, c, .Rubble, 0)
+                    wg_set(mut b, c.y, c.x, TILE_BLOCKED_FLOOR)
+                }
+                .Gold => wg_add_item(mut b, c, .Gold)
+                .Object => wg_add_item(mut b, c, .Object)
+            }
+            break
+        }
+    }
+}
+
+/// Stairs, player spot, monsters, objects, gold, traps and rubble, in UMoria order.
+priv fn wg_populate(mut b: WgBuild, mut rng: Rng) -> Coord {
+    let alloc_level = std.num.clamp(b.d.level / 3, 2, 10)
+
+    let drawn = rng.random_number(2)
+    wg_place_stairs(mut b, mut rng, .DownStair, drawn + 2, 3)
+    let drawn = rng.random_number(2)
+    wg_place_stairs(mut b, mut rng, .UpStair, drawn, 3)
+
+    let player = wg_new_spot(b, mut rng)
+
+    let monsters = rng.random_number(8) + 14 + alloc_level
+    for _ in 0..monsters {
+        for _ in 0..1000 {
+            let c = wg_new_spot(b, mut rng)
+            if c != player {
+                wg_add_monster(mut b, c, true, false)
+                break
+            }
+        }
+    }
+    let drawn = rng.random_number(alloc_level)
+    wg_allocate(mut b, mut rng, .Corridors, .Rubble, drawn, player)
+    let drawn = rng.normal_dist(7, 3)
+    wg_allocate(mut b, mut rng, .Rooms, .Object, drawn, player)
+    let drawn = rng.normal_dist(2, 3)
+    wg_allocate(mut b, mut rng, .Floors, .Object, drawn, player)
+    let drawn = rng.normal_dist(2, 3)
+    wg_allocate(mut b, mut rng, .Floors, .Gold, drawn, player)
+    let drawn = rng.random_number(alloc_level)
+    wg_allocate(mut b, mut rng, .Floors, .Trap, drawn, player)
+    player
+}
+
+// --------------------------------------------------------------------- town
+
+priv fn wg_store(mut b: WgBuild, mut rng: Rng, store_id: i32, row: i32, col: i32) {
+    let yval = row * 10 + 5
+    let xval = col * 16 + 16
+    let height = yval - rng.random_number(3)
+    let depth = yval + rng.random_number(4)
+    let left = xval - rng.random_number(6)
+    let right = xval + rng.random_number(6)
+
+    for y in height..=depth {
+        for x in left..=right {
+            wg_set(mut b, y, x, TILE_BOUNDARY_WALL)
+        }
+    }
+
+    let side = rng.random_number(4)
+    let y: i32 = 0
+    let x: i32 = 0
+    if side < 3 {
+        y = rng.random_number(depth - height) + height - 1
+        x = if side == 1 { left } else { right }
+    } else {
+        x = rng.random_number(right - left) + left - 1
+        y = if side == 3 { depth } else { height }
+    }
+    wg_set(mut b, y, x, TILE_CORR_FLOOR)
+    wg_add_feature(mut b, Coord.new(y, x), .StoreDoor, store_id)
+}
+
+priv fn wg_fill_empty(mut b: WgBuild, rock: u8) {
+    for y in 1..(b.d.height - 1) {
+        for x in 1..(b.d.width - 1) {
+            let f = wg_get(b, y, x)
+            if f == TILE_NULL_WALL || f == TMP1_WALL || f == TMP2_WALL {
+                wg_set(mut b, y, x, rock)
+            }
+        }
+    }
+}
+
+priv fn wg_boundary(mut b: WgBuild) {
+    for y in 0..b.d.height {
+        wg_set(mut b, y, 0, TILE_BOUNDARY_WALL)
+        wg_set(mut b, y, b.d.width - 1, TILE_BOUNDARY_WALL)
+    }
+    for x in 0..b.d.width {
+        wg_set(mut b, 0, x, TILE_BOUNDARY_WALL)
+        wg_set(mut b, b.d.height - 1, x, TILE_BOUNDARY_WALL)
+    }
+}
+
+/// The town, lit for day. Pass an rng seeded with `town_seed` to get the same town
+/// every visit; townsfolk come from `populate_town_monsters`.
+pub fn generate_town_level(mut rng: Rng) -> GeneratedLevel {
+    let b = wg_new(SCREEN_HEIGHT, SCREEN_WIDTH, 0)
+
+    let stores: Vec<i32> = [0, 1, 2, 3, 4, 5]
+    let store_rows: i32 = 2
+    let store_cols: i32 = 3
+    for row in 0..store_rows {
+        for col in 0..store_cols {
+            let pick = rng.rand_int(stores.len())
+            let id = stores[pick]
+            for i in pick..(stores.len() - 1) {
+                stores[i] = stores[i + 1]
+            }
+            let _ = stores.pop() ?? 0
+            wg_store(mut b, mut rng, id, row, col)
+        }
+    }
+
+    wg_fill_empty(mut b, TILE_DARK_FLOOR)
+    wg_boundary(mut b)
+    wg_place_stairs(mut b, mut rng, .DownStair, 1, 0)
+    let spawn = wg_new_spot(b, mut rng)
+    apply_town_lighting(mut b.d, false)
+    wg_finish(move b, spawn)
+}
+
+/// Adds 4 townsfolk by day or 8 by night, more than 3 spaces from the player.
+pub fn populate_town_monsters(mut rng: Rng, d: Dungeon, player: Coord, is_night: bool, mut bp: LevelBlueprint) {
+    let number: i32 = if is_night { 8 } else { 4 }
+    for _ in 0..number {
+        for _ in 0..1000 {
+            let c = random_open_spot(mut rng, d)
+            if c.distance(player) <= 3 { continue }
+            let taken = false
+            for m in bp.monsters {
+                if m.pos == c { taken = true }
+            }
+            if taken { continue }
+            bp.monsters.push(MonsterSpawn { pos: c, asleep: true, vault: false })
+            break
+        }
+    }
+}
+
+// ------------------------------------------------------------ classic rooms
+
+/// Floor over `top..=bottom` x `left..=right` with a granite shell. With `keep`,
+/// shell tiles never overwrite floor of the same kind, so rectangles can overlap.
+priv fn wg_rect(mut b: WgBuild, floor: u8, top: i32, bottom: i32, left: i32, right: i32, keep: bool) {
+    for y in top..=bottom {
+        for x in left..=right {
+            wg_room_tile(mut b, y, x, floor)
+        }
+    }
+    for y in (top - 1)..=(bottom + 1) {
+        if !keep || wg_get(b, y, left - 1) != floor { wg_room_tile(mut b, y, left - 1, TILE_GRANITE_WALL) }
+        if !keep || wg_get(b, y, right + 1) != floor { wg_room_tile(mut b, y, right + 1, TILE_GRANITE_WALL) }
+    }
+    for x in left..=right {
+        if !keep || wg_get(b, top - 1, x) != floor { wg_room_tile(mut b, top - 1, x, TILE_GRANITE_WALL) }
+        if !keep || wg_get(b, bottom + 1, x) != floor { wg_room_tile(mut b, bottom + 1, x, TILE_GRANITE_WALL) }
+    }
+}
+
+priv fn wg_plain_room(mut b: WgBuild, mut rng: Rng, c: Coord, floor: u8, keep: bool) {
+    let top = c.y - rng.random_number(4)
+    let bottom = c.y + rng.random_number(3)
+    let left = c.x - rng.random_number(11)
+    let right = c.x + rng.random_number(11)
+    wg_rect(mut b, floor, top, bottom, left, right, keep)
+}
+
+priv fn wg_fill(mut b: WgBuild, top: i32, bottom: i32, left: i32, right: i32) {
+    for y in top..=bottom {
+        for x in left..=right {
+            wg_set(mut b, y, x, TMP1_WALL)
+        }
+    }
+}
+
+priv fn wg_vault_walls(mut b: WgBuild, c: Coord) {
+    wg_fill(mut b, c.y - 1, c.y + 1, c.x - 1, c.x - 1)
+    wg_fill(mut b, c.y - 1, c.y + 1, c.x + 1, c.x + 1)
+    wg_set(mut b, c.y - 1, c.x, TMP1_WALL)
+    wg_set(mut b, c.y + 1, c.x, TMP1_WALL)
+}
+
+/// The side of the vault that gets its door.
+priv fn wg_vault_door_spot(mut rng: Rng, c: Coord) -> Coord {
+    let side = rng.random_number(4)
+    if side < 3 {
+        Coord.new(c.y - 3 + side * 2, c.x)
+    } else {
+        Coord.new(c.y, c.x - 7 + side * 2)
+    }
+}
+
+priv fn wg_random_secret_door(mut b: WgBuild, mut rng: Rng, c: Coord, top: i32, bottom: i32, left: i32, right: i32) {
+    match rng.random_number(4) {
+        1 => wg_secret_door(mut b, top - 1, c.x)
+        2 => wg_secret_door(mut b, bottom + 1, c.x)
+        3 => wg_secret_door(mut b, c.y, left - 1)
+        _ => wg_secret_door(mut b, c.y, right + 1)
+    }
+}
+
+priv fn wg_inner_room(mut b: WgBuild, mut rng: Rng, c: Coord) {
+    let floor = wg_floor_for_level(mut rng, b.d.level)
+    wg_rect(mut b, floor, c.y - 4, c.y + 4, c.x - 11, c.x + 11, false)
+
+    let top = c.y - 2
+    let bottom = c.y + 2
+    let left = c.x - 9
+    let right = c.x + 9
+    wg_fill(mut b, top - 1, bottom + 1, left - 1, left - 1)
+    wg_fill(mut b, top - 1, bottom + 1, right + 1, right + 1)
+    wg_fill(mut b, top - 1, top - 1, left, right)
+    wg_fill(mut b, bottom + 1, bottom + 1, left, right)
+
+    match rng.random_number(5) {
+        1 => {
+            wg_random_secret_door(mut b, mut rng, c, top, bottom, left, right)
+            wg_vault_monsters(mut b, mut rng, c, 1)
+        }
+        2 => {
+            wg_random_secret_door(mut b, mut rng, c, top, bottom, left, right)
+            wg_vault_walls(mut b, c)
+            let door = wg_vault_door_spot(mut rng, c)
+            wg_closed_door(mut b, door, .LockedDoor, rng.random_number(10) + 10)
+            let drawn = rng.random_number(3)
+            wg_vault_monsters(mut b, mut rng, c, 2 + drawn)
+            let drawn = rng.random_number(3)
+            wg_vault_traps(mut b, mut rng, c, 4, 10, 2 + drawn)
+        }
+        3 => {
+            wg_random_secret_door(mut b, mut rng, c, top, bottom, left, right)
+            wg_fill(mut b, c.y - 1, c.y + 1, c.x - 1, c.x + 1)
+            if rng.random_number(2) == 1 {
+                let offset = rng.random_number(2)
+                wg_fill(mut b, c.y - 1, c.y + 1, c.x - 5 - offset, c.x - 3 - offset)
+                wg_fill(mut b, c.y - 1, c.y + 1, c.x + 3 + offset, c.x + 5 + offset)
+            }
+            if rng.random_number(3) == 1 {
+                wg_fill(mut b, c.y - 1, c.y - 1, c.x - 5, c.x + 5)
+                wg_fill(mut b, c.y + 1, c.y + 1, c.x - 5, c.x + 5)
+                wg_set(mut b, c.y, c.x - 5, TMP1_WALL)
+                wg_set(mut b, c.y, c.x + 5, TMP1_WALL)
+                wg_secret_door(mut b, c.y - 3 + rng.random_number(2) * 2, c.x - 3)
+                wg_secret_door(mut b, c.y - 3 + rng.random_number(2) * 2, c.x + 3)
+                if rng.random_number(3) == 1 { wg_add_item(mut b, Coord.new(c.y, c.x - 2), .Object) }
+                if rng.random_number(3) == 1 { wg_add_item(mut b, Coord.new(c.y, c.x + 2), .Object) }
+                let drawn = rng.random_number(2)
+                wg_vault_monsters(mut b, mut rng, Coord.new(c.y, c.x - 2), drawn)
+                let drawn = rng.random_number(2)
+                wg_vault_monsters(mut b, mut rng, Coord.new(c.y, c.x + 2), drawn)
+            }
+        }
+        4 => {
+            wg_random_secret_door(mut b, mut rng, c, top, bottom, left, right)
+            for y in top..=bottom {
+                for x in left..=right {
+                    if (x + y) % 2 != 0 { wg_set(mut b, y, x, TMP1_WALL) }
+                }
+            }
+            let drawn = rng.random_number(3)
+            wg_vault_monsters(mut b, mut rng, Coord.new(c.y, c.x - 5), drawn)
+            let drawn = rng.random_number(3)
+            wg_vault_monsters(mut b, mut rng, Coord.new(c.y, c.x + 5), drawn)
+            let drawn = rng.random_number(3)
+            wg_vault_traps(mut b, mut rng, Coord.new(c.y, c.x - 3), 2, 8, drawn)
+            let drawn = rng.random_number(3)
+            wg_vault_traps(mut b, mut rng, Coord.new(c.y, c.x + 3), 2, 8, drawn)
+            for _ in 0..3 {
+                wg_objects_near(mut b, mut rng, c, 1)
+            }
+        }
+        _ => {
+            wg_fill(mut b, top, bottom, c.x, c.x)
+            wg_fill(mut b, c.y, c.y, left, right)
+            if rng.random_number(2) == 1 {
+                let offset = rng.random_number(10)
+                wg_secret_door(mut b, top - 1, c.x - offset)
+                wg_secret_door(mut b, top - 1, c.x + offset)
+                wg_secret_door(mut b, bottom + 1, c.x - offset)
+                wg_secret_door(mut b, bottom + 1, c.x + offset)
+            } else {
+                let offset = rng.random_number(3)
+                wg_secret_door(mut b, c.y + offset, left - 1)
+                wg_secret_door(mut b, c.y - offset, left - 1)
+                wg_secret_door(mut b, c.y + offset, right + 1)
+                wg_secret_door(mut b, c.y - offset, right + 1)
+            }
+            let drawn = rng.random_number(2)
+            wg_objects_near(mut b, mut rng, c, 2 + drawn)
+            let drawn = rng.random_number(2)
+            wg_vault_monsters(mut b, mut rng, Coord.new(c.y + 2, c.x - 4), drawn)
+            let drawn = rng.random_number(2)
+            wg_vault_monsters(mut b, mut rng, Coord.new(c.y + 2, c.x + 4), drawn)
+            let drawn = rng.random_number(2)
+            wg_vault_monsters(mut b, mut rng, Coord.new(c.y - 2, c.x - 4), drawn)
+            let drawn = rng.random_number(2)
+            wg_vault_monsters(mut b, mut rng, Coord.new(c.y - 2, c.x + 4), drawn)
+        }
+    }
+}
+
+priv fn wg_cross_room(mut b: WgBuild, mut rng: Rng, c: Coord) {
+    let floor = wg_floor_for_level(mut rng, b.d.level)
+
+    let tall = 2 + rng.random_number(2)
+    wg_rect(mut b, floor, c.y - tall, c.y + tall, c.x - 1, c.x + 1, false)
+    let wide = 2 + rng.random_number(9)
+    wg_rect(mut b, floor, c.y - 1, c.y + 1, c.x - wide, c.x + wide, true)
+
+    match rng.random_number(4) {
+        1 => wg_fill(mut b, c.y - 1, c.y + 1, c.x - 1, c.x + 1)
+        2 => {
+            wg_vault_walls(mut b, c)
+            let door = wg_vault_door_spot(mut rng, c)
+            wg_secret_door(mut b, door.y, door.x)
+            wg_add_item(mut b, c, .Object)
+            let drawn = rng.random_number(2)
+            wg_vault_monsters(mut b, mut rng, c, 2 + drawn)
+            let drawn = rng.random_number(3)
+            wg_vault_traps(mut b, mut rng, c, 4, 4, 1 + drawn)
+        }
+        3 => {
+            if rng.random_number(3) == 1 {
+                wg_set(mut b, c.y - 1, c.x - 2, TMP1_WALL)
+                wg_set(mut b, c.y + 1, c.x - 2, TMP1_WALL)
+                wg_set(mut b, c.y - 1, c.x + 2, TMP1_WALL)
+                wg_set(mut b, c.y + 1, c.x + 2, TMP1_WALL)
+                wg_set(mut b, c.y - 2, c.x - 1, TMP1_WALL)
+                wg_set(mut b, c.y - 2, c.x + 1, TMP1_WALL)
+                wg_set(mut b, c.y + 2, c.x - 1, TMP1_WALL)
+                wg_set(mut b, c.y + 2, c.x + 1, TMP1_WALL)
+                if rng.random_number(3) == 1 {
+                    wg_secret_door(mut b, c.y, c.x - 2)
+                    wg_secret_door(mut b, c.y, c.x + 2)
+                    wg_secret_door(mut b, c.y - 2, c.x)
+                    wg_secret_door(mut b, c.y + 2, c.x)
+                }
+            } else if rng.random_number(3) == 1 {
+                wg_set(mut b, c.y, c.x, TMP1_WALL)
+                wg_set(mut b, c.y - 1, c.x, TMP1_WALL)
+                wg_set(mut b, c.y + 1, c.x, TMP1_WALL)
+                wg_set(mut b, c.y, c.x - 1, TMP1_WALL)
+                wg_set(mut b, c.y, c.x + 1, TMP1_WALL)
+            } else if rng.random_number(3) == 1 {
+                wg_set(mut b, c.y, c.x, TMP1_WALL)
+            }
+        }
+        _ => {}
+    }
+}
+
+// ------------------------------------------------------------------ tunnels
+
+priv fn wg_sign(v: i32) -> i32 { if v > 0 { 1 } else if v < 0 { -1 } else { 0 } }
+
+/// One orthogonal step towards `end`, as a delta.
+priv fn wg_correct_dir(mut rng: Rng, start: Coord, end: Coord) -> Coord {
+    let dy = wg_sign(end.y - start.y)
+    let dx = wg_sign(end.x - start.x)
+    if dy != 0 && dx != 0 {
+        if rng.random_number(2) == 1 { dy = 0 } else { dx = 0 }
+    }
+    Coord.new(dy, dx)
+}
+
+priv fn wg_next_dir(mut rng: Rng, start: Coord, end: Coord) -> Coord {
+    if rng.random_number(9) != 1 { return wg_correct_dir(mut rng, start, end) }
+    match rng.random_number(4) {
+        1 => Coord.new(-1, 0)
+        2 => Coord.new(1, 0)
+        3 => Coord.new(0, -1)
+        _ => Coord.new(0, 1)
+    }
+}
+
+priv fn wg_tunnel(mut b: WgBuild, mut rng: Rng, from: Coord, end: Coord, mut junctions: Vec<Coord>) {
+    let tunnels: Vec<Coord> = []
+    let walls: Vec<Coord> = []
+    let door_flag = false
+    let stop = false
+    let steps: i32 = 0
+    let start = from
+    let dir = wg_correct_dir(mut rng, start, end)
+
+    while true {
+        steps += 1
+        if steps > 2000 { stop = true }
+
+        // DUN_DIR_CHANGE
+        if rng.random_number(100) > 70 { dir = wg_next_dir(mut rng, start, end) }
+        let next = start.add(dir)
+        while !b.d.is_interior(next) {
+            dir = wg_next_dir(mut rng, start, end)
+            next = start.add(dir)
+        }
+
+        let f = wg_get(b, next.y, next.x)
+        if f == TILE_NULL_WALL {
+            start = next
+            if tunnels.len() < 1000 { tunnels.push(start) }
+            door_flag = false
+        } else if f == TMP2_WALL {
+            // Do not run along a room wall that is already pierced here.
+        } else if f == TILE_GRANITE_WALL {
+            start = next
+            if walls.len() < 1000 { walls.push(start) }
+            for y in (start.y - 1)..=(start.y + 1) {
+                for x in (start.x - 1)..=(start.x + 1) {
+                    if b.d.is_interior(Coord.new(y, x)) && wg_get(b, y, x) == TILE_GRANITE_WALL {
+                        wg_set(mut b, y, x, TMP2_WALL)
+                    }
+                }
+            }
+        } else if f == TILE_CORR_FLOOR || f == TILE_BLOCKED_FLOOR {
+            start = next
+            if !door_flag {
+                if junctions.len() < 100 { junctions.push(start) }
+                door_flag = true
+            }
+            // DUN_TUNNELING: only stop once the tunnel has gone a fair way.
+            if rng.random_number(100) > 15 {
+                let gone_y = start.y - from.y
+                let gone_x = start.x - from.x
+                if gone_y > 10 || gone_y < -10 || gone_x > 10 || gone_x < -10 { stop = true }
+            }
+        } else {
+            start = next
+        }
+
+        if start == end || stop { break }
+    }
+
+    for c in tunnels {
+        wg_set(mut b, c.y, c.x, TILE_CORR_FLOOR)
+    }
+    for c in walls {
+        if wg_get(b, c.y, c.x) == TMP2_WALL {
+            // DUN_ROOM_DOORS
+            if rng.random_number(100) < 25 {
+                wg_door(mut b, mut rng, c)
+            } else {
+                wg_set(mut b, c.y, c.x, TILE_CORR_FLOOR)
+            }
+        }
+    }
+}
+
+priv fn wg_streamer(mut b: WgBuild, mut rng: Rng, rock: u8, treasure_chance: i32) {
+    let pos = Coord.new(
+        b.d.height / 2 + 11 - rng.random_number(23),
+        b.d.width / 2 + 16 - rng.random_number(33),
+    )
+    let dir: Dir = match rng.random_number(8) {
+        1 => .SW
+        2 => .S
+        3 => .SE
+        4 => .W
+        5 => .E
+        6 => .NW
+        7 => .N
+        _ => .NE
+    }
+
+    while true {
+        for _ in 0..5 {
+            let spot = Coord.new(pos.y + rng.random_number(5) - 3, pos.x + rng.random_number(5) - 3)
+            if b.d.is_interior(spot) && wg_get(b, spot.y, spot.x) == TILE_GRANITE_WALL {
+                wg_set(mut b, spot.y, spot.x, rock)
+                if rng.random_number(treasure_chance) == 1 { wg_add_item(mut b, spot, .Gold) }
+            }
+        }
+        let next = pos.step(dir)
+        if !b.d.is_interior(next) { break }
+        pos = next
+    }
+}
+
+priv fn wg_streamers(mut b: WgBuild, mut rng: Rng) {
+    for _ in 0..3 {
+        wg_streamer(mut b, mut rng, TILE_MAGMA_WALL, 90)
+    }
+    for _ in 0..2 {
+        wg_streamer(mut b, mut rng, TILE_QUARTZ_WALL, 40)
+    }
+}
+
+/// Open corridor, not already a door, in the 3 x 3 around `c`.
+priv fn wg_is_junction(b: WgBuild, c: Coord) -> bool {
+    let corridors: i32 = 0
+    for y in (c.y - 1)..=(c.y + 1) {
+        for x in (c.x - 1)..=(c.x + 1) {
+            if wg_get(b, y, x) == TILE_CORR_FLOOR && wg_used(b, Coord.new(y, x)) != WG_DOOR { corridors += 1 }
+        }
+    }
+    if corridors <= 2 { return false }
+    let vertical = wg_get(b, c.y - 1, c.x) >= MIN_CAVE_WALL && wg_get(b, c.y + 1, c.x) >= MIN_CAVE_WALL
+    let horizontal = wg_get(b, c.y, c.x - 1) >= MIN_CAVE_WALL && wg_get(b, c.y, c.x + 1) >= MIN_CAVE_WALL
+    vertical || horizontal
+}
+
+priv fn wg_junction_door(mut b: WgBuild, mut rng: Rng, c: Coord) {
+    // DUN_TUNNEL_DOORS
+    if b.d.is_interior(c) && wg_get(b, c.y, c.x) == TILE_CORR_FLOOR && rng.random_number(100) > 15 && wg_is_junction(b, c) {
+        wg_door(mut b, mut rng, c)
+    }
+}
+
+pub fn generate_classic_moria_level(mut rng: Rng, level: i32) -> GeneratedLevel {
+    let b = wg_new(DUNGEON_MAX_HEIGHT, DUNGEON_MAX_WIDTH, level)
+
+    let room_rows: i32 = 2 * (DUNGEON_MAX_HEIGHT / SCREEN_HEIGHT)
+    let room_cols: i32 = 2 * (DUNGEON_MAX_WIDTH / SCREEN_WIDTH)
+    let room_map: Vec<bool> = Vec.filled((room_rows * room_cols).to_u64(), false)
+    let attempts = rng.normal_dist(32, 2)
+    for _ in 0..attempts {
+        let row = rng.random_number(room_rows) - 1
+        let col = rng.random_number(room_cols) - 1
+        room_map[(row * room_cols + col).to_u64()] = true
+    }
+
+    let centers: Vec<Coord> = []
+    for row in 0..room_rows {
+        for col in 0..room_cols {
+            if !room_map[(row * room_cols + col).to_u64()] { continue }
+            let c = Coord.new(
+                row * (SCREEN_HEIGHT / 2) + SCREEN_HEIGHT / 4,
+                col * (SCREEN_WIDTH / 2) + SCREEN_WIDTH / 4,
+            )
+            // DUN_UNUSUAL_ROOMS
+            if level > rng.random_number(300) {
+                match rng.random_number(3) {
+                    1 => {
+                        let floor = wg_floor_for_level(mut rng, level)
+                        let limit = 1 + rng.random_number(2)
+                        for _ in 0..limit {
+                            wg_plain_room(mut b, mut rng, c, floor, true)
+                        }
+                    }
+                    2 => wg_inner_room(mut b, mut rng, c)
+                    _ => wg_cross_room(mut b, mut rng, c)
+                }
+            } else {
+                let floor = wg_floor_for_level(mut rng, level)
+                wg_plain_room(mut b, mut rng, c, floor, false)
+            }
+            centers.push(c)
+        }
+    }
+
+    let count = centers.len()
+    for _ in 0..count {
+        let i = rng.rand_int(count)
+        let j = rng.rand_int(count)
+        let held = centers[i]
+        centers[i] = centers[j]
+        centers[j] = held
+    }
+
+    let junctions: Vec<Coord> = []
+    for i in 0..count {
+        let end = centers[i]
+        let start = centers[(i + 1) % count]
+        wg_tunnel(mut b, mut rng, start, end, mut junctions)
+    }
+
+    wg_fill_empty(mut b, TILE_GRANITE_WALL)
+    wg_streamers(mut b, mut rng)
+    wg_boundary(mut b)
+
+    for c in junctions {
+        wg_junction_door(mut b, mut rng, Coord.new(c.y, c.x - 1))
+        wg_junction_door(mut b, mut rng, Coord.new(c.y, c.x + 1))
+        wg_junction_door(mut b, mut rng, Coord.new(c.y - 1, c.x))
+        wg_junction_door(mut b, mut rng, Coord.new(c.y + 1, c.x))
+    }
+
+    let spawn = wg_populate(mut b, mut rng)
+    wg_connect_stairs(mut b, spawn)
+    wg_finish(move b, spawn)
+}
+
+// ------------------------------------------------------------ cavern + BSP
+
+@derive(Copy, Eq)
+priv struct WgRect { top: i32, left: i32, height: i32, width: i32 }
+
+/// Random noise smoothed by cellular automata into blobby caves.
+priv fn wg_caves(mut b: WgBuild, mut rng: Rng) {
+    for y in 1..(b.d.height - 1) {
+        for x in 1..(b.d.width - 1) {
+            let f = if rng.random_number(100) <= 44 { TILE_GRANITE_WALL } else { TILE_DARK_FLOOR }
+            wg_set(mut b, y, x, f)
+        }
+    }
+    wg_boundary(mut b)
+
+    for _ in 0..5 {
+        let next: Vec<u8> = []
+        for y in 0..b.d.height {
+            for x in 0..b.d.width {
+                if !b.d.is_interior(Coord.new(y, x)) {
+                    next.push(TILE_BOUNDARY_WALL)
+                    continue
+                }
+                let walls: i32 = 0
+                for yy in (y - 1)..=(y + 1) {
+                    for xx in (x - 1)..=(x + 1) {
+                        if wg_get(b, yy, xx) >= MIN_CAVE_WALL { walls += 1 }
+                    }
+                }
+                next.push(if walls >= 5 { TILE_GRANITE_WALL } else { TILE_DARK_FLOOR })
+            }
+        }
+        for i in 0..next.len() {
+            b.d.tiles[i].feature_id = next[i]
+        }
+    }
+}
+
+/// Splits the map into leaves until none is larger than about 22 x 44.
+priv fn wg_bsp_leaves(mut rng: Rng, height: i32, width: i32) -> Vec<WgRect> {
+    let pending: Vec<WgRect> = [WgRect { top: 1, left: 1, height: height - 2, width: width - 2 }]
+    let leaves: Vec<WgRect> = []
+    while !pending.is_empty() {
+        let r = pending.pop() ?? WgRect { top: 0, left: 0, height: 0, width: 0 }
+        if r.width > 44 {
+            let cut = 20 + rng.random_number(r.width - 40) - 1
+            pending.push(WgRect { width: cut, ..r })
+            pending.push(WgRect { left: r.left + cut, width: r.width - cut, ..r })
+        } else if r.height > 22 {
+            let cut = 11 + rng.random_number(r.height - 22) - 1
+            pending.push(WgRect { height: cut, ..r })
+            pending.push(WgRect { top: r.top + cut, height: r.height - cut, ..r })
+        } else {
+            leaves.push(r)
+        }
+    }
+    leaves
+}
+
+/// Digs from a chamber doorway outwards until it meets open ground.
+priv fn wg_dig_out(mut b: WgBuild, from: Coord, dir: Dir) {
+    let c = from.step(dir)
+    while b.d.is_interior(c) && wg_get(b, c.y, c.x) >= MIN_CAVE_WALL {
+        wg_set(mut b, c.y, c.x, TILE_CORR_FLOOR)
+        c = c.step(dir)
+    }
+}
+
+/// A carved stone chamber with two to four doorways.
+priv fn wg_chamber(mut b: WgBuild, mut rng: Rng, leaf: WgRect) {
+    if leaf.height < 8 || leaf.width < 12 { return }
+    let h = 3 + rng.random_number(std.num.min(leaf.height - 6, 6))
+    let w = 6 + rng.random_number(std.num.min(leaf.width - 10, 14))
+    let top = leaf.top + rng.random_number(leaf.height - h - 1)
+    let left = leaf.left + rng.random_number(leaf.width - w - 1)
+    let bottom = top + h - 1
+    let right = left + w - 1
+    if bottom >= b.d.height - 2 || right >= b.d.width - 2 { return }
+
+    let floor = wg_floor_for_level(mut rng, b.d.level)
+    wg_rect(mut b, floor, top, bottom, left, right, false)
+
+    let mid_y = (top + bottom) / 2
+    let mid_x = (left + right) / 2
+    let skip = rng.random_number(6)
+    let index: i32 = 0
+    let sides: [(Coord, Dir); 4] = [
+        (Coord.new(top - 1, mid_x), .N),
+        (Coord.new(bottom + 1, mid_x), .S),
+        (Coord.new(mid_y, left - 1), .W),
+        (Coord.new(mid_y, right + 1), .E),
+    ]
+    for side in sides {
+        let i = index
+        index += 1
+        // The two west and east doorways are always there.
+        if i < 2 && (skip == i + 1 || skip == 3) { continue }
+        let (door, dir) = side
+        if !b.d.is_interior(door) { continue }
+        wg_door(mut b, mut rng, door)
+        wg_dig_out(mut b, door, dir)
+    }
+}
+
+/// Marks everything reachable from `from` through floor and doors.
+priv fn wg_flood(b: WgBuild, from: Coord, mut seen: Vec<bool>, diagonal: bool) -> Vec<Coord> {
+    let area: Vec<Coord> = [from]
+    seen[b.d.tile_idx(from)] = true
+    let next: u64 = 0
+    while next < area.len() {
+        let c = area[next]
+        next += 1
+        let around: [Coord; 8] = [
+            Coord.new(c.y - 1, c.x), Coord.new(c.y + 1, c.x),
+            Coord.new(c.y, c.x - 1), Coord.new(c.y, c.x + 1),
+            Coord.new(c.y - 1, c.x - 1), Coord.new(c.y - 1, c.x + 1),
+            Coord.new(c.y + 1, c.x - 1), Coord.new(c.y + 1, c.x + 1),
+        ]
+        let neighbors = if diagonal { 8u64 } else { 4u64 }
+        for j in 0..neighbors {
+            let n = around[j]
+            if !b.d.is_interior(n) { continue }
+            let i = b.d.tile_idx(n)
+            if seen[i] || b.d.tiles[i].feature_id > MAX_CAVE_FLOOR { continue }
+            seen[i] = true
+            area.push(n)
+        }
+    }
+    area
+}
+
+priv fn wg_open_cells(b: WgBuild) -> Vec<Coord> {
+    let cells: Vec<Coord> = []
+    for y in 1..(b.d.height - 1) {
+        for x in 1..(b.d.width - 1) {
+            if wg_get(b, y, x) <= MAX_CAVE_FLOOR { cells.push(Coord.new(y, x)) }
+        }
+    }
+    cells
+}
+
+/// Ensure the player and every stair share a route while preserving other rooms.
+priv fn wg_connect_stairs(mut b: WgBuild, spawn: Coord) {
+    let stairs: Vec<Coord> = []
+    for feature in b.bp.features {
+        if feature.kind == .UpStair || feature.kind == .DownStair { stairs.push(feature.pos) }
+    }
+    let reachable: Vec<bool> = Vec.filled(b.d.tiles.len(), false)
+    let main = wg_flood(b, spawn, mut reachable, true)
+    for stair in stairs {
+        if reachable[b.d.tile_idx(stair)] { continue }
+        wg_connect_area(mut b, stair, main)
+        reachable = Vec.filled(b.d.tiles.len(), false)
+        main = wg_flood(b, spawn, mut reachable, true)
+    }
+}
+
+/// Join a disconnected tile to the nearest point in the main area.
+priv fn wg_connect_area(mut b: WgBuild, target: Coord, main: Vec<Coord>) {
+    let nearest = main[0]
+    for c in main {
+        if c.distance(target) < nearest.distance(target) { nearest = c }
+    }
+    let at = target
+    while at != nearest {
+        if at.x != nearest.x {
+            at.x += wg_sign(nearest.x - at.x)
+        } else {
+            at.y += wg_sign(nearest.y - at.y)
+        }
+        if wg_get(b, at.y, at.x) > MAX_CAVE_FLOOR { wg_set(mut b, at.y, at.x, TILE_CORR_FLOOR) }
+    }
+}
+
+/// Fills tiny pockets, then tunnels every other area to the first one.
+priv fn wg_connect(mut b: WgBuild) {
+    let seen: Vec<bool> = Vec.filled(b.d.tiles.len(), false)
+    for c in wg_open_cells(b) {
+        if seen[b.d.tile_idx(c)] { continue }
+        let area = wg_flood(b, c, mut seen, false)
+        if area.len() >= 12 { continue }
+        let has_door = false
+        for r in area {
+            if wg_used(b, r) != WG_FREE { has_door = true }
+        }
+        if has_door { continue }
+        for r in area {
+            wg_set(mut b, r.y, r.x, TILE_GRANITE_WALL)
+        }
+    }
+
+    while true {
+        let cells = wg_open_cells(b)
+        if cells.is_empty() { break }
+        let reached: Vec<bool> = Vec.filled(b.d.tiles.len(), false)
+        let main = wg_flood(b, cells[0], mut reached, false)
+        if main.len() == cells.len() { break }
+
+        let target = cells[0]
+        for c in cells {
+            if !reached[b.d.tile_idx(c)] {
+                target = c
+                break
+            }
+        }
+        wg_connect_area(mut b, target, main)
+    }
+}
+
+pub fn generate_cavern_bsp_level(mut rng: Rng, level: i32) -> GeneratedLevel {
+    let b = wg_new(DUNGEON_MAX_HEIGHT, DUNGEON_MAX_WIDTH, level)
+    wg_caves(mut b, mut rng)
+    for leaf in wg_bsp_leaves(mut rng, DUNGEON_MAX_HEIGHT, DUNGEON_MAX_WIDTH) {
+        if rng.random_number(3) != 1 { wg_chamber(mut b, mut rng, leaf) }
+    }
+    wg_connect(mut b)
+    wg_streamers(mut b, mut rng)
+    let spawn = wg_populate(mut b, mut rng)
+    wg_finish(move b, spawn)
+}

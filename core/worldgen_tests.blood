@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_core
+
+fn count_kind(bp: LevelBlueprint, k: FeatureKind) -> i32 {
+    let n: i32 = 0
+    for f in bp.features {
+        if f.kind == k { n += 1 }
+    }
+    n
+}
+
+fn enclosed(d: Dungeon) -> bool {
+    for y in 0..d.height {
+        for x in 0..d.width {
+            let c = Coord.new(y, x)
+            if !d.is_interior(c) && d.get_tile(c).feature_id != TILE_BOUNDARY_WALL { return false }
+        }
+    }
+    true
+}
+
+/// Every stair can be walked to from the spawn, counting doors and rubble as passable.
+fn all_reachable(l: GeneratedLevel, diagonal: bool) -> bool {
+    let seen: Vec<bool> = Vec.filled(l.dungeon.tiles.len(), false)
+    let queue: Vec<Coord> = [l.spawn]
+    seen[l.dungeon.tile_idx(l.spawn)] = true
+    let next: u64 = 0
+    while next < queue.len() {
+        let c = queue[next]
+        next += 1
+        let around: [Dir; 8] = [.N, .S, .W, .E, .NE, .NW, .SE, .SW]
+        let neighbors = if diagonal { 8u64 } else { 4u64 }
+        for j in 0..neighbors {
+            let n = c.step(around[j])
+            if !l.dungeon.is_interior(n) { continue }
+            let i = l.dungeon.tile_idx(n)
+            if seen[i] || l.dungeon.tiles[i].feature_id > MAX_CAVE_FLOOR { continue }
+            seen[i] = true
+            queue.push(n)
+        }
+    }
+    for f in l.blueprint.features {
+        if (f.kind == .UpStair || f.kind == .DownStair) && !seen[l.dungeon.tile_idx(f.pos)] { return false }
+    }
+    true
+}
+
+fn check_deep_level(l: GeneratedLevel) -> bool {
+    let downs = count_kind(l.blueprint, .DownStair)
+    let ups = count_kind(l.blueprint, .UpStair)
+    let open: i32 = 0
+    for t in l.dungeon.tiles {
+        if t.is_open() { open += 1 }
+    }
+    l.dungeon.height == 66 && l.dungeon.width == 198 && enclosed(l.dungeon) && open > 1500
+        && downs >= 2 && ups >= 1 && l.blueprint.monsters.len() >= 17
+        && l.dungeon.get_tile(l.spawn).is_open()
+}
+
+test "town has six stores, one down stair and a walkable spawn" {
+    for seed in 0..50 {
+        let rng = Rng.new(seed)
+        let l = generate_level(mut rng, 0, .ClassicMoria)
+        assert l.dungeon.height == 22 && l.dungeon.width == 66
+        assert enclosed(l.dungeon)
+        assert count_kind(l.blueprint, .StoreDoor) == 6
+        assert count_kind(l.blueprint, .DownStair) == 1
+        assert l.dungeon.get_tile(l.spawn).is_open()
+        let stores: Vec<bool> = Vec.filled(6, false)
+        for f in l.blueprint.features {
+            if f.kind == .StoreDoor { stores[f.p1.to_u64()] = true }
+        }
+        assert !stores.contains(false)
+        assert all_reachable(l, false)
+    }
+}
+
+test "town monsters keep their distance" {
+    let rng = Rng.new(3)
+    let l = generate_town_level(mut rng)
+    let GeneratedLevel { dungeon, spawn, blueprint } = move l
+    populate_town_monsters(mut rng, dungeon, spawn, true, mut blueprint)
+    assert blueprint.monsters.len() == 8
+    for m in blueprint.monsters {
+        assert m.pos.distance(spawn) > 3
+    }
+}
+
+test "classic moria levels are sound" {
+    for seed in 0..40 {
+        let rng = Rng.new(seed)
+        assert check_deep_level(generate_level(mut rng, 1, .ClassicMoria))
+    }
+}
+
+test "classic stairs share a route from the arrival tile" {
+    // These layouts included a stair unreachable even by diagonal movement.
+    for seed in [87u64, 251u64, 263u64] {
+        let rng = Rng.new(seed)
+        let l = generate_level(mut rng, 50, .ClassicMoria)
+        assert all_reachable(l, true)
+    }
+}
+
+test "deep classic levels with unusual rooms are sound" {
+    for seed in 0..40 {
+        let rng = Rng.new(seed)
+        let l = generate_level(mut rng, 600, .ClassicMoria)
+        assert enclosed(l.dungeon)
+        assert l.dungeon.get_tile(l.spawn).is_open()
+    }
+}
+
+test "cavern levels are sound and connected" {
+    for seed in 0..40 {
+        let rng = Rng.new(seed)
+        let l = generate_level(mut rng, 1, .CavernBsp)
+        assert all_reachable(l, false)
+        assert check_deep_level(l)
+    }
+}
+
+test "the two generators differ and each is repeatable" {
+    let a = Rng.new(5)
+    let b = Rng.new(5)
+    let c = Rng.new(5)
+    let (classic, _) = generate_dungeon_layout(mut a, 4, .ClassicMoria)
+    let (again, _) = generate_dungeon_layout(mut b, 4, .ClassicMoria)
+    let (cavern, _) = generate_dungeon_layout(mut c, 4, .CavernBsp)
+    let differs: i32 = 0
+    for i in 0..classic.tiles.len() {
+        assert classic.tiles[i] == again.tiles[i]
+        if classic.tiles[i] != cavern.tiles[i] { differs += 1 }
+    }
+    assert differs > 1000
+}
+
+fn floor_room() -> Dungeon {
+    let d = Dungeon.new(22, 66, 1)
+    for t in mut d.tiles {
+        t.feature_id = TILE_DARK_FLOOR
+    }
+    d
+}
+
+test "los is blocked by granite and clear over open floor" {
+    let d = floor_room()
+    let a = Coord.new(5, 5)
+    assert los(d, a, Coord.new(5, 20))
+    assert los(d, a, Coord.new(15, 9))
+    assert los(d, a, Coord.new(9, 20))
+    for y in 0i32..22 {
+        d.set_tile(Coord.new(y, 7), Tile.of_feature(TILE_GRANITE_WALL))
+    }
+    assert !los(d, a, Coord.new(5, 20))
+    assert !los(d, a, Coord.new(9, 20))
+    assert !los(d, Coord.new(9, 20), a)
+    assert !los(d, a, Coord.new(15, 9))
+    // The wall itself can be seen.
+    assert los(d, a, Coord.new(5, 7))
+}
+
+test "the lamp lights 3x3 and remembers adjacent walls" {
+    let d = floor_room()
+    let p = Coord.new(5, 5)
+    d.set_tile(Coord.new(4, 5), Tile.of_feature(TILE_GRANITE_WALL))
+    update_player_light(mut d, p, true, false)
+    for y in 4i32..7 {
+        for x in 4i32..7 {
+            assert d.get_tile(Coord.new(y, x)).temporary_light
+        }
+    }
+    assert !d.get_tile(Coord.new(5, 7)).temporary_light
+    assert d.get_tile(Coord.new(4, 5)).permanent_light
+    update_player_light(mut d, Coord.new(10, 10), true, false)
+    assert !d.get_tile(p).temporary_light
+    assert d.get_tile(Coord.new(4, 5)).permanent_light
+    update_player_light(mut d, p, true, true)
+    assert !d.get_tile(p).temporary_light
+    update_player_light(mut d, p, false, false)
+    assert !d.get_tile(p).temporary_light
+}
+
+test "standing on a lit floor lights the room" {
+    let d = floor_room()
+    let p = Coord.new(5, 5)
+    d.set_tile(p, Tile { perma_lit_room: true, ..Tile.of_feature(TILE_LIGHT_FLOOR) })
+    d.set_tile(Coord.new(5, 9), Tile { perma_lit_room: true, ..Tile.of_feature(TILE_DARK_FLOOR) })
+    update_player_light(mut d, p, false, false)
+    let far = d.get_tile(Coord.new(5, 9))
+    assert far.permanent_light && far.field_mark && far.feature_id == TILE_LIGHT_FLOOR
+}
+
+test "town lighting follows day and night" {
+    let rng = Rng.new(1)
+    let (d, _) = generate_town_layout(mut rng)
+    apply_town_lighting(mut d, true)
+    for t in d.tiles {
+        assert t.permanent_light == (t.feature_id != TILE_DARK_FLOOR)
+    }
+    apply_town_lighting(mut d, false)
+    for t in d.tiles {
+        assert t.permanent_light
+    }
+}

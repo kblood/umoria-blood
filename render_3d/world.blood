@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What the ray caster sees: solid faces, floor textures and light, rebuilt every frame.
+
+namespace umoria_3d
+
+/// Light samples per cell edge, and the size of the lit window around the player.
+const LM_SCALE: i32 = 4
+const LM_CELLS: i32 = 56
+const LM_SIZE: i32 = 224
+
+/// Marks a cell that blocks rays: its terrain cell plus one. 0 is open.
+const SOLID_EDGE: u8 = 4 // T_OBSIDIAN + 1
+
+priv struct World {
+    w: i32
+    h: i32
+    town: bool
+    night: bool
+    /// Per tile: 0 when rays pass, otherwise the wall texture plus one.
+    solid: Vec<u8>
+    /// Per tile: the floor texture.
+    floor: Vec<u8>
+    /// Packed light, `LM_SCALE` samples per cell, from (lx, ly) in cells.
+    lm: Vec<u32>
+    lx: i32
+    ly: i32
+    /// Light outside the window.
+    far: u32
+    /// Torch strength, flicker included.
+    torch: f32
+}
+
+/// The compass index of a facing: 0 is north, then clockwise in 45 degree steps.
+/// `None` and `Wait` count as north.
+priv fn compass_index(d: umoria_core.Dir) -> i32 {
+    match d {
+        .N | .None | .Wait => 0
+        .NE => 1
+        .E => 2
+        .SE => 3
+        .S => 4
+        .SW => 5
+        .W => 6
+        .NW => 7
+    }
+}
+
+const COMPASS: [str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+
+/// Unit view direction as (x, y); y grows south.
+priv fn facing_vector(d: umoria_core.Dir) -> (f32, f32) {
+    let DIAGONAL: f32 = 0.70710678
+    let s = umoria_core.dir_delta(if compass_index(d) == 0 { .N } else { d })
+    let k = if s.x != 0 && s.y != 0 { DIAGONAL } else { 1.0 }
+    (s.x.to_f32() * k, s.y.to_f32() * k)
+}
+
+/// UMoria's `caveTileVisible`: the player has seen this tile or sees it now.
+priv fn is_known(t: umoria_core.Tile) -> bool { t.permanent_light || t.temporary_light || t.field_mark }
+
+/// The type of the object on a tile, or `TV_NOTHING`.
+priv fn tile_tval(gs: umoria_core.GameState, t: umoria_core.Tile) -> u8 {
+    let id = t.treasure_id.to_u64()
+    if id == 0 || id >= gs.items.len() { return umoria_core.TV_NOTHING }
+    gs.items[id].tval
+}
+
+/// True for a wall, or a closed door. Secret doors look like granite.
+priv fn solid_texture(gs: umoria_core.GameState, c: umoria_core.Coord, t: umoria_core.Tile) -> Option<u8> {
+    let f = t.feature_id
+    if f == umoria_core.TILE_MAGMA_WALL { return .Some(T_MAGMA) }
+    if f == umoria_core.TILE_QUARTZ_WALL { return .Some(T_QUARTZ) }
+    if f == umoria_core.TILE_BOUNDARY_WALL {
+        // Town shops are built from permanent wall: only the level edge is obsidian.
+        let inner = gs.dungeon.level == 0 && gs.dungeon.is_interior(c)
+        return .Some(if inner { T_GRANITE } else { T_OBSIDIAN })
+    }
+    if f == umoria_core.TILE_NULL_WALL || f > umoria_core.MAX_CAVE_FLOOR { return .Some(T_GRANITE) }
+    let tv = tile_tval(gs, t)
+    if tv == umoria_core.TV_CLOSED_DOOR { return .Some(T_CLOSED_DOOR) }
+    if tv == umoria_core.TV_STORE_DOOR { return .Some(T_SHOP_DOOR) }
+    if tv == umoria_core.TV_SECRET_DOOR { return .Some(T_GRANITE) }
+    .None
+}
+
+priv fn floor_texture(gs: umoria_core.GameState, t: umoria_core.Tile) -> u8 {
+    if t.treasure_id != 0 && is_known(t) {
+        let id = t.treasure_id.to_u64()
+        if id < gs.items.len() && gs.items[id].tval == umoria_core.TV_VIS_TRAP {
+            return trap_texture(gs.items[id])
+        }
+    }
+    if gs.dungeon.level == 0 { return T_STREET }
+    if t.feature_id == umoria_core.TILE_LIGHT_FLOOR { return T_LIT_FLOOR }
+    if t.feature_id == umoria_core.TILE_DARK_FLOOR { return T_DARK_FLOOR }
+    T_CORRIDOR
+}
+
+priv fn trap_texture(i: umoria_core.Item) -> u8 {
+    if i.name.contains("rune") { return T_RUNE }
+    if i.name.contains("rock") { return T_RUBBLE }
+    T_SPIKE_TRAP
+}
+
+/// UMoria's `isNighTime`.
+priv fn is_night(turn: i32) -> bool { (turn / 5000) & 1 != 0 }
+
+/// The torch burns steadily brighter or dimmer with the game turn, so equal states give
+/// equal frames.
+priv fn torch_strength(gs: umoria_core.GameState) -> f32 {
+    let p = gs.player
+    let lamp = umoria_core.EQUIP_LIGHT
+    let lit = p.carrying_light || (p.inventory.len() > lamp
+        && p.inventory[lamp].tval == umoria_core.TV_LIGHT && p.inventory[lamp].p1 > 0)
+    let flicker = 0.92 + (hash2(gs.turn.to_u32(), 77) & 255).to_f32() * (0.08 / 255.0)
+    if lit { flicker } else { 0.34 * flicker }
+}
+
+priv fn build_world(gs: umoria_core.GameState) -> World {
+    let d = gs.dungeon
+    let n = d.tiles.len()
+    let town = d.level == 0
+    let night = town && is_night(gs.turn)
+    let w = World {
+        w: d.width
+        h: d.height
+        town
+        night
+        solid: Vec.filled<u8>(n, SOLID_EDGE)
+        floor: Vec.filled<u8>(n, T_DARK_FLOOR)
+        lm: []
+        lx: gs.player.pos.x - LM_CELLS / 2
+        ly: gs.player.pos.y - LM_CELLS / 2
+        far: if town { if night { rgb(30, 36, 58) } else { rgb(236, 230, 216) } } else { rgb(6, 6, 9) }
+        torch: torch_strength(gs)
+    }
+    let i: u64 = 0
+    for y in 0..d.height {
+        for x in 0..d.width {
+            let t = d.tiles[i]
+            w.solid[i] = match solid_texture(gs, umoria_core.Coord { y, x }, t) {
+                .Some(tex) => tex + 1
+                .None => 0
+            }
+            w.floor[i] = floor_texture(gs, t)
+            i += 1
+        }
+    }
+    w.lm = light_window(gs, w)
+    w
+}
+
+/// The wall texture plus one at a tile, or 0. Outside the level is solid.
+@inline
+priv fn solid_at(w: World, x: i32, y: i32) -> u8 {
+    if x < 0 || y < 0 || x >= w.w || y >= w.h { return SOLID_EDGE }
+    w.solid[y.to_u64() * w.w.to_u64() + x.to_u64()]
+}
+
+@inline
+priv fn add_light(a: u32, b: u32) -> u32 {
+    rgb(
+        std.num.min(255u32, ((a >> 16) & 255) + ((b >> 16) & 255)),
+        std.num.min(255u32, ((a >> 8) & 255) + ((b >> 8) & 255)),
+        std.num.min(255u32, (a & 255) + (b & 255)),
+    )
+}
+
+/// Standing light per cell in a window one cell larger than the light map on every side.
+priv fn cell_lights(gs: umoria_core.GameState, w: World) -> Vec<u32> {
+    let side = LM_CELLS + 2
+    let cells = Vec.filled<u32>((side * side).to_u64(), 0)
+    for cy in 0..side {
+        for cx in 0..side {
+            let x = w.lx + cx - 1
+            let y = w.ly + cy - 1
+            let s = solid_at(w, x, y)
+            if s != 0 { continue }
+            let t = gs.dungeon.get_tile(umoria_core.Coord { y, x })
+            let light = if w.town {
+                if w.night && t.permanent_light { rgb(96, 84, 74) } else { w.far }
+            } else if t.perma_lit_room || t.permanent_light {
+                rgb(118, 110, 100)
+            } else {
+                w.far
+            }
+            cells[(cy * side + cx).to_u64()] = light
+        }
+    }
+    // Magma glows, crystals glint and shop fronts are lit at night.
+    for cy in 0..side {
+        for cx in 0..side {
+            let s = solid_at(w, w.lx + cx - 1, w.ly + cy - 1)
+            let (glow, reach) = if s == T_MAGMA + 1 { (rgb(86, 32, 6), 2i32) }
+                else if s == T_QUARTZ + 1 { (rgb(12, 20, 28), 1i32) }
+                else if s == T_SHOP_DOOR + 1 && w.night { (rgb(120, 78, 30), 2i32) }
+                else { (0u32, 0i32) }
+            if reach == 0 { continue }
+            for oy in (-reach)..=reach {
+                for ox in (-reach)..=reach {
+                    let gx = cx + ox
+                    let gy = cy + oy
+                    if gx < 0 || gy < 0 || gx >= side || gy >= side { continue }
+                    let k = (gy * side + gx).to_u64()
+                    if cells[k] == 0 { continue }
+                    let d2 = (ox * ox + oy * oy).to_u32()
+                    cells[k] = add_light(cells[k], scale_rgb(glow, 384 / (d2 + 1)))
+                }
+            }
+        }
+    }
+    // Walls take two thirds of their brightest neighbour, which darkens corners softly.
+    let open = cells.clone()
+    for cy in 0..side {
+        for cx in 0..side {
+            let k = (cy * side + cx).to_u64()
+            if open[k] != 0 { continue }
+            let best: u32 = 0
+            for oy in -1i32..=1 {
+                for ox in -1i32..=1 {
+                    let gx = cx + ox
+                    let gy = cy + oy
+                    if gx < 0 || gy < 0 || gx >= side || gy >= side { continue }
+                    let c = open[(gy * side + gx).to_u64()]
+                    if ((c >> 8) & 255) + ((c >> 16) & 255) > ((best >> 8) & 255) + ((best >> 16) & 255) { best = c }
+                }
+            }
+            cells[k] = scale_rgb(best, 170)
+        }
+    }
+    cells
+}
+
+/// Bilinear light samples over the window around the player.
+priv fn light_window(gs: umoria_core.GameState, w: World) -> Vec<u32> {
+    let cells = cell_lights(gs, w)
+    let side = (LM_CELLS + 2).to_u64()
+    let n = LM_SIZE.to_u64()
+    let out = Vec.with_capacity<u32>(n * n)
+    for y in 0..n {
+        // Sample centres sit at odd eighths of a cell; cell centres are at 4/8.
+        let ey = y * 2 + 1 + 4
+        let ry = ey / 8
+        let fy = (ey % 8).to_u32()
+        for x in 0..n {
+            let ex = x * 2 + 1 + 4
+            let rx = ex / 8
+            let fx = (ex % 8).to_u32()
+            let k = ry * side + rx
+            let a = cells[k]
+            let b = cells[k + 1]
+            let c = cells[k + side]
+            let d = cells[k + side + 1]
+            if a == b && a == c && a == d {
+                out.push(a)
+                continue
+            }
+            let mix: u32 = 0
+            for shift in [16u32, 8u32, 0u32] {
+                let top = ((a >> shift) & 255) * (8 - fx) + ((b >> shift) & 255) * fx
+                let bot = ((c >> shift) & 255) * (8 - fx) + ((d >> shift) & 255) * fx
+                mix = mix | (((top * (8 - fy) + bot * fy) >> 6) << shift)
+            }
+            out.push(mix)
+        }
+    }
+    out
+}
+
+/// Standing light at a point of the level.
+@inline
+priv fn light_at(w: World, x: f32, y: f32) -> u32 {
+    let ix = ((x - w.lx.to_f32()) * 4.0).to_i32()
+    let iy = ((y - w.ly.to_f32()) * 4.0).to_i32()
+    if ix < 0 || iy < 0 || ix >= LM_SIZE || iy >= LM_SIZE { return w.far }
+    w.lm[iy.to_u64() * 224 + ix.to_u64()]
+}
+
+/// How light behaves at one distance from the eye. Channels are 0..=256 scale, `k` scales the
+/// standing light and `haze` is added after lighting.
+@derive(Copy)
+priv struct Falloff { r: u32, g: u32, b: u32, k: u32, haze: u32 }
+
+priv fn falloff(w: World, dist: f32) -> Falloff {
+    let day = w.town && !w.night
+    let t = if day { 0.0 } else { w.torch * 1.42 / (1.0 + 0.10 * dist + 0.11 * dist * dist) - 0.03 }
+    let torch = std.f32.max(t, 0.0) * 256.0
+    let far = std.f32.min(dist / 40.0, 1.0)
+    let haze = if w.town {
+        if w.night { scale_rgb(rgb(14, 18, 34), (far * 256.0).to_u32()) }
+        else { scale_rgb(rgb(84, 98, 116), (far * 256.0).to_u32()) }
+    } else { scale_rgb(rgb(9, 8, 14), (std.f32.min(dist / 8.0, 1.0) * 256.0).to_u32()) }
+    Falloff {
+        r: torch.to_u32()
+        g: (torch * 0.84).to_u32()
+        b: (torch * 0.60).to_u32()
+        k: if w.town { (256.0 - far * 90.0).to_u32() } else { (256.0 / (1.0 + 0.012 * dist * dist)).to_u32() }
+        haze
+    }
+}
+
+/// Combined light as three multipliers, 256 being neutral.
+@derive(Copy)
+priv struct Shade { r: u32, g: u32, b: u32 }
+
+@inline
+priv fn shade_with(f: Falloff, light: u32) -> Shade {
+    Shade {
+        r: f.r + ((((light >> 16) & 255) * f.k) >> 8)
+        g: f.g + ((((light >> 8) & 255) * f.k) >> 8)
+        b: f.b + (((light & 255) * f.k) >> 8)
+    }
+}
+
+@inline
+priv fn dim(s: Shade, k: u32) -> Shade { Shade { r: (s.r * k) >> 8, g: (s.g * k) >> 8, b: (s.b * k) >> 8 } }

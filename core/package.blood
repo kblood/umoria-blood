@@ -1,0 +1,4 @@
+Package {
+    name: "umoria_core"
+    caps: []
+}

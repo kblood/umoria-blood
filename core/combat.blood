@@ -1,0 +1,1139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15 melee, damage, experience and treasure drops.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+//
+// Translated from player.cpp, player_stats.cpp, monster.cpp, monster_manager.cpp and
+// dungeon.cpp. One deliberate difference: a creature or player dies at 0 hit points, not below.
+
+namespace umoria_core
+
+pub const MESSAGE_HISTORY_MAX: u64 = 64
+pub const PLAYER_MAX_EXP: i32 = 9999999
+/// `Tile.creature_id` of the player.
+pub const PLAYER_CREATURE_INDEX: u16 = 1
+
+priv const CB_BTH_PER_PLUS: i32 = 3
+/// Every class gains 3 per level in `class_level_adj`'s save and "misc hit" column.
+priv const CB_MISC_HIT_ADJ: i32 = 3
+priv const CB_PY_SEARCH: u32 = 0x00000100
+priv const CB_MAX_SIGHT: i32 = 20
+/// Items with a higher `sval` than this are used up as a whole group.
+priv const CB_SINGLE_STACK_MAX: u8 = 192
+
+/// UMoria's `player_base_exp`: experience to leave each level, before the race/class factor.
+priv const CB_BASE_EXP: [u32; 40] = [
+    10, 25, 45, 70, 100, 140, 200, 280, 380, 500,
+    650, 850, 1100, 1400, 1800, 2300, 2900, 3600, 4400, 5400,
+    6800, 8400, 10200, 12500, 17500, 25000, 35000, 50000, 75000, 100000,
+    150000, 200000, 300000, 400000, 500000, 750000, 1500000, 2500000, 5000000, 10000000,
+]
+
+// ---------------------------------------------------------------- messages
+
+/// Appends to the message log, dropping the oldest beyond `MESSAGE_HISTORY_MAX`.
+pub fn add_message(mut gs: GameState, msg: str) {
+    gs.messages.push(msg.clone())
+    while gs.messages.len() > MESSAGE_HISTORY_MAX {
+        let _ = gs.messages.remove(0) ?? ""
+    }
+}
+
+/// UMoria's `playerDisturb`: stops resting and running.
+pub fn disturb_player(mut gs: GameState) {
+    gs.player.status.rest = 0
+    gs.player.running = 0
+}
+
+// ------------------------------------------------------------ small helpers
+
+priv fn cb_i16(v: i32) -> i16 {
+    if v > 32767 { 32767 } else if v < -32768 { -32768 } else { v.to_i16() }
+}
+
+/// Adds turns to a status counter without overflowing it.
+priv fn cb_add_turns(now: i16, turns: i32) -> i16 { cb_i16(now.to_i32() + turns) }
+
+/// `Coord.distance`, capped to fit `Monster.distance`.
+priv fn cb_distance(a: Coord, b: Coord) -> u8 {
+    let d = a.distance(b)
+    if d > 255 { 255 } else { d.to_u8() }
+}
+
+/// UMoria's `class_level_adj[class][BTH]`.
+priv fn cb_class_bth_adj(class_id: u8) -> i32 {
+    match class_id {
+        0 => 4
+        1 | 2 => 2
+        _ => 3
+    }
+}
+
+priv fn cb_wis_int_adj(v: u8) -> i32 {
+    if v > 117 { 7 } else if v > 107 { 6 } else if v > 87 { 5 } else if v > 67 { 4 }
+    else if v > 17 { 3 } else if v > 14 { 2 } else if v > 7 { 1 } else { 0 }
+}
+
+priv fn cb_con_adj(v: u8) -> i32 {
+    if v < 7 { v.to_i32() - 7 } else if v < 17 { 0 } else if v == 17 { 1 }
+    else if v < 94 { 2 } else if v < 117 { 3 } else { 4 }
+}
+
+priv fn cb_dex_hit_adj(v: u8) -> i32 {
+    if v < 4 { -3 } else if v < 6 { -2 } else if v < 8 { -1 } else if v < 16 { 0 }
+    else if v < 17 { 1 } else if v < 18 { 2 } else if v < 69 { 3 } else if v < 118 { 4 } else { 5 }
+}
+
+priv fn cb_str_hit_adj(v: u8) -> i32 {
+    if v < 4 { -3 } else if v < 5 { -2 } else if v < 7 { -1 } else if v < 18 { 0 }
+    else if v < 94 { 1 } else if v < 109 { 2 } else if v < 117 { 3 } else { 4 }
+}
+
+priv fn cb_ac_adj(v: u8) -> i32 {
+    if v < 4 { -4 } else if v == 4 { -3 } else if v == 5 { -2 } else if v == 6 { -1 }
+    else if v < 15 { 0 } else if v < 18 { 1 } else if v < 59 { 2 } else if v < 94 { 3 }
+    else if v < 117 { 4 } else { 5 }
+}
+
+priv fn cb_damage_adj(v: u8) -> i32 {
+    if v < 4 { -2 } else if v < 5 { -1 } else if v < 16 { 0 } else if v < 17 { 1 }
+    else if v < 18 { 2 } else if v < 94 { 3 } else if v < 109 { 4 } else if v < 117 { 5 } else { 6 }
+}
+
+/// UMoria's `playerModifyStat`: steps of 10 between 18 and 118 (18/00 to 18/100).
+priv fn cb_modify_stat(natural: u8, amount: i32) -> u8 {
+    let v = natural.to_i32()
+    let steps = if amount < 0 { -amount } else { amount }
+    for _ in 0..steps {
+        if amount > 0 {
+            if v < 18 { v += 1 } else if v < 108 { v += 10 } else { v = 118 }
+        } else if v > 27 {
+            v -= 10
+        } else if v > 18 {
+            v = 18
+        } else if v > 3 {
+            v -= 1
+        }
+    }
+    v.to_u8()
+}
+
+/// Keeps `now` at the same share of its maximum when that changes, with a 1/65536 remainder.
+priv fn cb_rescale(now: i32, fraction: u16, old_max: i32, new_max: i32) -> (i32, u16) {
+    let value = (now.to_i64() * 65536 + fraction.to_i64()) / old_max.to_i64() * new_max.to_i64()
+    ((value >> 16).to_i32(), (value & 0xFFFF).to_u16())
+}
+
+// ---------------------------------------------------------- player bonuses
+
+/// Experience at which `level` is left behind.
+priv fn cb_exp_to_leave(p: Player, level: u16) -> i32 {
+    let factor = p.exp_factor.to_i64()
+    if factor == 0 {
+        factor = get_race(p.race_id).exp_factor.to_i64() + get_class(p.class_id).exp_factor.to_i64()
+    }
+    (p.base_exp_levels[(level - 1).to_u64()].to_i64() * factor / 100).to_i32()
+}
+
+/// Fills the experience table and rolls any hit points not yet rolled up to the current level.
+/// Level 1 always gets the full hit die, as in UMoria.
+priv fn cb_ensure_level_tables(mut gs: GameState) {
+    if gs.player.level < 1 { gs.player.level = 1 }
+    if gs.player.level.to_u64() > PLAYER_MAX_LEVEL { gs.player.level = PLAYER_MAX_LEVEL.to_u16() }
+    if gs.player.base_exp_levels[0] == 0 {
+        for i in 0..PLAYER_MAX_LEVEL { gs.player.base_exp_levels[i] = CB_BASE_EXP[i] }
+    }
+    let die = get_race(gs.player.race_id).hit_points.to_i32() + get_class(gs.player.class_id).hit_points.to_i32()
+    if gs.player.base_hp_levels[0] == 0 { gs.player.base_hp_levels[0] = die.to_u16() }
+    for i in 1..gs.player.level.to_u64() {
+        if gs.player.base_hp_levels[i] == 0 {
+            let roll = gs.rng.random_number(die).to_u16()
+            let below = gs.player.base_hp_levels[i - 1]
+            gs.player.base_hp_levels[i] = below + roll
+        }
+    }
+}
+
+/// UMoria's `playerCalculateHitPoints`. A new character (`max_hp` 0) starts at full health.
+priv fn cb_calc_hit_points(mut gs: GameState) {
+    let level = gs.player.level.to_i32()
+    let hp = gs.player.base_hp_levels[(level - 1).to_u64()].to_i32() + cb_con_adj(gs.player.stats_used[A_CON]) * level
+    if hp < level + 1 { hp = level + 1 }
+    if gs.player.status.heroism > 0 { hp += 10 }
+    if gs.player.status.super_heroism > 0 { hp += 20 }
+
+    let old = gs.player.max_hp
+    if hp == old { return }
+    gs.player.max_hp = hp
+    if old <= 0 {
+        gs.player.hp = hp
+        gs.player.hp_fraction = 0
+    } else if gs.player.hp > 0 {
+        let (now, fraction) = cb_rescale(gs.player.hp, gs.player.hp_fraction, old, hp)
+        gs.player.hp = if now < 1 { 1 } else { now }
+        gs.player.hp_fraction = fraction
+    }
+}
+
+/// UMoria's `playerGainMana`: casters have mana only once they know a spell.
+priv fn cb_calc_mana(mut gs: GameState) {
+    let class = get_class(gs.player.class_id)
+    let stat = if class.magic == .Priest { A_WIS } else { A_INT }
+    let levels = gs.player.level.to_i32() - class.min_spell_level.to_i32() + 1
+    let mana: i32 = 0
+    if class.magic != .NoMagic && gs.player.spells_learnt != 0 && levels > 0 {
+        mana = match cb_wis_int_adj(gs.player.stats_used[stat]) {
+            0 => 0
+            1 | 2 => levels
+            3 => 3 * levels / 2
+            4 => 2 * levels
+            5 => 5 * levels / 2
+            6 => 3 * levels
+            _ => 4 * levels
+        }
+        if mana > 0 { mana += 1 }
+    }
+
+    let old = gs.player.max_mana
+    if mana == old { return }
+    gs.player.max_mana = mana
+    if old <= 0 || mana == 0 {
+        gs.player.mana = mana
+        gs.player.mana_fraction = 0
+    } else {
+        let (now, fraction) = cb_rescale(gs.player.mana, gs.player.mana_fraction, old, mana)
+        gs.player.mana = now
+        gs.player.mana_fraction = fraction
+    }
+}
+
+/// Recomputes everything derived from race, class, level, stats, spell timers and worn items
+/// (slots `EQUIP_WIELD..EQUIP_LIGHT`; as in UMoria the light and the spare weapon give nothing).
+/// Safe to call at any time: call it after creation, wearing, removing, enchanting, learning a
+/// spell, stat changes, and when a timed effect or `pack_heaviness` starts, ends or changes.
+///
+/// `stats_used` is `stats_current` plus item bonuses. A stat whose `stats_current` is 0 has not
+/// been rolled, so its `stats_used` is left alone. `status.speed` keeps UMoria's sign: it is
+/// added to every monster's speed, so negative is a fast player.
+pub fn calc_player_bonuses(mut gs: GameState) {
+    let race = get_race(gs.player.race_id)
+    let class = get_class(gs.player.class_id)
+
+    let stat_bonus: [i32; 6] = [0, 0, 0, 0, 0, 0]
+    let sustain: [bool; 7] = [false, false, false, false, false, false, false]
+    let flags: u32 = 0
+    let to_hit: i32 = 0
+    let to_damage: i32 = 0
+    let to_ac: i32 = 0
+    let ac: i32 = 0
+    let shown_to_hit: i32 = 0
+    let shown_to_damage: i32 = 0
+    let shown_to_ac: i32 = 0
+    let shown_ac: i32 = 0
+    let search: i32 = 0
+    let stealth: i32 = 0
+    let speed: i32 = 0
+    let infra: i32 = 0
+
+    for slot in EQUIP_WIELD..EQUIP_LIGHT {
+        let item = gs.player.inventory[slot]
+        if item.is_empty() { continue }
+        flags = flags | item.flags
+        // Bows add to missiles, not to blows.
+        let blow_damage = if item.tval == TV_BOW { 0 } else { item.to_damage.to_i32() }
+        to_hit += item.to_hit.to_i32()
+        to_damage += blow_damage
+        to_ac += item.to_ac.to_i32()
+        ac += item.ac.to_i32()
+        if item.identified {
+            shown_to_hit += item.to_hit.to_i32()
+            shown_to_damage += blow_damage
+            shown_to_ac += item.to_ac.to_i32()
+            shown_ac += item.ac.to_i32()
+        } else if !item.cursed && (item.flags & ITF_CURSED) == 0 {
+            shown_ac += item.ac.to_i32()
+        }
+        for i in 0u64..6 {
+            if ((item.flags >> i.to_u32()) & 1) != 0 { stat_bonus[i] = stat_bonus[i] + item.p1 }
+        }
+        if (item.flags & ITF_SEARCH) != 0 { search += item.p1 }
+        if (item.flags & ITF_STEALTH) != 0 { stealth += item.p1 }
+        if (item.flags & ITF_SPEED) != 0 { speed -= item.p1 }
+        if (item.flags & ITF_INFRA) != 0 { infra += item.p1 }
+        if (item.flags & ITF_SUST_STAT) != 0 && item.p1 >= 1 && item.p1 <= 6 { sustain[item.p1.to_u64()] = true }
+    }
+
+    for i in 0u64..6 {
+        gs.player.stats_modified[i] = cb_i16(stat_bonus[i])
+        if gs.player.stats_current[i] != 0 {
+            gs.player.stats_used[i] = cb_modify_stat(gs.player.stats_current[i], stat_bonus[i])
+        }
+    }
+    let strength = gs.player.stats_used[A_STR]
+    let dex = gs.player.stats_used[A_DEX]
+
+    // Innate skills, with the heroism and bless spells.
+    let nerve: i32 = 0
+    if gs.player.status.heroism > 0 { nerve += 12 }
+    if gs.player.status.super_heroism > 0 { nerve += 24 }
+    if gs.player.status.blessed > 0 { nerve += 5 }
+    gs.player.bth = cb_i16(race.base_to_hit.to_i32() + class.base_to_hit.to_i32() + nerve)
+    gs.player.bth_bows = cb_i16(race.base_to_hit_bows.to_i32() + class.base_to_hit_bows.to_i32() + nerve)
+    gs.player.search_chance = cb_i16(race.search_chance.to_i32() + class.searching.to_i32() + search)
+    gs.player.fos = cb_i16(race.fos.to_i32() + class.fos.to_i32() - search)
+    gs.player.stealth = cb_i16(race.stealth.to_i32() + class.stealth.to_i32() + stealth)
+    gs.player.disarm = cb_i16(race.disarm_chance.to_i32() + class.disarm.to_i32())
+    gs.player.saving_throw = cb_i16(race.saving_throw.to_i32() + class.saving_throw.to_i32())
+    gs.player.hit_die = race.hit_points + class.hit_points
+    gs.player.exp_factor = race.exp_factor + class.exp_factor
+
+    // Combat numbers.
+    let base_hit = cb_str_hit_adj(strength) + cb_dex_hit_adj(dex)
+    let base_damage = cb_damage_adj(strength)
+    let base_ac = cb_ac_adj(dex)
+    let ward: i32 = 0
+    if gs.player.status.invulnerability > 0 { ward += 100 }
+    if gs.player.status.blessed > 0 { ward += 2 }
+    let spare_lift = strength.to_i32() * 15 - gs.player.inventory[EQUIP_WIELD].weight.to_i32()
+    gs.player.weapon_is_heavy = !gs.player.inventory[EQUIP_WIELD].is_empty() && spare_lift < 0
+    if gs.player.weapon_is_heavy { shown_to_hit += spare_lift }
+
+    gs.player.to_hit = cb_i16(base_hit + to_hit)
+    gs.player.to_damage = cb_i16(base_damage + to_damage)
+    gs.player.magical_ac = cb_i16(base_ac + to_ac)
+    gs.player.ac = cb_i16(ac + ward)
+    gs.player.display_to_hit = cb_i16(base_hit + shown_to_hit)
+    gs.player.display_to_damage = cb_i16(base_damage + shown_to_damage)
+    gs.player.display_to_ac = cb_i16(base_ac + shown_to_ac)
+    gs.player.display_ac = cb_i16(shown_ac + base_ac + shown_to_ac + ward)
+
+    // Speed, senses and intrinsic abilities.
+    speed += gs.player.pack_heaviness.to_i32()
+    if gs.player.status.fast > 0 { speed -= 1 }
+    if gs.player.status.slow > 0 { speed += 1 }
+    if (gs.player.status.status & CB_PY_SEARCH) != 0 { speed += 1 }
+    if gs.player.status.timed_infra > 0 { infra += 1 }
+    gs.player.status.speed = cb_i16(speed)
+    gs.player.status.see_infra = cb_i16(race.infra_vision.to_i32() + infra)
+    gs.player.status.see_invisible = (flags & ITF_SEE_INVIS) != 0 || gs.player.status.detect_invisible > 0
+    gs.player.status.teleport = (flags & ITF_TELEPORT) != 0
+    gs.player.status.free_action = (flags & ITF_FREE_ACT) != 0
+    gs.player.status.slow_digest = (flags & ITF_SLOW_DIGEST) != 0
+    gs.player.status.aggravate = (flags & ITF_AGGRAVATE) != 0
+    gs.player.status.resistant_to_fire = (flags & ITF_RES_FIRE) != 0
+    gs.player.status.resistant_to_cold = (flags & ITF_RES_COLD) != 0
+    gs.player.status.resistant_to_acid = (flags & ITF_RES_ACID) != 0
+    gs.player.status.resistant_to_light = (flags & ITF_RES_LIGHT) != 0
+    gs.player.status.regenerate_hp = (flags & ITF_REGEN) != 0
+    gs.player.status.free_fall = (flags & ITF_FFALL) != 0
+    // UMoria numbers the sustains STR, INT, WIS, CON, DEX, CHR.
+    gs.player.status.sustain_str = sustain[1]
+    gs.player.status.sustain_int = sustain[2]
+    gs.player.status.sustain_wis = sustain[3]
+    gs.player.status.sustain_con = sustain[4]
+    gs.player.status.sustain_dex = sustain[5]
+    gs.player.status.sustain_chr = sustain[6]
+
+    cb_ensure_level_tables(mut gs)
+    cb_calc_hit_points(mut gs)
+    cb_calc_mana(mut gs)
+}
+
+// -------------------------------------------------------------- experience
+
+/// Adds experience and raises levels. As in UMoria, each level gained halves the experience
+/// beyond what the next one needs.
+pub fn gain_experience(mut gs: GameState, amount: i32) {
+    if amount <= 0 { return }
+    cb_ensure_level_tables(mut gs)
+    let total = gs.player.exp.to_i64() + amount.to_i64()
+    gs.player.exp = if total > PLAYER_MAX_EXP.to_i64() { PLAYER_MAX_EXP } else { total.to_i32() }
+
+    while gs.player.level.to_u64() < PLAYER_MAX_LEVEL && cb_exp_to_leave(gs.player, gs.player.level) <= gs.player.exp {
+        gs.player.level += 1
+        let level = gs.player.level
+        add_message(mut gs, "Welcome to level $level.")
+        cb_ensure_level_tables(mut gs)
+        cb_calc_hit_points(mut gs)
+        cb_calc_mana(mut gs)
+        let next = cb_exp_to_leave(gs.player, level)
+        if gs.player.exp > next { gs.player.exp = next + (gs.player.exp - next) / 2 }
+    }
+    if gs.player.exp > gs.player.max_exp { gs.player.max_exp = gs.player.exp }
+}
+
+/// UMoria's `spellLoseEXP`: drains experience and any levels it supported.
+pub fn lose_experience(mut gs: GameState, amount: i32) {
+    if amount <= 0 { return }
+    cb_ensure_level_tables(mut gs)
+    gs.player.exp = if amount > gs.player.exp { 0 } else { gs.player.exp - amount }
+    let level: u16 = 1
+    while level < gs.player.level && cb_exp_to_leave(gs.player, level) <= gs.player.exp { level += 1 }
+    if level < gs.player.level {
+        gs.player.level = level
+        cb_calc_hit_points(mut gs)
+        cb_calc_mana(mut gs)
+    }
+}
+
+/// `kill_exp * creature level / player level`, carrying the remainder in `exp_fraction`.
+priv fn cb_gain_kill_exp(mut gs: GameState, tmpl: CreatureTemplate) {
+    let level = if gs.player.level < 1 { 1i64 } else { gs.player.level.to_i64() }
+    let value = tmpl.kill_exp.to_i64() * tmpl.level.to_i64()
+    let whole = value / level
+    let fraction = (value % level) * 65536 / level + gs.player.exp_fraction.to_i64()
+    if fraction >= 65536 {
+        whole += 1
+        fraction -= 65536
+    }
+    gs.player.exp_fraction = fraction.to_u16()
+    gain_experience(mut gs, whole.to_i32())
+}
+
+// ------------------------------------------------------- items on the floor
+
+/// Puts a copy of `item` on the floor. Returns its `gs.items` slot, or 0 when `pos` is out of
+/// bounds or already holds something, the item is empty, or the level is full.
+pub fn place_item_at(mut gs: GameState, item: Item, pos: Coord) -> u16 {
+    if item.is_empty() || !gs.dungeon.in_bounds(pos) { return 0 }
+    let at = gs.dungeon.tile_idx(pos)
+    if gs.dungeon.tiles[at].treasure_id != 0 { return 0 }
+
+    while gs.items.len() < MIN_TREASURE_LIST_ID { gs.items.push(Item.empty()) }
+    let slot = MIN_TREASURE_LIST_ID
+    while slot < gs.items.len() && !gs.items[slot].is_empty() { slot += 1 }
+    if slot >= LEVEL_MAX_OBJECTS { return 0 }
+    if slot == gs.items.len() { gs.items.push(item.clone()) } else { gs.items[slot] = item.clone() }
+    gs.dungeon.tiles[at].treasure_id = slot.to_u16()
+    slot.to_u16()
+}
+
+/// Frees whatever lies at `pos`. A door or rubble tile becomes corridor floor.
+pub fn remove_item_at(mut gs: GameState, pos: Coord) {
+    if !gs.dungeon.in_bounds(pos) { return }
+    let at = gs.dungeon.tile_idx(pos)
+    let slot = gs.dungeon.tiles[at].treasure_id.to_u64()
+    if slot == 0 { return }
+    if slot < gs.items.len() { gs.items[slot] = Item.empty() }
+    gs.dungeon.tiles[at].treasure_id = 0
+    gs.dungeon.tiles[at].field_mark = false
+    if gs.dungeon.tiles[at].feature_id == TILE_BLOCKED_FLOOR { gs.dungeon.tiles[at].feature_id = TILE_CORR_FLOOR }
+}
+
+/// UMoria's `itemBiggerThanChest`: what a `CM_SMALL_OBJ` creature never carries.
+priv fn cb_is_bulky(i: Item) -> bool {
+    let t = i.tval
+    if t == TV_HAFTED || t == TV_SWORD || t == TV_DIGGING { return i.weight > 150 }
+    t == TV_CHEST || t == TV_BOW || t == TV_POLEARM || t == TV_HARD_ARMOR || t == TV_SOFT_ARMOR || t == TV_STAFF
+}
+
+priv fn cb_random_drop(mut gs: GameState, flags: u32) -> Item {
+    let depth = gs.dungeon.level
+    let objects = (flags & CM_CARRY_OBJ) != 0
+    let gold = (flags & CM_CARRY_GOLD) != 0
+    let is_object = if objects && gold { gs.rng.random_number(100) < 50 } else { objects }
+    if !is_object { return make_gold_item(mut gs.rng, depth) }
+    let item = random_item_for_level(mut gs.rng, depth)
+    if (flags & CM_SMALL_OBJ) != 0 {
+        for _ in 0..50 {
+            if !cb_is_bulky(item) { break }
+            item = random_item_for_level(mut gs.rng, depth)
+        }
+    }
+    item
+}
+
+/// UMoria's `monsterDeath` treasure: counts from the creature flags, dropped within two steps.
+priv fn cb_drop_treasure(mut gs: GameState, flags: u32, from: Coord) {
+    if (flags & (CM_CARRY_OBJ | CM_CARRY_GOLD)) == 0 { return }
+    let count: i32 = 0
+    if (flags & CM_60_RANDOM) != 0 && gs.rng.random_number(100) < 60 { count += 1 }
+    if (flags & CM_90_RANDOM) != 0 && gs.rng.random_number(100) < 90 { count += 1 }
+    if (flags & CM_1D2_OBJ) != 0 { count += gs.rng.random_number(2) }
+    if (flags & CM_2D2_OBJ) != 0 { count += gs.rng.dice_roll(Dice.new(2, 2)) }
+    if (flags & CM_4D2_OBJ) != 0 { count += gs.rng.dice_roll(Dice.new(4, 2)) }
+
+    for _ in 0..count {
+        for _ in 0..21 {
+            let y = from.y - 3 + gs.rng.random_number(5)
+            let x = from.x - 3 + gs.rng.random_number(5)
+            let at = Coord.new(y, x)
+            if !gs.dungeon.is_interior(at) || !los(gs.dungeon, from, at) { continue }
+            let tile = gs.dungeon.get_tile(at)
+            if !tile.is_open() || tile.treasure_id != 0 { continue }
+            let item = cb_random_drop(mut gs, flags)
+            let _ = place_item_at(mut gs, item, at)
+            break
+        }
+    }
+}
+
+// ---------------------------------------------------------------- monsters
+
+/// Adds a creature at `pos`. Returns its `gs.monsters` slot, or 0 when the id is unknown, `pos`
+/// is out of bounds or occupied, or all `MON_TOTAL_ALLOCATIONS` slots are in use.
+pub fn spawn_monster_at(mut gs: GameState, creature_id: u16, pos: Coord, asleep: bool) -> u16 {
+    if creature_id.to_u64() >= MON_MAX_CREATURES || !gs.dungeon.in_bounds(pos) { return 0 }
+    let at = gs.dungeon.tile_idx(pos)
+    if gs.dungeon.tiles[at].creature_id != 0 { return 0 }
+
+    while gs.monsters.len() < MON_MIN_INDEX_ID { gs.monsters.push(Monster.empty()) }
+    let slot = MON_MIN_INDEX_ID
+    while slot < gs.monsters.len() && gs.monsters[slot].alive { slot += 1 }
+    if slot >= MON_TOTAL_ALLOCATIONS { return 0 }
+
+    let tmpl = get_creature(creature_id)
+    let hp = if (tmpl.defenses & CD_MAX_HP) != 0 { tmpl.hit_die.max_roll() } else { gs.rng.dice_roll(tmpl.hit_die) }
+    if hp < 1 { hp = 1 }
+    let counter = tmpl.sleep_counter.to_i32()
+    let sleep: i32 = if asleep && counter > 0 { counter * 2 + gs.rng.random_number(counter * 10) } else { 0 }
+    let m = Monster {
+        alive: true
+        creature_id
+        hp
+        max_hp: hp
+        sleep_count: sleep
+        speed: tmpl.speed.to_i32() - 10
+        pos
+        ..Monster.empty()
+    }
+    if slot == gs.monsters.len() { gs.monsters.push(m) } else { gs.monsters[slot] = m }
+    gs.dungeon.tiles[at].creature_id = slot.to_u16()
+    update_monster_visibility(mut gs, slot.to_u16())
+    slot.to_u16()
+}
+
+priv fn cb_is_live(gs: GameState, mon_idx: u16) -> bool {
+    let i = mon_idx.to_u64()
+    i >= MON_MIN_INDEX_ID && i < gs.monsters.len() && gs.monsters[i].alive
+}
+
+/// Takes a monster off the level with no reward.
+pub fn remove_monster(mut gs: GameState, mon_idx: u16) {
+    if !cb_is_live(gs, mon_idx) { return }
+    let i = mon_idx.to_u64()
+    let pos = gs.monsters[i].pos
+    gs.monsters[i].alive = false
+    gs.monsters[i].hp = 0
+    gs.monsters[i].lit = false
+    if gs.dungeon.in_bounds(pos) {
+        let at = gs.dungeon.tile_idx(pos)
+        if gs.dungeon.tiles[at].creature_id == mon_idx { gs.dungeon.tiles[at].creature_id = 0 }
+    }
+}
+
+/// Moves a live monster and its `creature_id` marker. `to` must be in bounds and unoccupied.
+pub fn move_monster_to(mut gs: GameState, mon_idx: u16, to: Coord) requires gs.dungeon.in_bounds(to) {
+    let i = mon_idx.to_u64()
+    let old = gs.dungeon.tile_idx(gs.monsters[i].pos)
+    if gs.dungeon.tiles[old].creature_id == mon_idx { gs.dungeon.tiles[old].creature_id = 0 }
+    let new = gs.dungeon.tile_idx(to)
+    gs.dungeon.tiles[new].creature_id = mon_idx
+    gs.monsters[i].pos = to
+    gs.monsters[i].distance = cb_distance(gs.player.pos, to)
+}
+
+/// Moves a monster to a random open tile up to `distance` away, looking further afield when
+/// that fails. It stays put if nothing is found.
+pub fn teleport_monster(mut gs: GameState, mon_idx: u16, distance: i32) {
+    if !cb_is_live(gs, mon_idx) || distance < 1 { return }
+    let from = gs.monsters[mon_idx.to_u64()].pos
+    let reach = distance
+    for tries in 0..400 {
+        if tries % 20 == 19 { reach += 5 }
+        let y = from.y + gs.rng.random_number(2 * reach + 1) - (reach + 1)
+        let x = from.x + gs.rng.random_number(2 * reach + 1) - (reach + 1)
+        let to = Coord.new(y, x)
+        if !gs.dungeon.is_interior(to) || to == gs.player.pos { continue }
+        let tile = gs.dungeon.get_tile(to)
+        if !tile.is_open() || tile.creature_id != 0 { continue }
+        move_monster_to(mut gs, mon_idx, to)
+        update_monster_visibility(mut gs, mon_idx)
+        return
+    }
+}
+
+/// UMoria's `spellAggravateMonsters`: wakes the level and hastens slow monsters in range.
+pub fn aggravate_monsters(mut gs: GameState, range: i32) {
+    let stirred = false
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        if !gs.monsters[i].alive { continue }
+        gs.monsters[i].sleep_count = 0
+        if gs.monsters[i].pos.distance(gs.player.pos) <= range && gs.monsters[i].speed < 2 {
+            gs.monsters[i].speed += 1
+            stirred = true
+        }
+    }
+    if stirred { add_message(mut gs, "You hear a sudden stirring in the distance!") }
+}
+
+/// "The Kobold" when seen, "It" when not.
+priv fn cb_monster_name(gs: GameState, mon_idx: u16) -> str {
+    let m = gs.monsters[mon_idx.to_u64()]
+    if !m.lit { return "It" }
+    let name = get_creature(m.creature_id).name
+    "The $name"
+}
+
+/// The same inside a sentence: "the Kobold" or "it".
+priv fn cb_monster_object(gs: GameState, mon_idx: u16) -> str {
+    let m = gs.monsters[mon_idx.to_u64()]
+    if !m.lit { return "it" }
+    let name = get_creature(m.creature_id).name
+    "the $name"
+}
+
+/// Hurts and wakes a monster; also for spells and missiles. Returns true when it dies, after
+/// the treasure drop, any victory, and the experience award.
+pub fn damage_monster(mut gs: GameState, mon_idx: u16, damage: i32) -> bool {
+    if !cb_is_live(gs, mon_idx) { return false }
+    let i = mon_idx.to_u64()
+    gs.monsters[i].sleep_count = 0
+    if damage > 0 { gs.monsters[i].hp -= damage }
+    if gs.monsters[i].hp > 0 { return false }
+
+    let name = cb_monster_object(gs, mon_idx)
+    add_message(mut gs, "You have slain $name.")
+    let tmpl = get_creature(gs.monsters[i].creature_id)
+    let pos = gs.monsters[i].pos
+    remove_monster(mut gs, mon_idx)
+    cb_drop_treasure(mut gs, tmpl.movement, pos)
+    cb_gain_kill_exp(mut gs, tmpl)
+    if (tmpl.movement & CM_WIN) != 0 && !gs.is_dead {
+        gs.total_winner = true
+        gs.screen = .Victory
+        add_message(mut gs, "*** CONGRATULATIONS *** You have defeated the Balrog!")
+    }
+    true
+}
+
+// ------------------------------------------------------------ player attack
+
+/// UMoria's `playerTestBeingHit` roll: 1 in 20 always misses and 1 in 20 always hits.
+priv fn cb_test_hit(mut rng: Rng, chance: i32, armor: i32) -> bool {
+    let die = rng.random_number(20)
+    if die == 1 { return false }
+    if die == 20 { return true }
+    chance > 0 && rng.random_number(chance) > armor
+}
+
+/// Slaying and branded weapons (`itemMagicAbilityDamage`).
+priv fn cb_slay_damage(item: Item, damage: i32, defenses: u16) -> i32 {
+    let fits = (item.tval >= TV_SLING_AMMO && item.tval <= TV_ARROW)
+        || (item.tval >= TV_HAFTED && item.tval <= TV_SWORD) || item.tval == TV_FLASK
+    if !fits { return damage }
+    if (defenses & CD_DRAGON) != 0 && (item.flags & ITF_SLAY_DRAGON) != 0 { return damage * 4 }
+    if (defenses & CD_UNDEAD) != 0 && (item.flags & ITF_SLAY_UNDEAD) != 0 { return damage * 3 }
+    if (defenses & CD_ANIMAL) != 0 && (item.flags & ITF_SLAY_ANIMAL) != 0 { return damage * 2 }
+    if (defenses & CD_EVIL) != 0 && (item.flags & ITF_SLAY_EVIL) != 0 { return damage * 2 }
+    if (defenses & CD_FROST) != 0 && (item.flags & ITF_FROST_BRAND) != 0 { return damage * 3 / 2 }
+    if (defenses & CD_FIRE) != 0 && (item.flags & ITF_FLAME_TONGUE) != 0 { return damage * 3 / 2 }
+    damage
+}
+
+/// UMoria's `playerWeaponCriticalBlow`.
+priv fn cb_critical(mut gs: GameState, weight: i32, plus: i32, damage: i32) -> i32 {
+    let chance = weight + 5 * plus + cb_class_bth_adj(gs.player.class_id) * gs.player.level.to_i32()
+    if gs.rng.random_number(5000) > chance { return damage }
+    let power = weight + gs.rng.random_number(650)
+    if power < 400 {
+        add_message(mut gs, "It was a good hit! (x2 damage)")
+        2 * damage + 5
+    } else if power < 700 {
+        add_message(mut gs, "It was an excellent hit! (x3 damage)")
+        3 * damage + 10
+    } else if power < 900 {
+        add_message(mut gs, "It was a superb hit! (x4 damage)")
+        4 * damage + 15
+    } else {
+        add_message(mut gs, "It was a *GREAT* hit! (x5 damage)")
+        5 * damage + 20
+    }
+}
+
+/// The glowing hands of a Confuse Monster scroll, spent on the next hit given or taken.
+priv fn cb_confuse_touch(mut gs: GameState, mon_idx: u16) {
+    if !gs.player.status.confuse_monster { return }
+    gs.player.status.confuse_monster = false
+    add_message(mut gs, "Your hands stop glowing.")
+    let i = mon_idx.to_u64()
+    let tmpl = get_creature(gs.monsters[i].creature_id)
+    let name = cb_monster_name(gs, mon_idx)
+    if (tmpl.defenses & CD_NO_SLEEP) != 0 || gs.rng.random_number(MON_MAX_LEVELS) < tmpl.level.to_i32() {
+        add_message(mut gs, "$name is unaffected.")
+        return
+    }
+    add_message(mut gs, "$name appears confused.")
+    let now = gs.monsters[i].confused.to_i32()
+    let turns = if now != 0 { now + 3 } else { 2 + gs.rng.random_number(16) }
+    gs.monsters[i].confused = if turns > 255 { 255 } else { turns.to_u8() }
+}
+
+/// Uses up one wielded missile. Returns false when that was the last.
+priv fn cb_spend_wielded(mut gs: GameState) -> bool {
+    gs.player.pack_weight -= gs.player.inventory[EQUIP_WIELD].weight.to_i32()
+    if gs.player.inventory[EQUIP_WIELD].count > 1 {
+        gs.player.inventory[EQUIP_WIELD].count -= 1
+        return true
+    }
+    gs.player.inventory[EQUIP_WIELD] = Item.empty()
+    if gs.player.equipment_count > 0 { gs.player.equipment_count -= 1 }
+    calc_player_bonuses(mut gs)
+    false
+}
+
+/// One round of melee against `gs.monsters[mon_idx]`. Returns true when the monster dies.
+/// Reads the numbers `calc_player_bonuses` left in the player. Range is the caller's concern.
+pub fn player_attack_monster(mut gs: GameState, mon_idx: u16) -> bool {
+    if gs.is_dead || !cb_is_live(gs, mon_idx) { return false }
+    disturb_player(mut gs)
+    if gs.player.status.afraid > 0 {
+        add_message(mut gs, "You are too afraid!")
+        return false
+    }
+
+    let i = mon_idx.to_u64()
+    gs.monsters[i].sleep_count = 0
+    let tmpl = get_creature(gs.monsters[i].creature_id)
+    let name = cb_monster_object(gs, mon_idx)
+    let level_bonus = gs.player.level.to_i32() * cb_class_bth_adj(gs.player.class_id)
+
+    let tval = gs.player.inventory[EQUIP_WIELD].tval
+    let weight = gs.player.inventory[EQUIP_WIELD].weight
+    let is_ammo = tval >= TV_SLING_AMMO && tval <= TV_SPIKE
+    // Bare hands: two clumsy blows.
+    let blows: i32 = 2
+    let plus: i32 = -3
+    if tval != TV_NOTHING {
+        let strength = gs.player.stats_used[A_STR]
+        blows = if is_ammo { 1 } else { blows_for_stats(strength, gs.player.stats_used[A_DEX], weight) }
+        let spare_lift = strength.to_i32() * 15 - weight.to_i32()
+        plus = if spare_lift < 0 { spare_lift } else { 0 }
+    }
+    plus += gs.player.to_hit.to_i32()
+
+    let bth = gs.player.bth.to_i32()
+    if !gs.monsters[i].lit { bth = bth / 2 - plus * (CB_BTH_PER_PLUS - 1) - level_bonus / 2 }
+    let chance = bth + plus * CB_BTH_PER_PLUS + level_bonus
+
+    for _ in 0..blows {
+        if !cb_test_hit(mut gs.rng, chance, tmpl.ac.to_i32()) {
+            add_message(mut gs, "You miss $name.")
+            continue
+        }
+        add_message(mut gs, "You hit $name.")
+        let damage: i32 = 1
+        if tval != TV_NOTHING {
+            damage = gs.rng.dice_roll(gs.player.inventory[EQUIP_WIELD].damage)
+            damage = cb_slay_damage(gs.player.inventory[EQUIP_WIELD], damage, tmpl.defenses)
+            damage = cb_critical(mut gs, weight.to_i32(), plus, damage)
+        } else {
+            damage = cb_critical(mut gs, 1, 0, damage)
+        }
+        damage += gs.player.to_damage.to_i32()
+        cb_confuse_touch(mut gs, mon_idx)
+        let killed = damage_monster(mut gs, mon_idx, damage)
+        if is_ammo { let _ = cb_spend_wielded(mut gs) }
+        if killed { return true }
+    }
+    false
+}
+
+// ----------------------------------------------------- damage to the player
+
+/// Hurts the player; also for traps, spells, poison and hunger. `source` becomes `died_from`.
+/// Returns true when the player is dead.
+pub fn damage_player(mut gs: GameState, damage: i32, source: str) -> bool {
+    if gs.is_dead { return true }
+    disturb_player(mut gs)
+    if damage > 0 && gs.player.status.invulnerability <= 0 { gs.player.hp -= damage }
+    if gs.player.hp > 0 { return false }
+    gs.is_dead = true
+    gs.total_winner = false
+    gs.died_from = source.clone()
+    gs.screen = .Death
+    add_message(mut gs, "You die.")
+    true
+}
+
+/// UMoria's `playerSavingThrow`.
+pub fn player_saving_throw(mut gs: GameState) -> bool {
+    let chance = gs.player.saving_throw.to_i32() + cb_wis_int_adj(gs.player.stats_used[A_WIS])
+        + CB_MISC_HIT_ADJ * gs.player.level.to_i32() / 3
+    gs.rng.random_number(100) <= chance
+}
+
+@derive(Copy, Eq)
+pub enum Element { Fire, Cold, Acid, Lightning, PoisonGas }
+
+/// Elemental harm after the player's resistances. Returns true when the player is dead.
+/// UMoria's harm to carried items is not ported.
+pub fn damage_player_element(mut gs: GameState, kind: Element, damage: i32, source: str) -> bool {
+    let harm = damage
+    let (worn, spell) = match kind {
+        .Fire => (gs.player.status.resistant_to_fire, gs.player.status.heat_resistance > 0)
+        .Cold => (gs.player.status.resistant_to_cold, gs.player.status.cold_resistance > 0)
+        .Acid => (gs.player.status.resistant_to_acid, false)
+        .Lightning => (gs.player.status.resistant_to_light, false)
+        .PoisonGas => (false, false)
+    }
+    if worn { harm = harm / 3 }
+    if spell { harm = harm / 3 }
+    if kind == .PoisonGas {
+        let turns = 12 + gs.rng.random_number(harm)
+        gs.player.status.poisoned = cb_add_turns(gs.player.status.poisoned, turns)
+    }
+    damage_player(mut gs, harm, source)
+}
+
+/// UMoria's `playerStatRandomDecrease`.
+priv fn cb_drain_stat(mut gs: GameState, stat: u64) {
+    let rolled = gs.player.stats_current[stat] != 0
+    let v = if rolled { gs.player.stats_current[stat].to_i32() } else { gs.player.stats_used[stat].to_i32() }
+    if v <= 3 { return }
+    if v >= 19 && v < 117 {
+        let loss = (((118 - v) >> 1) + 1) >> 1
+        v -= gs.rng.random_number(loss) + loss
+        if v < 18 { v = 18 }
+    } else {
+        v -= 1
+    }
+    if rolled { gs.player.stats_current[stat] = v.to_u8() } else { gs.player.stats_used[stat] = v.to_u8() }
+    calc_player_bonuses(mut gs)
+}
+
+/// Destroys one item from pack slot `slot`, closing the gap. Worn slots keep their places.
+priv fn cb_destroy_pack_item(mut gs: GameState, slot: u64) {
+    let used = gs.player.pack_count.to_u64()
+    if slot >= used || used > EQUIP_WIELD { return }
+    let count = gs.player.inventory[slot].count
+    let weight = gs.player.inventory[slot].weight.to_i32()
+    if count > 1 && gs.player.inventory[slot].sval <= CB_SINGLE_STACK_MAX {
+        gs.player.inventory[slot].count = count - 1
+        gs.player.pack_weight -= weight
+        return
+    }
+    gs.player.pack_weight -= weight * count.to_i32()
+    for i in slot..(used - 1) {
+        let next = gs.player.inventory[i + 1].clone()
+        gs.player.inventory[i] = next
+    }
+    gs.player.inventory[used - 1] = Item.empty()
+    gs.player.pack_count -= 1
+}
+
+// ----------------------------------------------------------- monster attack
+
+/// Base to-hit of each attack type; `None` always lands (UMoria's `playerTestAttackHits`).
+priv fn cb_attack_base(type_id: u8) -> Option<i32> {
+    match type_id {
+        1 => .Some(60)
+        2 => .Some(-3)
+        3 | 4 | 5 | 7 | 8 => .Some(10)
+        6 | 9 | 15 | 16 => .Some(0)
+        10 | 11 | 13 | 17 | 18 => .Some(2)
+        12 | 14 | 19 | 22 | 23 => .Some(5)
+        21 => .Some(20)
+        24 => .Some(15)
+        _ => .None
+    }
+}
+
+priv fn cb_attack_verb(mut rng: Rng, desc_id: u8) -> str {
+    match desc_id {
+        1 => "hits you."
+        2 => "bites you."
+        3 => "claws you."
+        4 => "stings you."
+        5 => "touches you."
+        6 => "kicks you."
+        7 => "gazes at you."
+        8 => "breathes on you."
+        9 => "spits on you."
+        10 => "makes a horrible wail."
+        11 => "embraces you."
+        12 => "crawls on you."
+        13 => "releases a cloud of spores."
+        14 => "begs you for money."
+        16 => "crushes you."
+        17 => "tramples you."
+        18 => "drools on you."
+        19 => match rng.random_number(9) {
+            1 => "insults you!"
+            2 => "insults your mother!"
+            3 => "gives you the finger!"
+            4 => "humiliates you!"
+            5 => "wets on your leg!"
+            6 => "defiles you!"
+            7 => "dances around you!"
+            8 => "makes obscene gestures!"
+            _ => "moons you!!!"
+        }
+        _ => "attacks you."
+    }
+}
+
+/// Dexterous players keep hold of their things.
+priv fn cb_foils_thief(mut gs: GameState) -> bool {
+    gs.player.status.paralysis < 1 && gs.rng.random_number(124) < gs.player.stats_used[A_DEX].to_i32()
+}
+
+/// A thief vanishes half the time, whether or not it got anything. Returns true when it did.
+priv fn cb_thief_flees(mut gs: GameState, mon_idx: u16) -> bool {
+    if gs.rng.random_number(2) != 1 { return false }
+    add_message(mut gs, "There is a puff of smoke!")
+    teleport_monster(mut gs, mon_idx, CB_MAX_SIGHT)
+    true
+}
+
+/// Weakens the enchantment of one worn item.
+priv fn cb_disenchant(mut gs: GameState) {
+    let slots: [u64; 7] = [EQUIP_WIELD, EQUIP_BODY, EQUIP_ARM, EQUIP_OUTER, EQUIP_HANDS, EQUIP_HEAD, EQUIP_FEET]
+    let slot = slots[gs.rng.rand_int(7)]
+    let hit = cb_worn_down(mut gs.rng, gs.player.inventory[slot].to_hit)
+    let dam = cb_worn_down(mut gs.rng, gs.player.inventory[slot].to_damage)
+    let ac = cb_worn_down(mut gs.rng, gs.player.inventory[slot].to_ac)
+    let same = hit == gs.player.inventory[slot].to_hit && dam == gs.player.inventory[slot].to_damage
+        && ac == gs.player.inventory[slot].to_ac
+    if same { return }
+    gs.player.inventory[slot].to_hit = hit
+    gs.player.inventory[slot].to_damage = dam
+    gs.player.inventory[slot].to_ac = ac
+    add_message(mut gs, "There is a static feeling in the air.")
+    calc_player_bonuses(mut gs)
+}
+
+/// A positive enchantment loses 1 or 2 points, never below 0.
+priv fn cb_worn_down(mut rng: Rng, plus: i16) -> i16 {
+    if plus <= 0 { return plus }
+    let left = plus.to_i32() - rng.random_number(2)
+    if left < 0 { 0 } else { left.to_i16() }
+}
+
+/// UMoria's `executeAttackOnPlayer`. Returns true when the fight is over: the player died or
+/// the thief vanished.
+priv fn cb_attack_effect(mut gs: GameState, mon_idx: u16, type_id: u8, damage: i32, source: str, level: i32) -> bool {
+    // Types that hurt first and then have a side effect.
+    let hurts_first = (type_id >= 2 && type_id <= 4) || type_id == 10 || type_id == 11 || (type_id >= 14 && type_id <= 18)
+    if hurts_first && damage_player(mut gs, damage, source) { return true }
+
+    match type_id {
+        1 => {
+            let armor = gs.player.ac.to_i32() + gs.player.magical_ac.to_i32()
+            let absorbed = armor * damage / 200
+            return damage_player(mut gs, damage - absorbed, source)
+        }
+        2 => {
+            if gs.player.status.sustain_str {
+                add_message(mut gs, "You feel weaker for a moment, but it passes.")
+            } else if gs.rng.random_number(2) == 1 {
+                add_message(mut gs, "You feel weaker.")
+                cb_drain_stat(mut gs, A_STR)
+            }
+        }
+        3 => {
+            if gs.rng.random_number(2) == 1 {
+                let turns: i32 = 3
+                if gs.player.status.confused < 1 {
+                    add_message(mut gs, "You feel confused.")
+                    turns += gs.rng.random_number(level)
+                }
+                gs.player.status.confused = cb_add_turns(gs.player.status.confused, turns)
+            }
+        }
+        4 => {
+            if player_saving_throw(mut gs) {
+                add_message(mut gs, "You resist the effects!")
+            } else {
+                let turns: i32 = 3
+                if gs.player.status.afraid < 1 {
+                    add_message(mut gs, "You are suddenly afraid!")
+                    turns += gs.rng.random_number(level)
+                }
+                gs.player.status.afraid = cb_add_turns(gs.player.status.afraid, turns)
+            }
+        }
+        5 => {
+            add_message(mut gs, "You are enveloped in flames!")
+            return damage_player_element(mut gs, .Fire, damage, source)
+        }
+        6 => {
+            add_message(mut gs, "You are covered in acid!")
+            return damage_player_element(mut gs, .Acid, damage, source)
+        }
+        7 => {
+            add_message(mut gs, "You are covered with frost!")
+            return damage_player_element(mut gs, .Cold, damage, source)
+        }
+        8 => {
+            add_message(mut gs, "Lightning strikes you!")
+            return damage_player_element(mut gs, .Lightning, damage, source)
+        }
+        9 => {
+            add_message(mut gs, "A stinging red gas swirls about you.")
+            let gas = gs.rng.random_number(8)
+            return damage_player(mut gs, damage + gas, source)
+        }
+        10 => {
+            let turns: i32 = 5
+            if gs.player.status.blind < 1 {
+                turns = 10 + gs.rng.random_number(level)
+                add_message(mut gs, "Your eyes begin to sting.")
+            }
+            gs.player.status.blind = cb_add_turns(gs.player.status.blind, turns)
+        }
+        11 => {
+            if player_saving_throw(mut gs) {
+                add_message(mut gs, "You resist the effects!")
+            } else if gs.player.status.paralysis < 1 {
+                if gs.player.status.free_action {
+                    add_message(mut gs, "You are unaffected.")
+                } else {
+                    gs.player.status.paralysis = cb_i16(gs.rng.random_number(level) + 3)
+                    add_message(mut gs, "You are paralyzed.")
+                }
+            }
+        }
+        12 => {
+            if cb_foils_thief(mut gs) {
+                add_message(mut gs, "You quickly protect your money pouch!")
+            } else {
+                let taken = gs.player.gold / 10 + gs.rng.random_number(25)
+                gs.player.gold = if taken > gs.player.gold { 0 } else { gs.player.gold - taken }
+                add_message(mut gs, "Your purse feels lighter.")
+            }
+            return cb_thief_flees(mut gs, mon_idx)
+        }
+        13 => {
+            if cb_foils_thief(mut gs) {
+                add_message(mut gs, "You grab hold of your backpack!")
+            } else {
+                let slot = gs.rng.rand_int(gs.player.pack_count.to_u64())
+                cb_destroy_pack_item(mut gs, slot)
+                add_message(mut gs, "Your backpack feels lighter.")
+            }
+            return cb_thief_flees(mut gs, mon_idx)
+        }
+        14 => {
+            add_message(mut gs, "You feel very sick.")
+            let turns = gs.rng.random_number(level) + 5
+            gs.player.status.poisoned = cb_add_turns(gs.player.status.poisoned, turns)
+        }
+        15 => {
+            if gs.player.status.sustain_dex {
+                add_message(mut gs, "You feel clumsy for a moment, but it passes.")
+            } else {
+                add_message(mut gs, "You feel more clumsy.")
+                cb_drain_stat(mut gs, A_DEX)
+            }
+        }
+        16 => {
+            if gs.player.status.sustain_con {
+                add_message(mut gs, "Your body resists the effects of the disease.")
+            } else {
+                add_message(mut gs, "Your health is damaged!")
+                cb_drain_stat(mut gs, A_CON)
+            }
+        }
+        17 => {
+            add_message(mut gs, "You have trouble thinking clearly.")
+            if gs.player.status.sustain_int {
+                add_message(mut gs, "But your mind quickly clears.")
+            } else {
+                cb_drain_stat(mut gs, A_INT)
+            }
+        }
+        18 => {
+            if gs.player.status.sustain_wis {
+                add_message(mut gs, "Your wisdom is sustained.")
+            } else {
+                add_message(mut gs, "Your wisdom is drained.")
+                cb_drain_stat(mut gs, A_WIS)
+            }
+        }
+        19 => {
+            add_message(mut gs, "You feel your life draining away!")
+            let loss = damage + gs.player.exp / 100 * 2
+            lose_experience(mut gs, loss)
+        }
+        20 => { aggravate_monsters(mut gs, CB_MAX_SIGHT) }
+        21 => { cb_disenchant(mut gs) }
+        22 => {
+            for slot in 0..gs.player.pack_count.to_u64() {
+                if gs.player.inventory[slot].tval == TV_FOOD {
+                    cb_destroy_pack_item(mut gs, slot)
+                    add_message(mut gs, "It got at your rations!")
+                    break
+                }
+            }
+        }
+        23 => {
+            let fuel = gs.player.inventory[EQUIP_LIGHT].p1
+            if fuel > 0 {
+                let left = fuel - (250 + gs.rng.random_number(250))
+                gs.player.inventory[EQUIP_LIGHT].p1 = if left < 1 { 1 } else { left }
+                if gs.player.status.blind < 1 { add_message(mut gs, "Your light dims.") }
+            }
+        }
+        24 => {
+            let slot = gs.rng.rand_int(gs.player.pack_count.to_u64())
+            let tval = gs.player.inventory[slot].tval
+            let charges = gs.player.inventory[slot].p1
+            if (tval == TV_STAFF || tval == TV_WAND) && charges > 0 {
+                gs.monsters[mon_idx.to_u64()].hp += level * charges
+                gs.player.inventory[slot].p1 = 0
+                add_message(mut gs, "Energy drains from your pack!")
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
+/// Runs a monster's attack slots against the player. Range is the caller's concern.
+pub fn monster_attack_player(mut gs: GameState, mon_idx: u16) {
+    if gs.is_dead || !cb_is_live(gs, mon_idx) { return }
+    disturb_player(mut gs)
+    let tmpl = get_creature(gs.monsters[mon_idx.to_u64()].creature_id)
+    let level = tmpl.level.to_i32()
+    let slots: [u8; 4] = [tmpl.atk0, tmpl.atk1, tmpl.atk2, tmpl.atk3]
+
+    for id in slots {
+        if id == 0 { break }
+        let attack = get_monster_attack(id)
+        let name = cb_monster_name(gs, mon_idx)
+        if gs.player.status.protect_evil > 0 && (tmpl.defenses & CD_EVIL) != 0 && gs.player.level.to_i32() + 1 > level {
+            add_message(mut gs, "$name is repelled.")
+            continue
+        }
+
+        // Thieves test the player's level instead of armour, and need something to take.
+        let steals = attack.type_id == 12 || attack.type_id == 13
+        let armor = if steals { gs.player.level.to_i32() } else { gs.player.ac.to_i32() + gs.player.magical_ac.to_i32() }
+        let possible = match attack.type_id {
+            12 => gs.player.gold > 0
+            13 | 24 => gs.player.pack_count > 0
+            _ => true
+        }
+        let hit = match cb_attack_base(attack.type_id) {
+            .Some(base) => cb_test_hit(mut gs.rng, base + level * CB_MISC_HIT_ADJ, armor)
+            .None => true
+        }
+        if !hit || !possible {
+            if (attack.desc_id >= 1 && attack.desc_id <= 3) || attack.desc_id == 6 {
+                add_message(mut gs, "$name misses you.")
+            }
+            continue
+        }
+
+        if attack.desc_id == 15 {
+            add_message(mut gs, "You've been slimed!")
+        } else {
+            let verb = cb_attack_verb(mut gs.rng, attack.desc_id)
+            add_message(mut gs, "$name $verb")
+        }
+        let damage = gs.rng.dice_roll(attack.dice)
+        if cb_attack_effect(mut gs, mon_idx, attack.type_id, damage, tmpl.name, level) { return }
+        cb_confuse_touch(mut gs, mon_idx)
+    }
+}

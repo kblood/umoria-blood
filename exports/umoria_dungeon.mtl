@@ -1,0 +1,27 @@
+# Materials for the exported UMoria dungeon
+newmtl granite
+Kd 0.36 0.34 0.30
+Ks 0.02 0.02 0.02
+newmtl quartz
+Kd 0.55 0.58 0.62
+Ks 0.30 0.30 0.32
+newmtl magma
+Kd 0.22 0.09 0.05
+Ke 1.60 0.42 0.06
+newmtl obsidian
+Kd 0.05 0.05 0.07
+Ks 0.50 0.50 0.55
+newmtl lit_floor
+Kd 0.40 0.38 0.33
+newmtl dark_floor
+Kd 0.20 0.19 0.17
+newmtl corridor_floor
+Kd 0.34 0.30 0.24
+newmtl street
+Kd 0.42 0.38 0.31
+newmtl ceiling
+Kd 0.16 0.15 0.13
+newmtl wood
+Kd 0.26 0.14 0.07
+newmtl stair
+Kd 0.38 0.36 0.32

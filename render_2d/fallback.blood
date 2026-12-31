@@ -1,0 +1,535 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_2d
+
+// Procedural stand-ins for the baked atlases. Each picture is drawn on a 16x16 grid of 0xRRGGBB
+// cells, then stamped at 4x with an outline and a little shading.
+
+/// 256 cells, row-major. Clear cells hold `CLEAR`.
+struct Grid { cells: Vec<u32> }
+
+priv const CLEAR: u32 = 0xFF000000
+priv const GRID: i32 = 16
+priv const CELL_PX: i32 = 4
+
+fn Grid.new() -> Grid { Grid { cells: Vec.filled(256, CLEAR) } }
+
+fn Grid.at(g: Grid, x: i32, y: i32) -> u32 {
+    if x < 0 || y < 0 || x >= GRID || y >= GRID { return CLEAR }
+    g.cells[(y * GRID + x).to_u64()]
+}
+
+fn Grid.dot(mut g: Grid, x: i32, y: i32, col: u32) {
+    if x < 0 || y < 0 || x >= GRID || y >= GRID { return }
+    let i = (y * GRID + x).to_u64()
+    g.cells[i] = col
+}
+
+fn Grid.block(mut g: Grid, x: i32, y: i32, w: i32, h: i32, col: u32) {
+    for row in y..y + h {
+        for i in x..x + w { g.dot(i, row, col) }
+    }
+}
+
+/// The ellipse that fills a `w` by `h` box.
+fn Grid.oval(mut g: Grid, x: i32, y: i32, w: i32, h: i32, col: u32) {
+    for row in 0..h {
+        for i in 0..w {
+            let u = (2 * i + 1 - w) * 64 / w
+            let v = (2 * row + 1 - h) * 64 / h
+            if u * u + v * v <= 4096 { g.dot(x + i, y + row, col) }
+        }
+    }
+}
+
+fn Grid.line(mut g: Grid, x0: i32, y0: i32, x1: i32, y1: i32, col: u32) {
+    let steps = std.num.max(std.num.max((x1 - x0).abs(), (y1 - y0).abs()), 1)
+    for i in 0..steps + 1 {
+        g.dot(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps, col)
+    }
+}
+
+fn Grid.eyes(mut g: Grid, x: i32, y: i32, gap: i32, col: u32) {
+    g.dot(x, y, col)
+    g.dot(x + gap, y, col)
+}
+
+/// A repeatable pseudo-random value in 0..=255.
+priv fn grain(x: i32, y: i32, salt: u32) -> u32 {
+    let h = x.to_u32().wrapping_mul(374761393).wrapping_add(y.to_u32().wrapping_mul(668265263))
+    let m = (h ^ salt.wrapping_mul(2246822519)).wrapping_mul(3266489917)
+    (m ^ m >> 15) & 255
+}
+
+/// Scales a colour by `level` / 256.
+priv fn lit(col: u32, level: u32) -> Rgb { Tint.level(level).apply(rgb(col)) }
+
+priv fn put(mut out: Vec<u8>, tile: i32, x: i32, y: i32, col: Rgb) {
+    let left = tile % 4 * TILE_PX + x
+    let top = tile / 4 * TILE_PX + y
+    let at = (top * ATLAS_PX + left).to_u64() * 4
+    out[at] = col.r.to_u8()
+    out[at + 1] = col.g.to_u8()
+    out[at + 2] = col.b.to_u8()
+    out[at + 3] = 255
+}
+
+/// Copies a grid into an atlas tile. Clear cells beside drawn ones become a dark outline.
+priv fn stamp(mut out: Vec<u8>, tile: i32, g: Grid) {
+    for y in 0..TILE_PX {
+        for x in 0..TILE_PX {
+            let cx = x / CELL_PX
+            let cy = y / CELL_PX
+            let col = g.at(cx, cy)
+            if col != CLEAR {
+                // Light comes from the upper left.
+                let edge: u32 = if g.at(cx - 1, cy) == CLEAR || g.at(cx, cy - 1) == CLEAR { 40 } else { 0 }
+                let dark: u32 = if g.at(cx + 1, cy) == CLEAR || g.at(cx, cy + 1) == CLEAR { 60 } else { 0 }
+                put(mut out, tile, x, y, lit(col, 240 + edge - dark + grain(x, y, 7) / 10))
+            } else if g.at(cx - 1, cy) != CLEAR || g.at(cx + 1, cy) != CLEAR
+                || g.at(cx, cy - 1) != CLEAR || g.at(cx, cy + 1) != CLEAR {
+                put(mut out, tile, x, y, rgb(0x140F0C))
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------- terrain
+
+/// Mortared blocks of `w` by `h` pixels, every other row shifted by half a block.
+priv fn masonry(mut out: Vec<u8>, tile: i32, w: i32, h: i32, face: u32, mortar: u32) {
+    for y in 0..TILE_PX {
+        for x in 0..TILE_PX {
+            let row = y / h
+            let shifted = (x + if row % 2 == 1 { w / 2 } else { 0 }) % TILE_PX
+            let u = shifted % w
+            let v = y % h
+            let level = 200 + grain(shifted / w, row, tile.to_u32()) / 5 + grain(x, y, 3) / 7
+            let col = if u == 0 || v == 0 {
+                lit(mortar, 220 + grain(x, y, 5) / 8)
+            } else if u == 1 || v == 1 {
+                lit(face, level + 45)
+            } else if u == w - 1 || v == h - 1 {
+                lit(face, level - 60)
+            } else {
+                lit(face, level)
+            }
+            put(mut out, tile, x, y, col)
+        }
+    }
+}
+
+/// Zig-zag mineral veins over a wall tile.
+priv fn veins(mut out: Vec<u8>, tile: i32, core: u32, glow: u32) {
+    for y in 0..TILE_PX {
+        let bend = (y % 22 - 11).abs()
+        for base in [6i32, 34] {
+            let mid = base + bend + (grain(0, y / 3, tile.to_u32()) % 5).to_i32()
+            for d in -3..4i32 {
+                let x = mid + d
+                if x >= 0 && x < TILE_PX {
+                    let far = d.abs().to_u32()
+                    put(mut out, tile, x, y, if far <= 1 { lit(core, 256) } else { lit(glow, 300 - far * 40) })
+                }
+            }
+        }
+    }
+}
+
+priv fn wooden_door(mut g: Grid) {
+    g.block(3, 2, 10, 14, 0x3A2A1C)
+    g.oval(3, 0, 10, 6, 0x3A2A1C)
+    g.block(4, 3, 8, 13, 0x8A5A2C)
+    for x in [6i32, 9] { g.block(x, 3, 1, 13, 0x6A4320) }
+    g.block(4, 5, 8, 1, 0x8C8C94)
+    g.block(4, 12, 8, 1, 0x8C8C94)
+    g.dot(11, 9, 0xF0C850)
+}
+
+priv fn fallback_terrain() -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(ATLAS_BYTES, 0)
+    masonry(mut out, 0, 32, 16, 0x77726A, 0x2C2A28)
+    masonry(mut out, 1, 32, 16, 0x6E7076, 0x2C2C30)
+    veins(mut out, 1, 0xF4FAFF, 0xA8C4DC)
+    masonry(mut out, 2, 32, 16, 0x4A3A36, 0x1C1412)
+    veins(mut out, 2, 0xFFB040, 0xC83C14)
+    masonry(mut out, 3, 32, 32, 0x34303C, 0x0C0A10)
+    masonry(mut out, 4, 32, 32, 0x8E8472, 0x4C463C)
+    masonry(mut out, 5, 32, 32, 0x57544E, 0x2A2826)
+    masonry(mut out, 6, 16, 8, 0x6C6458, 0x34302A)
+    masonry(mut out, 7, 16, 16, 0xA89878, 0x5E5442)
+    for tile in [8i32, 9, 12] { masonry(mut out, tile, 32, 16, 0x77726A, 0x2C2A28) }
+    for tile in [10i32, 11, 13, 14, 15] { masonry(mut out, tile, 32, 32, 0x6E675A, 0x3A362E) }
+
+    let door = Grid.new()
+    wooden_door(mut door)
+    stamp(mut out, 8, door)
+
+    let open = Grid.new()
+    open.block(3, 2, 10, 14, 0x3A2A1C)
+    open.oval(3, 0, 10, 6, 0x3A2A1C)
+    open.block(4, 3, 8, 13, 0x08070A)
+    open.block(4, 3, 2, 13, 0x8A5A2C)
+    stamp(mut out, 9, open)
+
+    // Up: steps get lighter towards the top. Down: they sink into the dark.
+    let up = Grid.new()
+    let down = Grid.new()
+    for i in 0..6i32 {
+        let level = i.to_u32()
+        up.block(5 - i, 2 + i * 2, 6 + 2 * i, 1, 0xD8CCB0 - level * 0x100E0C)
+        up.block(5 - i, 3 + i * 2, 6 + 2 * i, 1, 0x7C7462 - level * 0x080806)
+        down.block(i, 2 + i * 2, 16 - 2 * i, 1, 0xA09680 - level * 0x181612)
+        down.block(i, 3 + i * 2, 16 - 2 * i, 1, 0x403C34 - level * 0x080706)
+    }
+    stamp(mut out, 10, up)
+    stamp(mut out, 11, down)
+
+    let shop = Grid.new()
+    wooden_door(mut shop)
+    shop.block(1, 0, 14, 3, 0xB83028)
+    for x in [3i32, 7, 11] { shop.block(x, 0, 2, 3, 0xF0E4C8) }
+    stamp(mut out, 12, shop)
+
+    let spikes = Grid.new()
+    spikes.block(2, 2, 12, 12, 0x181414)
+    for y in [4i32, 8, 12] {
+        for x in [4i32, 8, 11] {
+            spikes.dot(x, y - 1, 0xF0F0F4)
+            spikes.dot(x, y, 0x9098A4)
+        }
+    }
+    stamp(mut out, 13, spikes)
+
+    let rubble = Grid.new()
+    rubble.oval(1, 8, 8, 7, 0x6E6A62)
+    rubble.oval(7, 7, 8, 8, 0x86817A)
+    rubble.oval(4, 3, 8, 7, 0x9C968C)
+    rubble.oval(5, 10, 6, 5, 0x7A766E)
+    stamp(mut out, 14, rubble)
+
+    let rune = Grid.new()
+    rune.oval(1, 1, 14, 14, 0x58D8FF)
+    rune.oval(2, 2, 12, 12, 0x14384C)
+    rune.line(8, 3, 4, 11, 0xA8F0FF)
+    rune.line(8, 3, 12, 11, 0xA8F0FF)
+    rune.line(4, 6, 12, 6, 0xA8F0FF)
+    rune.line(4, 11, 12, 11, 0xA8F0FF)
+    stamp(mut out, 15, rune)
+    out
+}
+
+// ---------------------------------------------------------------- entities
+
+/// A standing figure: head, torso, arms and legs.
+priv fn figure(mut g: Grid, skin: u32, body: u32, legs: u32) {
+    g.oval(5, 1, 6, 5, skin)
+    g.block(4, 6, 8, 5, body)
+    g.block(3, 6, 1, 4, body)
+    g.block(12, 6, 1, 4, body)
+    g.dot(3, 10, skin)
+    g.dot(12, 10, skin)
+    g.block(5, 11, 2, 4, legs)
+    g.block(9, 11, 2, 4, legs)
+}
+
+/// A hooded, floor-length robe.
+priv fn robed(mut g: Grid, robe: u32, trim: u32, face: u32, eyes: u32) {
+    g.oval(4, 0, 8, 8, robe)
+    g.oval(5, 2, 6, 5, face)
+    g.eyes(6, 4, 3, eyes)
+    for i in 0..8i32 { g.block(5 - i / 3, 7 + i, 6 + i / 3 * 2, 1, robe) }
+    g.block(7, 7, 2, 8, trim)
+}
+
+priv fn fallback_entities() -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(ATLAS_BYTES, 0)
+
+    let hero = Grid.new()
+    figure(mut hero, 0xC8D0DC, 0x2C58B8, 0x9AA4B4)
+    hero.block(6, 3, 4, 1, 0x141820)
+    hero.block(7, 0, 2, 2, 0x3878F0)
+    hero.block(7, 6, 2, 5, 0xE8C050)
+    hero.block(14, 1, 1, 9, 0xF0F4FF)
+    hero.block(13, 9, 3, 1, 0xE8C050)
+    hero.oval(0, 6, 5, 7, 0x3468D0)
+    hero.dot(2, 9, 0xF0D060)
+    stamp(mut out, 0, hero)
+
+    let orc = Grid.new()
+    figure(mut orc, 0x5C8C3C, 0x6A4A2C, 0x4A3420)
+    orc.eyes(6, 3, 3, 0xFFD040)
+    orc.eyes(6, 5, 3, 0xF4F0E0)
+    orc.block(14, 2, 1, 11, 0x7A5630)
+    orc.block(12, 2, 3, 4, 0xA8B0B8)
+    stamp(mut out, 1, orc)
+
+    let goblin = Grid.new()
+    figure(mut goblin, 0x88B048, 0x784830, 0x5A3824)
+    goblin.block(3, 3, 2, 1, 0x88B048)
+    goblin.block(11, 3, 2, 1, 0x88B048)
+    goblin.eyes(6, 3, 3, 0xE02020)
+    goblin.block(14, 6, 1, 5, 0xD0D4DC)
+    stamp(mut out, 2, goblin)
+
+    let bones = Grid.new()
+    bones.oval(5, 0, 6, 6, 0xECE4D0)
+    bones.eyes(6, 2, 3, 0x181010)
+    bones.block(7, 6, 2, 6, 0xD8D0B8)
+    for y in [6i32, 8, 10] { bones.block(4, y, 8, 1, 0xECE4D0) }
+    bones.block(3, 6, 1, 5, 0xD8D0B8)
+    bones.block(12, 6, 1, 5, 0xD8D0B8)
+    bones.block(5, 12, 1, 4, 0xD8D0B8)
+    bones.block(10, 12, 1, 4, 0xD8D0B8)
+    bones.block(14, 2, 1, 9, 0xA0A8B0)
+    stamp(mut out, 3, bones)
+
+    let kobold = Grid.new()
+    figure(mut kobold, 0xB84C34, 0x8C3828, 0xB84C34)
+    kobold.block(10, 3, 4, 2, 0xB84C34)
+    kobold.dot(5, 0, 0xE8D8B0)
+    kobold.dot(8, 0, 0xE8D8B0)
+    kobold.dot(9, 3, 0xFFE040)
+    kobold.line(4, 11, 0, 14, 0xB84C34)
+    kobold.block(14, 5, 1, 8, 0xB0B8C0)
+    stamp(mut out, 4, kobold)
+
+    let rat = Grid.new()
+    rat.oval(3, 5, 11, 8, 0x6E6258)
+    rat.oval(9, 7, 6, 5, 0x82756A)
+    rat.oval(8, 4, 3, 3, 0xC08C84)
+    rat.dot(12, 8, 0xFF3020)
+    rat.dot(15, 9, 0xE8A0A0)
+    rat.line(3, 10, 0, 6, 0xC08C84)
+    rat.line(0, 6, 1, 3, 0xC08C84)
+    rat.block(5, 12, 2, 2, 0x5A5048)
+    rat.block(10, 12, 2, 2, 0x5A5048)
+    stamp(mut out, 5, rat)
+
+    let troll = Grid.new()
+    troll.oval(2, 4, 12, 9, 0x7C8894)
+    troll.oval(5, 0, 6, 6, 0x8C98A4)
+    troll.eyes(6, 2, 3, 0xFFE060)
+    troll.block(1, 6, 2, 7, 0x7C8894)
+    troll.block(13, 6, 2, 7, 0x7C8894)
+    troll.block(4, 10, 8, 2, 0x6A4A2C)
+    troll.block(4, 12, 3, 3, 0x6C7884)
+    troll.block(9, 12, 3, 3, 0x6C7884)
+    stamp(mut out, 6, troll)
+
+    let spider = Grid.new()
+    for y in [3i32, 6, 10, 13] {
+        spider.line(6, 8, 0, y, 0x4C4058)
+        spider.line(9, 8, 15, y, 0x4C4058)
+    }
+    spider.oval(4, 6, 8, 8, 0x382C44)
+    spider.oval(5, 3, 6, 5, 0x4A3C58)
+    spider.eyes(6, 5, 3, 0xFF3030)
+    spider.block(7, 9, 2, 3, 0xC02828)
+    stamp(mut out, 7, spider)
+
+    let slime = Grid.new()
+    slime.oval(1, 8, 14, 8, 0x4CB828)
+    slime.oval(3, 3, 10, 11, 0x68D838)
+    slime.oval(5, 4, 3, 3, 0xD0FFB0)
+    slime.eyes(6, 9, 4, 0x103008)
+    stamp(mut out, 8, slime)
+
+    let dragon = Grid.new()
+    for i in 0..6i32 { dragon.block(0, 1 + i, 6 - i, 1, 0x8C1C18) }
+    for i in 0..6i32 { dragon.block(10 + i, 1 + i, 6 - i, 1, 0x8C1C18) }
+    dragon.oval(4, 6, 8, 9, 0xC83024)
+    dragon.oval(5, 1, 6, 6, 0xD84030)
+    dragon.block(7, 8, 2, 6, 0xF0C060)
+    dragon.eyes(6, 3, 3, 0xFFF060)
+    dragon.eyes(5, 0, 5, 0xF0E0B0)
+    dragon.line(11, 13, 15, 11, 0xC83024)
+    dragon.block(4, 14, 2, 1, 0xF0E0B0)
+    dragon.block(10, 14, 2, 1, 0xF0E0B0)
+    stamp(mut out, 9, dragon)
+
+    let ghost = Grid.new()
+    ghost.oval(3, 0, 10, 10, 0xB0F0F0)
+    ghost.block(3, 5, 10, 8, 0x98E0E4)
+    for x in [3i32, 7, 11] { ghost.block(x, 13, 2, 2, 0x80C8D0) }
+    ghost.oval(5, 3, 2, 3, 0x103038)
+    ghost.oval(9, 3, 2, 3, 0x103038)
+    ghost.oval(7, 7, 2, 3, 0x103038)
+    stamp(mut out, 10, ghost)
+
+    let mage = Grid.new()
+    robed(mut mage, 0x4A3468, 0x8C68B8, 0x18101C, 0xC060FF)
+    mage.block(14, 3, 1, 13, 0x7A5630)
+    mage.oval(13, 0, 3, 3, 0xD080FF)
+    stamp(mut out, 11, mage)
+
+    let merchant = Grid.new()
+    figure(mut merchant, 0xE0B088, 0x5C7838, 0x6A4A2C)
+    merchant.block(5, 0, 6, 2, 0x6A4020)
+    merchant.eyes(6, 3, 3, 0x201810)
+    merchant.block(4, 10, 8, 1, 0x3C2818)
+    merchant.oval(11, 9, 5, 5, 0xC89040)
+    stamp(mut out, 12, merchant)
+
+    let iggy = Grid.new()
+    robed(mut iggy, 0x5C1C84, 0xE0B040, 0xB8C8A0, 0xFF2020)
+    for x in [5i32, 7, 10] { iggy.dot(x, 0, 0xF0D050) }
+    iggy.oval(12, 7, 4, 4, 0xF050FF)
+    stamp(mut out, 13, iggy)
+
+    let balrog = Grid.new()
+    balrog.oval(0, 2, 16, 14, 0xE86018)
+    balrog.oval(2, 1, 12, 14, 0xFFA830)
+    figure(mut balrog, 0x301410, 0x3C1810, 0x301410)
+    balrog.line(4, 0, 5, 2, 0xE8D8B0)
+    balrog.line(11, 0, 10, 2, 0xE8D8B0)
+    balrog.eyes(6, 3, 3, 0xFFF080)
+    balrog.line(6, 7, 9, 10, 0xFF6010)
+    balrog.line(14, 9, 15, 15, 0xFFE070)
+    stamp(mut out, 14, balrog)
+
+    let chest = Grid.new()
+    chest.oval(1, 2, 14, 9, 0x8A5426)
+    chest.block(1, 7, 14, 8, 0x744420)
+    chest.block(1, 7, 14, 1, 0x1C100C)
+    for x in [2i32, 5, 9, 12] { chest.block(x, 7, 1, 2, 0xF4F0E0) }
+    chest.block(3, 9, 1, 6, 0xC8A040)
+    chest.block(12, 9, 1, 6, 0xC8A040)
+    chest.block(7, 9, 2, 3, 0xF0D060)
+    stamp(mut out, 15, chest)
+    out
+}
+
+// ------------------------------------------------------------------- items
+
+priv fn potion(mut g: Grid, liquid: u32, shine: u32) {
+    g.block(6, 1, 4, 2, 0x9A6A3C)
+    g.block(6, 3, 4, 3, 0xC8D8E0)
+    g.oval(2, 5, 12, 10, 0xC8D8E0)
+    g.oval(3, 6, 10, 8, liquid)
+    g.oval(4, 7, 3, 3, shine)
+}
+
+priv fn fallback_items() -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(ATLAS_BYTES, 0)
+
+    let red = Grid.new()
+    potion(mut red, 0xD02020, 0xFFA0A0)
+    stamp(mut out, 0, red)
+    let blue = Grid.new()
+    potion(mut blue, 0x2458E0, 0xA0C8FF)
+    stamp(mut out, 1, blue)
+
+    let scroll = Grid.new()
+    scroll.block(3, 3, 10, 10, 0xE8D4A0)
+    scroll.block(2, 1, 12, 3, 0xC8AC74)
+    scroll.block(2, 12, 12, 3, 0xC8AC74)
+    for y in [6i32, 8, 10] { scroll.block(5, y, 6, 1, 0x806040) }
+    scroll.oval(9, 9, 4, 4, 0xC02020)
+    stamp(mut out, 2, scroll)
+
+    let sword = Grid.new()
+    sword.line(14, 1, 6, 9, 0xE8F0FC)
+    sword.line(13, 1, 5, 9, 0xB0BCCC)
+    sword.line(3, 8, 7, 12, 0xE0B040)
+    sword.line(4, 11, 1, 14, 0x7A4A28)
+    sword.dot(1, 14, 0xE0B040)
+    stamp(mut out, 3, sword)
+
+    let axe = Grid.new()
+    axe.line(3, 15, 11, 1, 0x7A5630)
+    axe.line(4, 15, 12, 1, 0x9A7040)
+    axe.oval(2, 1, 7, 9, 0xA8B4C0)
+    axe.oval(10, 3, 6, 8, 0xC4CED8)
+    stamp(mut out, 4, axe)
+
+    let bow = Grid.new()
+    bow.line(3, 1, 11, 3, 0x9A6430)
+    bow.line(11, 3, 13, 11, 0x9A6430)
+    bow.line(13, 11, 12, 14, 0x9A6430)
+    bow.line(3, 1, 12, 14, 0xE8E4D8)
+    bow.line(2, 14, 14, 4, 0xC8A070)
+    bow.block(13, 3, 2, 2, 0xD0D8E0)
+    bow.block(1, 13, 2, 2, 0xD02828)
+    stamp(mut out, 5, bow)
+
+    let shield = Grid.new()
+    shield.block(2, 1, 12, 7, 0xC0C8D4)
+    shield.oval(2, 0, 12, 16, 0xC0C8D4)
+    shield.block(3, 2, 10, 6, 0x2C50A0)
+    shield.oval(3, 2, 10, 12, 0x2C50A0)
+    shield.block(7, 3, 2, 10, 0xE8C050)
+    shield.block(4, 6, 8, 2, 0xE8C050)
+    stamp(mut out, 6, shield)
+
+    let plate = Grid.new()
+    plate.oval(1, 2, 5, 5, 0xA8B4C4)
+    plate.oval(10, 2, 5, 5, 0xA8B4C4)
+    plate.block(3, 3, 10, 8, 0xB8C4D4)
+    plate.block(4, 11, 8, 3, 0x8C98A8)
+    plate.oval(6, 1, 4, 4, 0x282C34)
+    plate.block(7, 5, 2, 7, 0xDCE4F0)
+    stamp(mut out, 7, plate)
+
+    let helm = Grid.new()
+    helm.oval(2, 1, 12, 12, 0xB0BCCC)
+    helm.block(2, 7, 12, 7, 0xA0ACBC)
+    helm.block(4, 7, 8, 2, 0x101418)
+    helm.block(7, 2, 2, 12, 0xDCE4F0)
+    for x in [4i32, 10] { helm.block(x, 11, 2, 2, 0x303840) }
+    stamp(mut out, 8, helm)
+
+    let ring = Grid.new()
+    ring.oval(2, 4, 12, 11, 0xF0C040)
+    ring.oval(4, 6, 8, 7, CLEAR)
+    ring.oval(5, 1, 6, 5, 0xE02850)
+    ring.dot(6, 2, 0xFFC0D0)
+    stamp(mut out, 9, ring)
+
+    let amulet = Grid.new()
+    amulet.line(2, 0, 7, 6, 0xD8DCE8)
+    amulet.line(13, 0, 8, 6, 0xD8DCE8)
+    amulet.oval(3, 5, 10, 10, 0xD0D8E8)
+    amulet.oval(5, 7, 6, 6, 0x38A0FF)
+    amulet.dot(6, 8, 0xE0F8FF)
+    stamp(mut out, 10, amulet)
+
+    let wand = Grid.new()
+    wand.line(2, 14, 11, 5, 0x8A5A2C)
+    wand.line(3, 14, 12, 5, 0xB07838)
+    wand.oval(10, 1, 5, 5, 0xA060FF)
+    wand.dot(8, 2, 0xF0D8FF)
+    wand.dot(14, 8, 0xF0D8FF)
+    stamp(mut out, 11, wand)
+
+    let staff = Grid.new()
+    staff.line(3, 15, 9, 4, 0x7A5028)
+    staff.line(4, 15, 10, 4, 0x9A6C38)
+    staff.oval(7, 0, 8, 8, 0x8A5E30)
+    staff.oval(9, 2, 4, 4, 0x40A8FF)
+    stamp(mut out, 12, staff)
+
+    let food = Grid.new()
+    food.oval(1, 4, 12, 9, 0xA86830)
+    food.oval(3, 5, 6, 3, 0xD09450)
+    for x in [4i32, 7, 10] { food.line(x, 5, x - 1, 7, 0x704018) }
+    for i in 0..5i32 { food.block(9, 10 + i, 2 + i, 1, 0xF0C840) }
+    stamp(mut out, 13, food)
+
+    let torch = Grid.new()
+    torch.line(4, 15, 8, 7, 0x7A5028)
+    torch.line(5, 15, 9, 7, 0x9A6C38)
+    torch.oval(6, 0, 8, 10, 0xF06010)
+    torch.oval(8, 3, 4, 6, 0xFFD040)
+    torch.dot(10, 6, 0xFFFFE0)
+    stamp(mut out, 14, torch)
+
+    let coins = Grid.new()
+    for spot in [(1i32, 9i32), (6, 10), (10, 8), (3, 6), (7, 5)] {
+        coins.oval(spot.0, spot.1, 6, 5, 0xB07C18)
+        coins.oval(spot.0, spot.1, 6, 4, 0xF4C838)
+        coins.dot(spot.0 + 2, spot.1 + 1, 0xFFF4B0)
+    }
+    stamp(mut out, 15, coins)
+    out
+}

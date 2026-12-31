@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_2d
+
+/// Atlases are square: 4x4 tiles of 64x64 pixels.
+pub const ATLAS_PX: i32 = 256
+pub const TILE_PX: i32 = 64
+/// Bytes in one raw RGBA8 atlas.
+pub const ATLAS_BYTES: u64 = 262144
+
+/// The three raw RGBA8 atlases. `loaded` is true for real assets and false for the procedural
+/// fallback; both can be drawn.
+pub struct TileAtlas {
+    pub terrain: Vec<u8>
+    pub entities: Vec<u8>
+    pub items: Vec<u8>
+    pub loaded: bool
+}
+
+/// Uses the baked atlases, or the procedural ones when any buffer has the wrong size.
+pub fn atlas_from_raw(move terrain: Vec<u8>, move entities: Vec<u8>, move items: Vec<u8>) -> TileAtlas {
+    if terrain.len() != ATLAS_BYTES || entities.len() != ATLAS_BYTES || items.len() != ATLAS_BYTES {
+        return atlas_procedural_fallback()
+    }
+    TileAtlas { terrain, entities, items, loaded: true }
+}
+
+/// Pixel art drawn in memory, for when the asset files are missing.
+pub fn atlas_procedural_fallback() -> TileAtlas {
+    TileAtlas {
+        terrain: fallback_terrain()
+        entities: fallback_entities()
+        items: fallback_items()
+        loaded: false
+    }
+}
+
+// ----------------------------------------------------------------- terrain
+
+/// The terrain tile for a map square, ignoring any door, stair or trap on it.
+pub fn terrain_tile_index(tile: umoria_core.Tile, is_town: bool) -> u32 {
+    if is_town { return if tile.is_open() { 7 } else { 0 } }
+    match tile.feature_id {
+        umoria_core.TILE_LIGHT_FLOOR => 4,
+        umoria_core.TILE_DARK_FLOOR => 5,
+        umoria_core.TILE_CORR_FLOOR | umoria_core.TILE_BLOCKED_FLOOR => 6,
+        umoria_core.TILE_QUARTZ_WALL => 1,
+        umoria_core.TILE_MAGMA_WALL => 2,
+        umoria_core.TILE_BOUNDARY_WALL | umoria_core.TILE_NULL_WALL => 3,
+        _ => 0,
+    }
+}
+
+// ------------------------------------------------------------------- items
+
+/// Which atlas an index from `item_icon_index` belongs to.
+@derive(Copy, Eq)
+pub enum AtlasKind { Terrain, Entities, Items }
+
+/// The atlas holding the picture for an item. Terrain pictures fill their whole tile, except
+/// for pottery shards (`TV_MISC`), which are drawn small like any other item.
+pub fn item_icon_atlas(tval: u8, sval: u8) -> AtlasKind {
+    if tval >= umoria_core.TV_INVIS_TRAP { return .Terrain }
+    if tval == umoria_core.TV_CHEST { return .Entities }
+    if tval != umoria_core.TV_MISC { return .Items }
+    match sval {
+        4 | 13 => .Items,
+        5 => .Terrain,
+        _ => .Entities,
+    }
+}
+
+/// The picture for an item, as an index into the atlas named by `item_icon_atlas`.
+/// Undiscovered things look like what the player believes is there: a secret door is granite
+/// and a hidden trap is floor.
+pub fn item_icon_index(tval: u8, sval: u8) -> u32 {
+    match tval {
+        // Skeletons and bones, except the bottle, the pottery shards and the broken stick.
+        umoria_core.TV_MISC => match sval {
+            4 => 0,
+            5 => 14,
+            13 => 12,
+            _ => 3,
+        },
+        umoria_core.TV_CHEST => 15,
+        umoria_core.TV_SLING_AMMO | umoria_core.TV_BOLT | umoria_core.TV_ARROW | umoria_core.TV_BOW => 5,
+        umoria_core.TV_SPIKE | umoria_core.TV_SWORD => 3,
+        umoria_core.TV_LIGHT => 14,
+        umoria_core.TV_HAFTED | umoria_core.TV_POLEARM | umoria_core.TV_DIGGING => 4,
+        umoria_core.TV_BOOTS | umoria_core.TV_GLOVES | umoria_core.TV_CLOAK => 7,
+        umoria_core.TV_HARD_ARMOR | umoria_core.TV_SOFT_ARMOR => 7,
+        umoria_core.TV_HELM => 8,
+        umoria_core.TV_SHIELD => 6,
+        umoria_core.TV_AMULET => 10,
+        umoria_core.TV_RING => 9,
+        umoria_core.TV_STAFF => 12,
+        umoria_core.TV_WAND => 11,
+        umoria_core.TV_SCROLL1 | umoria_core.TV_SCROLL2 => 2,
+        umoria_core.TV_MAGIC_BOOK | umoria_core.TV_PRAYER_BOOK => 2,
+        umoria_core.TV_POTION1 | umoria_core.TV_FLASK => 0,
+        umoria_core.TV_POTION2 => 1,
+        umoria_core.TV_FOOD => 13,
+        umoria_core.TV_GOLD => 15,
+        umoria_core.TV_INVIS_TRAP => 5,
+        // Runes (teleport, summon, warding) glow; falling rock is a rock pile.
+        umoria_core.TV_VIS_TRAP => match sval {
+            8 | 11 | 99 => 15,
+            6 | 9 => 14,
+            _ => 13,
+        },
+        umoria_core.TV_RUBBLE => 14,
+        umoria_core.TV_OPEN_DOOR => 9,
+        umoria_core.TV_CLOSED_DOOR => 8,
+        umoria_core.TV_UP_STAIR => 10,
+        umoria_core.TV_DOWN_STAIR => 11,
+        umoria_core.TV_SECRET_DOOR => 0,
+        umoria_core.TV_STORE_DOOR => 12,
+        _ => 2,
+    }
+}
+
+// ---------------------------------------------------------------- monsters
+
+/// The sprite for a creature, from its UMoria letter and its template id. The id only refines
+/// letters that cover several kinds of creature.
+pub fn monster_sprite_index(sprite: u8, creature_id: u16) -> u32 {
+    match creature_id {
+        277 => return 13,
+        278 => return 14,
+        _ => {}
+    }
+    match sprite {
+        '@' => 0,
+        'B' => 14,
+        'o' => 1,
+        'H' | 'y' => 2,
+        's' | 'M' => 3,
+        // Kobolds, and the other small reptiles and imps.
+        'k' | 'n' | 'q' | 'R' => 4,
+        'r' | 'b' | 'h' => 5,
+        'T' | 'P' | 'U' | 'X' | 'Y' | 'g' => 6,
+        'S' | 'A' | 'K' | 'a' | 'c' | 'F' | 'l' => 7,
+        // The jackal is the only `j`; `t` is townsfolk except for the four ticks.
+        'j' => if creature_id == 58 { 5 } else { 8 },
+        't' => match creature_id {
+            106 | 146 | 198 | 204 => 7,
+            _ => 12,
+        },
+        'J' | 'm' | 'O' | 'C' | 'Q' | 'w' | 'i' | 'e' | 'f' | ',' => 8,
+        'D' | 'd' => 9,
+        'G' | 'W' | 'L' | 'z' | 'E' => 10,
+        'V' => 11,
+        // Novice Priest and Mage, Priest, Magic User, Mage, Necromancer, Sorcerer.
+        'p' => match creature_id {
+            24 | 25 | 121 | 131 | 213 | 246 | 266 => 11,
+            _ => 12,
+        },
+        '$' | '&' => 15,
+        _ => 2,
+    }
+}

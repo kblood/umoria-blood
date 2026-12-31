@@ -1,0 +1,416 @@
+/// A dungeon hall from UMoria in Blood, exported as a Bloodshot scene.
+///
+/// One scene unit is one dungeon tile. North is -z. Try `--still hall.png --size 1280x720`.
+namespace umoria_dungeon
+
+// 50 ft (L1), turn 0. Adventurer at (92, 33), facing N.
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn p(radius: f32, height: f32) -> bloodshot.Profile3D { bloodshot.profile3d(radius, height) }
+
+/// The corner of a tile.
+priv fn corner(c: [i32; 2]) -> bloodshot.Transform3D {
+    bloodshot.Transform3D.at(v(c[0].to_f32(), 0.0, c[1].to_f32()))
+}
+
+/// The middle of a tile, turned by quarter turns.
+priv fn middle(c: [i32; 3]) -> bloodshot.Transform3D {
+    bloodshot.Transform3D.at(v(c[0].to_f32() + 0.5, 0.0, c[1].to_f32() + 0.5)).yaw(c[2].to_f32() * std.f32.PI * 0.5)
+}
+
+@derive(Copy)
+priv enum Shape { Biped, Beast, Slime, Shade, Drake, Flask, Scroll, Blade, Staff, Trinket, Chest, Coins, Rune }
+
+/// A monster or an object standing on the floor. `size` scales it, `glow` is its own light.
+@derive(Copy)
+priv struct Prop { shape: Shape, x: f32, z: f32, size: f32, tint: bloodshot.V3, glow: f32 }
+
+// The map: tile x and z, and quarter turns for whatever has a front.
+priv const GRANITE: [[i32; 2]; 1] = [
+    [92, 31]
+]
+priv const MAGMA: [[i32; 2]; 5] = [
+    [91, 32], [93, 32], [91, 33], [93, 33], [92, 34]
+]
+priv const CORRIDOR_FLOOR: [[i32; 2]; 2] = [
+    [92, 32], [92, 33]
+]
+priv const STAIRS_UP: [[i32; 3]; 1] = [
+    [92, 33, 2]
+]
+
+/// A one tile block with the whole texture on every face.
+priv fn block(lo_y: f32, hi_y: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box_unit_uv(v(0.0, lo_y, 0.0), v(1.0, hi_y, 1.0))
+    m
+}
+
+/// Molten cracks standing a hair proud of a wall block.
+priv fn veins() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let e: f32 = 0.006
+    for k in 0..5 {
+        let f = k.to_f32()
+        let a = 0.08 + f * 0.19
+        let y = 0.14 + f * 0.16
+        m.push_box(v(a, y, -e), v(a + 0.21, y + 0.022, 1.0 + e), 1.0)
+        m.push_box(v(a + 0.19, y, -e), v(a + 0.212, y + 0.18, 1.0 + e), 1.0)
+        m.push_box(v(-e, y, 1.0 - a - 0.21), v(1.0 + e, y + 0.022, 1.0 - a), 1.0)
+        m.push_box(v(-e, y, 1.0 - a - 0.21), v(1.0 + e, y + 0.18, 1.0 - a - 0.188), 1.0)
+    }
+    m
+}
+
+/// Crystals growing from every side of a quartz block.
+priv fn crystals() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let shard = bloodshot.Mesh3D.lathe([p(0.0, 0.0), p(0.055, 0.0), p(0.045, 0.16), p(0.0, 0.24)], 6)
+    for side in 0..4 {
+        let face = bloodshot.Transform3D.at(v(0.5, 0.0, 0.5)).yaw(side.to_f32() * std.f32.PI * 0.5)
+        for k in 0..5 {
+            let f = k.to_f32()
+            let root = face.point(v(-0.32 + f * 0.16, 0.24 + 0.13 * ((k * 3) % 5).to_f32(), 0.47))
+            let out = face.vector(v(0.35 - f * 0.17, 0.5, 0.8))
+            m.push_mesh(shard, bloodshot.Transform3D.align_y(root, out))
+        }
+    }
+    m
+}
+
+/// Courses of stone in a running bond, as an sRGB texture.
+priv fn masonry(mut g: bloodshot.Geometry3D, courses: u32, light: f32) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let size: u32 = 128
+    let px: Vec<u8> = []
+    let tall = size / courses
+    for y in 0..size {
+        let row = y / tall
+        for x in 0..size {
+            let along = (x + (row % 2) * tall) % size
+            let stone = along / (tall * 2)
+            let joint = y % tall < 2 || along % (tall * 2) < 2
+            // One shade per stone plus fine grain.
+            let h = (row * 7 + stone * 13) % 11
+            let grain = (x * 37 + y * 101 + (x * y) % 29) % 17
+            let k = if joint { 0.30 } else { 0.72 + h.to_f32() * 0.016 + grain.to_f32() * 0.006 }
+            let c = (std.f32.min(k * light, 1.0) * 255.0).to_u32()
+            px.push(c.to_u8())
+            px.push((c * 24 / 25).to_u8())
+            px.push((c * 22 / 25).to_u8())
+            px.push(255)
+        }
+    }
+    g.image(size, size, px)?
+}
+
+// Creatures and objects stand on y = 0 and are one unit tall unless noted.
+
+priv fn biped() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D.lathe([
+        p(0.0, 0.40), p(0.13, 0.41), p(0.12, 0.52), p(0.17, 0.72), p(0.13, 0.78), p(0.0, 0.80)
+    ], 24)
+    m.push_mesh(bloodshot.Mesh3D.sphere(0.105, 12), bloodshot.Transform3D.at(v(0.0, 0.89, 0.0)))
+    let limb = bloodshot.Mesh3D.lathe([p(0.0, 0.0), p(0.055, 0.02), p(0.06, 0.40), p(0.0, 0.44)], 12)
+    for side in [-1.0f32, 1.0] {
+        m.push_mesh(limb, bloodshot.Transform3D.at(v(side * 0.075, 0.0, 0.0)))
+        m.push_mesh(limb, bloodshot.Transform3D.at(v(side * 0.21, 0.34, 0.03)).scaled(0.8, 0.95, 0.8))
+    }
+    m
+}
+
+priv fn beast() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let ball = bloodshot.Mesh3D.sphere(0.5, 14)
+    m.push_mesh(ball, bloodshot.Transform3D.at(v(0.0, 0.42, -0.08)).scaled(0.62, 0.52, 0.95))
+    m.push_mesh(ball, bloodshot.Transform3D.at(v(0.0, 0.42, 0.42)).scaled(0.36, 0.34, 0.42))
+    let leg = bloodshot.Mesh3D.lathe([p(0.0, 0.0), p(0.05, 0.02), p(0.06, 0.36), p(0.0, 0.40)], 10)
+    for side in [-1.0f32, 1.0] {
+        for k in 0..3 { m.push_mesh(leg, bloodshot.Transform3D.at(v(side * 0.27, 0.0, -0.32 + k.to_f32() * 0.28))) }
+    }
+    m
+}
+
+priv fn slime() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.56, 0.0), p(0.60, 0.08), p(0.44, 0.24), p(0.34, 0.52), p(0.20, 0.78), p(0.0, 0.86)
+    ], 32)
+}
+
+/// A robed or ghostly figure.
+priv fn shade() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D.lathe([
+        p(0.0, 0.03), p(0.24, 0.03), p(0.18, 0.30), p(0.13, 0.55), p(0.21, 0.72), p(0.10, 0.80), p(0.0, 0.81)
+    ], 28)
+    m.push_mesh(bloodshot.Mesh3D.sphere(0.11, 12), bloodshot.Transform3D.at(v(0.0, 0.88, 0.0)))
+    m
+}
+
+/// A winged body for dragons and the Balrog.
+priv fn drake() -> bloodshot.Mesh3D {
+    let m = biped()
+    for side in [-1.0f32, 1.0] {
+        let root = v(side * 0.10, 0.70, -0.08)
+        let wing = [root, v(side * 0.34, 1.0, -0.16), v(side * 0.58, 0.62, -0.20), v(side * 0.24, 0.42, -0.12)]
+        m.push_quad(wing, bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+        m.push_quad([wing[3], wing[2], wing[1], wing[0]], bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+        let horn = bloodshot.Mesh3D.lathe([p(0.0, 0.0), p(0.03, 0.0), p(0.0, 0.16)], 8)
+        m.push_mesh(horn, bloodshot.Transform3D.align_y(v(side * 0.06, 0.95, 0.0), v(side * 0.5, 0.8, 0.1)))
+    }
+    m
+}
+
+priv fn flask() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.07, 0.0), p(0.105, 0.02), p(0.130, 0.055), p(0.140, 0.10), p(0.132, 0.145)
+        p(0.108, 0.185), p(0.072, 0.215), p(0.045, 0.24), p(0.040, 0.31), p(0.056, 0.32), p(0.056, 0.335), p(0.0, 0.34)
+    ], 48)
+}
+
+priv fn scroll() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let roll = bloodshot.Mesh3D.lathe([p(0.0, -0.17), p(0.05, -0.17), p(0.05, 0.17), p(0.0, 0.17)], 20)
+    m.push_mesh(roll, bloodshot.Transform3D.align_y(v(0.0, 0.05, 0.0), v(1.0, 0.0, 0.35)))
+    m
+}
+
+priv fn blade() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box(v(-0.03, 0.02, -0.12), v(0.03, 0.035, 0.34), 1.0)
+    m.push_box(v(-0.10, 0.012, -0.15), v(0.10, 0.045, -0.12), 1.0)
+    m.push_box(v(-0.02, 0.012, -0.30), v(0.02, 0.045, -0.15), 1.0)
+    m
+}
+
+priv fn staff() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let rod = bloodshot.Mesh3D.lathe([p(0.0, 0.0), p(0.025, 0.0), p(0.03, 0.56), p(0.0, 0.58)], 14)
+    m.push_mesh(rod, bloodshot.Transform3D.align_y(v(-0.24, 0.03, 0.10), v(1.0, 0.0, -0.4)))
+    m.push_mesh(bloodshot.Mesh3D.sphere(0.055, 10), bloodshot.Transform3D.at(v(0.30, 0.055, -0.12)))
+    m
+}
+
+priv fn trinket() -> bloodshot.Mesh3D { bloodshot.Mesh3D.ring(0.06, 0.09, 0.04, 0.008, 40) }
+
+priv fn chest() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box(v(-0.21, 0.0, -0.14), v(0.21, 0.19, 0.14), 1.0)
+    m.push_box(v(-0.23, 0.20, -0.16), v(0.23, 0.30, 0.16), 1.0)
+    m
+}
+
+priv fn coins() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let coin = bloodshot.Mesh3D.lathe([p(0.0, 0.0), p(0.05, 0.0), p(0.05, 0.012), p(0.0, 0.012)], 18)
+    for k in 0..28 {
+        let a = k.to_f32() * 2.4
+        let r = 0.034 * std.f32.sqrt(k.to_f32())
+        m.push_mesh(coin, bloodshot.Transform3D.at(v(r * std.f32.cos(a), 0.11 - r * 0.6, r * std.f32.sin(a))))
+    }
+    m
+}
+
+/// A glowing ring on the floor that marks a trap.
+priv fn rune() -> bloodshot.Mesh3D { bloodshot.Mesh3D.ring(0.28, 0.33, 0.012, 0.003, 48) }
+
+priv fn plank_door() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box(v(-0.5, 0.0, -0.06), v(0.5, 1.0, 0.06), 1.0)
+    m
+}
+
+priv fn open_door() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box(v(-0.48, 0.0, -0.42), v(-0.4, 0.92, 0.46), 1.0)
+    m.push_box(v(-0.5, 0.92, -0.08), v(0.5, 1.0, 0.08), 1.0)
+    m
+}
+
+priv fn stairs_up() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box(v(-0.42, 0.0, 0.26), v(0.42, 0.16, 0.46), 1.0)
+    m.push_box(v(-0.42, 0.0, 0.07), v(0.42, 0.34, 0.26), 1.0)
+    m.push_box(v(-0.42, 0.0, -0.12), v(0.42, 0.52, 0.07), 1.0)
+    m.push_box(v(-0.42, 0.0, -0.31), v(0.42, 0.7, -0.12), 1.0)
+    m.push_box(v(-0.42, 0.0, -0.5), v(0.42, 0.88, -0.31), 1.0)
+    m
+}
+
+priv fn stairs_down() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box(v(-0.44, -1.2, 0.3), v(0.44, -0.16, 0.5), 1.0)
+    m.push_box(v(-0.44, -1.2, 0.1), v(0.44, -0.36, 0.3), 1.0)
+    m.push_box(v(-0.44, -1.2, -0.1), v(0.44, -0.56, 0.1), 1.0)
+    m.push_box(v(-0.44, -1.2, -0.3), v(0.44, -0.76, -0.1), 1.0)
+    m.push_box(v(-0.44, -1.2, -0.44), v(0.44, -0.96, -0.3), 1.0)
+    m.push_box(v(-0.5, -1.2, -0.5), v(-0.44, 0.0, 0.5), 1.0)
+    m.push_box(v(0.44, -1.2, -0.5), v(0.5, 0.0, 0.5), 1.0)
+    m.push_box(v(-0.44, -1.2, -0.5), v(0.44, 0.0, -0.44), 1.0)
+    m.push_box(v(-0.5, -1.3, -0.5), v(0.5, -1.2, 0.5), 1.0)
+    m
+}
+
+priv fn rubble_heap() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box(v(-0.4, 0.0, -0.3), v(0.1, 0.34, 0.24), 1.0)
+    m.push_box(v(-0.06, 0.0, -0.4), v(0.4, 0.26, 0.04), 1.0)
+    m.push_box(v(0.02, 0.0, 0.02), v(0.36, 0.2, 0.4), 1.0)
+    m.push_box(v(-0.24, 0.3, -0.24), v(0.16, 0.54, 0.12), 1.0)
+    m.push_box(v(-0.42, 0.0, 0.22), v(-0.1, 0.14, 0.44), 1.0)
+    m
+}
+
+/// The player's eye, looking N.
+priv const EYE: bloodshot.V3 = bloodshot.V3 { x: 92.5, y: 0.55, z: 33.5 }
+priv const AIM: bloodshot.V3 = bloodshot.V3 { x: 92.5, y: 0.52, z: 32.5 }
+priv const FOV_Y_DEG: f32 = 40.7
+
+@derive(Copy)
+pub struct Hall {
+    priv wall: bloodshot.MeshId
+    priv floor: bloodshot.MeshId
+    priv ceiling: bloodshot.MeshId
+    priv veins: bloodshot.MeshId
+    priv crystals: bloodshot.MeshId
+    priv door: bloodshot.MeshId
+    priv open_door: bloodshot.MeshId
+    priv stairs_up: bloodshot.MeshId
+    priv stairs_down: bloodshot.MeshId
+    priv rubble: bloodshot.MeshId
+    priv biped: bloodshot.MeshId
+    priv beast: bloodshot.MeshId
+    priv slime: bloodshot.MeshId
+    priv shade: bloodshot.MeshId
+    priv drake: bloodshot.MeshId
+    priv flask: bloodshot.MeshId
+    priv scroll: bloodshot.MeshId
+    priv blade: bloodshot.MeshId
+    priv staff: bloodshot.MeshId
+    priv trinket: bloodshot.MeshId
+    priv chest: bloodshot.MeshId
+    priv coins: bloodshot.MeshId
+    priv rune: bloodshot.MeshId
+    /// Lights are placed on a unit panel.
+    priv panel: bloodshot.MeshId
+    priv ashlar: bloodshot.Map3D
+    priv paving: bloodshot.Map3D
+}
+
+/// Turns a creature or object to face the camera and gives it a fitting finish.
+priv fn place(hall: Hall, mut s: bloodshot.Scene3D, item: Prop) {
+    let to_eye = std.f32.atan2(EYE.x - item.x, EYE.z - item.z)
+    let pose = bloodshot.Transform3D.at(v(item.x, 0.0, item.z)).yaw(to_eye).scaled(item.size, item.size, item.size)
+    let skin = bloodshot.Material3D { albedo: item.tint, roughness: 0.62, emission: item.tint.mul(item.glow) }
+    let metal = bloodshot.Material3D { albedo: item.tint, metallic: 1.0, roughness: 0.28, emission: item.tint.mul(item.glow) }
+    let glazed = bloodshot.Material3D { clearcoat: 0.9, coat_roughness: 0.08, ..skin.clone() }
+    match item.shape {
+        .Biped => s.instance(hall.biped, pose, skin)
+        .Beast => s.instance(hall.beast, pose, skin)
+        .Slime => s.instance(hall.slime, pose, glazed)
+        .Shade => s.instance(hall.shade, pose, skin)
+        .Drake => s.instance(hall.drake, pose, skin)
+        .Flask => s.instance(hall.flask, pose, glazed)
+        .Scroll => s.instance(hall.scroll, pose, skin)
+        .Blade => s.instance(hall.blade, pose, metal)
+        .Staff => s.instance(hall.staff, pose, skin)
+        .Trinket => s.instance(hall.trinket, pose, metal)
+        .Chest => s.instance(hall.chest, pose, skin)
+        .Coins => s.instance(hall.coins, pose, metal)
+        .Rune => s.instance(hall.rune, pose, skin)
+    }
+}
+
+priv fn expose(hall: Hall, mut s: bloodshot.Scene3D) {
+    let camera = bloodshot.Camera3D { eye: EYE, target: AIM, fov_y_deg: FOV_Y_DEG, focus_distance: 4.0 }
+    s.begin(camera, bloodshot.Trace3D {
+        spp: 96u32, bounces: 6u32, denoise_passes: 4u32
+        environment: v(0.001, 0.001, 0.002), exposure: 1.0
+    })
+
+    let granite = bloodshot.Material3D { albedo: v(0.62, 0.58, 0.52), roughness: 0.86, albedo_map: hall.ashlar }
+    let quartz = bloodshot.Material3D { albedo: v(0.66, 0.68, 0.72), roughness: 0.60, albedo_map: hall.ashlar }
+    let crystal = bloodshot.Material3D { albedo: v(0.82, 0.66, 0.80), roughness: 0.16, clearcoat: 0.8, coat_roughness: 0.05 }
+    let basalt = bloodshot.Material3D { albedo: v(0.20, 0.13, 0.11), roughness: 0.78, albedo_map: hall.ashlar }
+    let magma = bloodshot.Material3D { albedo: v(0.9, 0.3, 0.05), roughness: 0.5, emission: v(9.0, 2.2, 0.25) }
+    let obsidian = bloodshot.Material3D { albedo: v(0.05, 0.045, 0.07), roughness: 0.18, clearcoat: 0.6, albedo_map: hall.ashlar }
+    let flagstone = bloodshot.Material3D { albedo: v(0.66, 0.60, 0.50), roughness: 0.74, albedo_map: hall.paving }
+    let dark_stone = bloodshot.Material3D { albedo: v(0.34, 0.31, 0.27), roughness: 0.82, albedo_map: hall.paving }
+    let dark_stone_plain = bloodshot.Material3D { albedo: v(0.16, 0.145, 0.125), roughness: 0.90 }
+    let cobble = bloodshot.Material3D { albedo: v(0.52, 0.45, 0.36), roughness: 0.78, albedo_map: hall.ashlar }
+    let wood = bloodshot.Material3D { albedo: v(0.20, 0.095, 0.040), roughness: 0.58 }
+    let painted_wood = bloodshot.Material3D { albedo: v(0.30, 0.13, 0.035), roughness: 0.42, clearcoat: 0.4 }
+
+    for c in GRANITE { s.instance(hall.wall, corner(c), granite) }
+    for c in MAGMA { s.instance(hall.wall, corner(c), basalt) }
+    for c in MAGMA { s.instance(hall.veins, corner(c), magma) }
+    for c in CORRIDOR_FLOOR { s.instance(hall.floor, corner(c), cobble) }
+    for c in STAIRS_UP { s.instance(hall.stairs_up, middle(c), flagstone) }
+
+    // Slabs over the rooms, and one vault that keeps out the light above everything known.
+    for c in CORRIDOR_FLOOR { s.instance(hall.ceiling, corner(c), dark_stone) }
+    s.instance(hall.ceiling, bloodshot.Transform3D.at(v(91.0, 0.02, 31.0)).scaled(3.0, 1.0, 4.0), dark_stone_plain)
+
+    // The player's torch.
+    s.point_light(hall.panel, bloodshot.PointLight3D {
+        position: v(92.28, 0.62, 33.38), intensity: v(24.215687, 15.013725, 7.9427447), softening2: 1.6, radius: 0.05
+    })
+
+    // Heat from the nearest magma veins.
+    s.point_light(hall.panel, bloodshot.PointLight3D {
+        position: v(92.12, 0.45, 33.5), intensity: v(1.8, 0.48, 0.07), softening2: 0.05, radius: 0.08
+    })
+    s.point_light(hall.panel, bloodshot.PointLight3D {
+        position: v(92.88, 0.45, 33.5), intensity: v(1.8, 0.48, 0.07), softening2: 0.05, radius: 0.08
+    })
+    s.point_light(hall.panel, bloodshot.PointLight3D {
+        position: v(92.5, 0.45, 33.88), intensity: v(1.8, 0.48, 0.07), softening2: 0.05, radius: 0.08
+    })
+    s.point_light(hall.panel, bloodshot.PointLight3D {
+        position: v(92.12, 0.45, 32.5), intensity: v(1.8, 0.48, 0.07), softening2: 0.05, radius: 0.08
+    })
+    s.point_light(hall.panel, bloodshot.PointLight3D {
+        position: v(92.88, 0.45, 32.5), intensity: v(1.8, 0.48, 0.07), softening2: 0.05, radius: 0.08
+    })
+}
+
+impl bloodshot.Painter for Hall {
+    fn draw(r: Hall, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("dungeon", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            expose(r, mut stage.scene3d)
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.04, bloom_threshold: 1.2, bloom_intensity: 0.06
+                bloom_radius_px: 20.0, vignette: 0.22
+            })
+        }
+    }
+}
+
+pub fn dungeon_scene() -> bloodshot.Scene<Hall> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let ashlar = masonry(mut g, 4, 1.0)?
+    let paving = masonry(mut g, 2, 1.0)?
+    let hall = Hall {
+        wall: g.add(block(0.0, 1.0)), floor: g.add(block(-0.1, 0.0)), ceiling: g.add(block(1.0, 1.1))
+        veins: g.add(veins()), crystals: g.add(crystals())
+        door: g.add(plank_door()), open_door: g.add(open_door())
+        stairs_up: g.add(stairs_up()), stairs_down: g.add(stairs_down()), rubble: g.add(rubble_heap())
+        biped: g.add(biped()), beast: g.add(beast()), slime: g.add(slime()), shade: g.add(shade()), drake: g.add(drake())
+        flask: g.add(flask()), scroll: g.add(scroll()), blade: g.add(blade()), staff: g.add(staff())
+        trinket: g.add(trinket()), chest: g.add(chest()), coins: g.add(coins()), rune: g.add(rune())
+        panel: g.add(bloodshot.Mesh3D.panel()), ashlar, paving
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Dungeon")
+    seq.seek(bloodshot.ms(1000))
+    bloodshot.Scene<Hall> {
+        title: "The Dungeons of Moria", duration_ns: bloodshot.ms(1000), rig: move hall, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(dungeon_scene()?) } catch {
+            e => { std.sys.Stdio.eprintln("Dungeon: ${e.detail}"); 1u8 }
+        }
+    }
+}

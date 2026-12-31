@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_core
+
+test "the same seed gives the same stream" {
+    let a = Rng.new(42)
+    let b = Rng.new(42)
+    for _ in 0..1000 {
+        assert a.next_u64() == b.next_u64()
+    }
+    let c = Rng.new(43)
+    assert a.next_u64() != c.next_u64()
+}
+
+test "a saved rng resumes where it left off" {
+    let a = Rng.new(7)
+    for _ in 0..10 {
+        let _ = a.next_u64()
+    }
+    let saved = a
+    let want = a.random_number(1000000)
+    assert saved.random_number(1000000) == want
+    assert saved == a
+}
+
+test "random_number covers exactly 1..=max" {
+    let r = Rng.new(1)
+    let seen: Vec<u64> = Vec.filled(7, 0)
+    for _ in 0..6000 {
+        let n = r.random_number(6)
+        assert n >= 1 && n <= 6
+        seen[n.to_u64()] += 1
+    }
+    for face in 1..7 {
+        assert seen[face] > 800 && seen[face] < 1200
+    }
+}
+
+test "random_number and rand_int edge cases" {
+    let r = Rng.new(9)
+    let before = r
+    assert r.random_number(0) == 0
+    assert r.random_number(-5) == 0
+    assert r.rand_int(0) == 0
+    assert r == before
+    assert r.random_number(1) == 1
+    let top = r.random_number(std.i32.MAX)
+    assert top >= 1
+    for _ in 0..1000 {
+        assert r.rand_int(3) < 3
+    }
+}
+
+test "dice_roll reaches both ends of its range" {
+    let r = Rng.new(5)
+    let d = Dice.new(2, 6)
+    let low = 99
+    let high = 0
+    for _ in 0..2000 {
+        let n = r.dice_roll(d)
+        if n < low { low = n }
+        if n > high { high = n }
+    }
+    assert low == 2
+    assert high == d.max_roll()
+    assert r.dice_roll(Dice.new(0, 6)) == 0
+    assert r.dice_roll(Dice.new(3, 0)) == 0
+    assert Dice.new(255, 255).max_roll() == 65025
+}
+
+test "normal_dist has the requested mean and spread" {
+    let r = Rng.new(11)
+    let n: i32 = 20000
+    let sum: i32 = 0
+    let squares: i32 = 0
+    for _ in 0..20000 {
+        let v = r.normal_dist(100, 10)
+        assert v >= 50 && v <= 150
+        sum += v - 100
+        squares += (v - 100) * (v - 100)
+    }
+    let mean = sum.to_f64() / n.to_f64()
+    let variance = squares.to_f64() / n.to_f64()
+    assert mean > -0.5 && mean < 0.5
+    assert variance > 90.0 && variance < 110.0
+    assert r.normal_dist(7, 0) == 7
+}
+
+test "normal table lookup matches UMoria's search" {
+    assert normal_index(1) == 0
+    assert normal_index(206) == 0
+    assert normal_index(207) == 1
+    // Repeated table values: the original search does not land on the first one.
+    assert normal_index(32760) == 234
+    assert normal_index(32761) == 236
+    assert normal_index(32764) == 244
+    assert normal_index(32765) == 248
+    assert normal_index(32766) == 252
+}
+
+test "directions follow the keypad" {
+    let origin = Coord.new(10, 10)
+    assert origin.step(.N) == Coord.new(9, 10)
+    assert origin.step(.SE) == Coord.new(11, 11)
+    assert origin.step(.Wait) == origin
+    assert origin.step(.None) == origin
+}
+
+test "turning is consistent" {
+    let d: Dir = .N
+    for _ in 0..8 {
+        assert dir_turn_right(dir_turn_left(d)) == d
+        assert dir_opposite(dir_opposite(d)) == d
+        assert dir_strafe_left(d) == dir_opposite(dir_strafe_right(d))
+        assert dir_delta(d).add(dir_delta(dir_opposite(d))) == Coord.new(0, 0)
+        d = dir_turn_left(d)
+    }
+    let north: Dir = .N
+    assert d == north
+    assert dir_strafe_left(.N) == Dir.W
+    assert dir_strafe_right(.N) == Dir.E
+    assert dir_opposite(.Wait) == Dir.Wait
+    assert dir_turn_left(.None) == Dir.None
+}
+
+test "distance matches coordDistanceBetween" {
+    let o = Coord.new(0, 0)
+    assert o.distance(Coord.new(0, 5)) == 5
+    assert o.distance(Coord.new(-4, 4)) == 6
+    assert Coord.new(3, 10).distance(o) == 11
+}
+
+test "dungeon bounds and indexing" {
+    let d = Dungeon.new(22, 66, 0)
+    assert d.tiles.len() == 1452
+    assert d.tile_idx(Coord.new(0, 0)) == 0
+    assert d.tile_idx(Coord.new(1, 0)) == 66
+    assert d.tile_idx(Coord.new(21, 65)) == 1451
+    assert d.in_bounds(Coord.new(21, 65))
+    assert !d.in_bounds(Coord.new(22, 0))
+    assert !d.in_bounds(Coord.new(0, 66))
+    assert !d.in_bounds(Coord.new(-1, 0))
+    assert !d.is_interior(Coord.new(21, 5))
+    assert d.is_interior(Coord.new(20, 64))
+}
+
+test "dungeon tiles read back, and outside is boundary wall" {
+    let d = Dungeon.new(22, 66, 3)
+    let c = Coord.new(5, 7)
+    assert d.get_tile(c) == Tile.empty()
+    d.set_tile(c, Tile { creature_id: 300, ..Tile.of_feature(TILE_LIGHT_FLOOR) })
+    assert d.get_tile(c).creature_id == 300
+    assert d.get_tile(c).is_open()
+    assert d.get_tile(Coord.new(7, 5)) == Tile.empty()
+    assert d.get_tile(Coord.new(5, 66)).feature_id == TILE_BOUNDARY_WALL
+    assert d.get_tile(Coord.new(-1, -1)).is_wall()
+    assert !Tile.empty().is_open()
+    assert !Tile.of_feature(TILE_BLOCKED_FLOOR).is_open()
+}
+
+test "a new game starts blank" {
+    let g = GameState.new(1)
+    assert g.player.inventory.len() == PLAYER_INVENTORY_SIZE
+    assert g.player.inventory[EQUIP_AUX].is_empty()
+    assert g.monsters.len() == MON_MIN_INDEX_ID
+    assert g.items.len() == MIN_TREASURE_LIST_ID
+    assert g.screen == UiScreen.Title
+    let ask: Action = .Quaff(.None)
+    g.screen = .ItemPrompt(ask)
+    assert g.screen == UiScreen.ItemPrompt(ask)
+    assert g.screen != UiScreen.ItemPrompt(.Quaff(.Some(3)))
+}
+
+test "items copy their template" {
+    let t = ItemTemplate {
+        id: 30
+        name: "& Dagger"
+        flags: 0
+        tval: TV_SWORD
+        sprite: '|'
+        p1: 0
+        cost: 20
+        sval: 3
+        count: 1
+        weight: 12
+        to_hit: 0
+        to_damage: 0
+        ac: 0
+        to_ac: 0
+        damage: Dice.new(1, 4)
+        level: 0
+    }
+    let i = Item.from_template(t)
+    assert i.name == "& Dagger" && i.damage == t.damage && i.count == 1
+    assert !i.is_empty() && !i.identified
+    assert Item.empty().is_empty()
+}

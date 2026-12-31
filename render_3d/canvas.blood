@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A clipped RGBA8 canvas with the few drawing operations the HUD needs.
+// Colours are packed 0xRRGGBB.
+
+namespace umoria_3d
+
+priv struct Canvas { w: i32, h: i32, px: Vec<u8> }
+
+priv fn new_canvas(w: i32, h: i32) -> Canvas {
+    Canvas { w, h, px: Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 255) }
+}
+
+@inline
+priv fn store_rgb(mut px: Vec<u8>, i: u64, c: u32) {
+    px[i] = ((c >> 16) & 255).to_u8()
+    px[i + 1] = ((c >> 8) & 255).to_u8()
+    px[i + 2] = (c & 255).to_u8()
+}
+
+/// Blends `c` over the pixel at byte `i` with alpha 0..=256.
+@inline
+priv fn blend_rgb(mut px: Vec<u8>, i: u64, c: u32, a: u32) {
+    let k = 256 - a
+    px[i] = ((px[i].to_u32() * k + ((c >> 16) & 255) * a) >> 8).to_u8()
+    px[i + 1] = ((px[i + 1].to_u32() * k + ((c >> 8) & 255) * a) >> 8).to_u8()
+    px[i + 2] = ((px[i + 2].to_u32() * k + (c & 255) * a) >> 8).to_u8()
+}
+
+/// A filled rectangle with alpha 0..=256.
+priv fn fill_rect(mut cv: Canvas, x: i32, y: i32, w: i32, h: i32, c: u32, a: u32) {
+    let x0 = std.num.max(x, 0)
+    let y0 = std.num.max(y, 0)
+    let x1 = std.num.min(x + w, cv.w)
+    let y1 = std.num.min(y + h, cv.h)
+    if x0 >= x1 || y0 >= y1 { return }
+    for yy in y0..y1 {
+        let i = (yy.to_u64() * cv.w.to_u64() + x0.to_u64()) * 4
+        for _ in x0..x1 {
+            if a >= 256 { store_rgb(mut cv.px, i, c) } else { blend_rgb(mut cv.px, i, c, a) }
+            i += 4
+        }
+    }
+}
+
+priv fn frame_rect(mut cv: Canvas, x: i32, y: i32, w: i32, h: i32, c: u32) {
+    fill_rect(mut cv, x, y, w, 1, c, 256)
+    fill_rect(mut cv, x, y + h - 1, w, 1, c, 256)
+    fill_rect(mut cv, x, y, 1, h, c, 256)
+    fill_rect(mut cv, x + w - 1, y, 1, h, c, 256)
+}
+
+/// A translucent panel with a bevelled bronze edge.
+priv fn panel(mut cv: Canvas, x: i32, y: i32, w: i32, h: i32, alpha: u32) {
+    fill_rect(mut cv, x, y, w, h, 0x0E0C10, alpha)
+    frame_rect(mut cv, x, y, w, h, 0x7A5C34)
+    frame_rect(mut cv, x + 1, y + 1, w - 2, h - 2, 0x2C2118)
+}
+
+priv fn text_width(s: str, scale: i32) -> i32 { s.len().to_i32() * GLYPH_W * scale }
+
+/// Draws ASCII text with a one-pixel shadow. Other bytes print as `?`.
+priv fn draw_text(mut cv: Canvas, x: i32, y: i32, s: str, c: u32, scale: i32) {
+    draw_glyphs(mut cv, x + scale, y + scale, s, 0x000000, scale)
+    draw_glyphs(mut cv, x, y, s, c, scale)
+}
+
+priv fn draw_glyphs(mut cv: Canvas, x: i32, y: i32, s: str, c: u32, scale: i32) {
+    let bytes: [u8] = s
+    let gx = x
+    for ch in bytes {
+        if gx >= cv.w { return }
+        if gx > -GLYPH_W * scale && ch != 32 {
+            let g = if ch > 32 && ch < 127 { ch.to_u64() - 32 } else { 31 }
+            for row in 0..GLYPH_H {
+                let bits = FONT_8X13[g * 13 + row.to_u64()]
+                if bits == 0 { continue }
+                for col in 0..GLYPH_W {
+                    if bits & (0x80u8 >> col.to_u8()) != 0 {
+                        fill_rect(mut cv, gx + col * scale, y + row * scale, scale, scale, c, 256)
+                    }
+                }
+            }
+        }
+        gx += GLYPH_W * scale
+    }
+}
+
+priv fn draw_centered(mut cv: Canvas, cx: i32, y: i32, s: str, c: u32, scale: i32) {
+    draw_text(mut cv, cx - text_width(s, scale) / 2, y, s, c, scale)
+}
+
+/// How a picture is mirrored when drawn.
+@derive(Copy, Eq)
+priv enum Turn { Keep, MirrorX, MirrorY }
+
+/// Copies one atlas cell, scaled to `size` pixels, with alpha and a brightness of `k`/256.
+priv fn blit_cell(mut cv: Canvas, atlas: [u8], cell: u8, x: i32, y: i32, size: i32, turn: Turn, k: u32) {
+    if size <= 0 { return }
+    let base = cell_base(cell)
+    let x0 = std.num.max(x, 0)
+    let x1 = std.num.min(x + size, cv.w)
+    for yy in std.num.max(y, 0)..std.num.min(y + size, cv.h) {
+        let row = ((yy - y) * 64 / size).to_u64()
+        let tv = if turn == .MirrorY { 63 - row } else { row }
+        for xx in x0..x1 {
+            let tu = ((xx - x) * 64 / size).to_u64()
+            let s = base + tv * ATLAS_STRIDE + (if turn == .MirrorX { 63 - tu } else { tu }) * 4
+            let a = atlas[s + 3].to_u32()
+            if a < 8 { continue }
+            let c = rgb(atlas[s].to_u32(), atlas[s + 1].to_u32(), atlas[s + 2].to_u32())
+            let i = (yy.to_u64() * cv.w.to_u64() + xx.to_u64()) * 4
+            blend_rgb(mut cv.px, i, scale_rgb(c, k), a + (a >> 7))
+        }
+    }
+}
+
+/// A gauge with a label and value printed over it.
+priv fn draw_gauge(mut cv: Canvas, x: i32, y: i32, w: i32, label: str, value: i32, max: i32, c: u32) {
+    let h = GLYPH_H + 2
+    fill_rect(mut cv, x, y, w, h, 0x1A1614, 256)
+    if max > 0 && value > 0 {
+        let inner = (w - 2).to_i64()
+        let fill = (inner * std.num.min(value, max).to_i64() / max.to_i64()).to_i32()
+        fill_rect(mut cv, x + 1, y + 1, fill, h - 2, scale_rgb(c, 176), 256)
+        fill_rect(mut cv, x + 1, y + 1, fill, 3, c, 256)
+    }
+    frame_rect(mut cv, x, y, w, h, 0x5A4630)
+    draw_text(mut cv, x + 4, y + 1, label, 0xF4ECD8, 1)
+    let v = "$value/$max"
+    draw_text(mut cv, x + w - 4 - text_width(v, 1), y + 1, v, 0xF4ECD8, 1)
+}

@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// UMoria-Blood: start-up, the window and terminal loops, and the headless outputs.
+
+namespace umoria_app
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, umoria_window.X11Host } {
+        let args = std.os.args()
+        try {
+            let cli = parse_args(args)?
+            run(cli)?
+        } catch {
+            Usage { msg } => {
+                std.sys.Stdio.eprintln("umoria-blood: $msg\nSe / See: umoria-blood --help")
+                2
+            }
+            Failed { msg } => {
+                std.sys.Stdio.eprintln("umoria-blood: $msg")
+                1
+            }
+        }
+    }
+}
+
+/// Something outside the program went wrong.
+struct Failed { msg: str }
+
+priv fn run(cli: Cli) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, umoria_window.X11Host } fails { Failed } {
+    if cli.help {
+        print(HELP)?
+        return 0
+    }
+    let headless = cli.screenshot.is_some() || cli.export_dir.is_some()
+    let gs = start_game(cli, headless)?
+    if cli.export_dir is .Some(dir) { export_scene(gs, dir)? }
+    if cli.screenshot is .Some(path) { write_screenshot(gs, cli, path)? }
+    if headless { return 0 }
+
+    if cli.mode is .Some(.Tui) { return run_terminal(mut gs, cli.save)? }
+    let size = Size { w: cli.width, h: cli.height }
+    match umoria_window.HostWindow.open("UMoria-Blood", size.w, size.h) {
+        .Some(win) => {
+            run_window(mut gs, win, cli, size)
+            umoria_window.HostWindow.close(move win)
+            0
+        }
+        .None => {
+            std.sys.Stdio.eprintln("umoria-blood: intet X11-vindue (er DISPLAY sat?) / no X11 window (is DISPLAY set?)")
+            if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+                fail Failed { msg: "ingen terminal at spille i / no terminal to play in; try --screenshot FILE.png" }
+            }
+            if cli.controls.is_none() && cli.load.is_none() { gs.controls = .ClassicVi }
+            umoria_core.add_message(mut gs, "No X11 display: playing in the terminal.")
+            run_terminal(mut gs, cli.save)?
+        }
+    }
+}
+
+// ----------------------------------------------------------------- the game
+
+/// A loaded or new game. Interactive games in town begin at the title screen.
+fn start_game(cli: Cli, headless: bool) -> umoria_core.GameState needs { std.sys.Fs } fails { Failed } {
+    if cli.load is .Some(path) {
+        let gs = load_game(path)?
+        if cli.mode is .Some(m) { gs.render_mode = render_mode_of(m) }
+        if cli.controls is .Some(c) { gs.controls = c }
+        if cli.gen_kind is .Some(g) { gs.world_gen = g }
+        if cli.depth is .Some(d) {
+            if gs.screen is .Playing { jump_to(mut gs, d) }
+        }
+        return gs
+    }
+    let mode = cli.mode ?? .Tiles2D
+    let gen_kind = cli.gen_kind ?? .ClassicMoria
+    let controls = cli.controls ?? default_controls(mode)
+    let depth = cli.depth ?? 0
+    if depth == 0 && !headless {
+        return umoria_core.new_game_at_title(
+            cli.seed, cli.race, cli.class, cli.name, gen_kind, render_mode_of(mode), controls,
+        )
+    }
+    let gs = umoria_core.new_game(
+        cli.seed, cli.race, cli.class, cli.name, gen_kind, render_mode_of(mode), controls,
+    )
+    if depth > 0 { jump_to(mut gs, depth) }
+    gs
+}
+
+/// Starts at a depth, looking down the longest open way rather than into a wall.
+priv fn jump_to(mut gs: umoria_core.GameState, depth: i32) {
+    umoria_core.enter_level(mut gs, depth, true)
+    let best: i32 = -1
+    let dirs: Vec<umoria_core.Dir> = [.N, .E, .S, .W]
+    for d in dirs {
+        let steps: i32 = 0
+        let at = gs.player.pos.step(d)
+        while gs.dungeon.in_bounds(at) && gs.dungeon.get_tile(at).is_open() {
+            steps += 1
+            at = at.step(d)
+        }
+        if steps > best {
+            best = steps
+            gs.player.facing = d
+        }
+    }
+}
+
+fn load_game(path: str) -> umoria_core.GameState needs { std.sys.Fs } fails { Failed } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => { fail Failed { msg: "cannot read $path" } }
+        std.Malformed { .. } => { fail Failed { msg: "$path is not a saved game" } }
+    }
+    match umoria_core.deserialize_save(text) {
+        .Some(gs) => gs
+        .None => { fail Failed { msg: "$path is damaged, or not a saved game" } }
+    }
+}
+
+/// Writes beside the old save and then replaces it, so a failure cannot destroy it.
+fn save_game(gs: umoria_core.GameState, path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.write("$path.tmp", std.bytes.of_str(umoria_core.serialize_save(gs)))?
+        std.sys.Fs.rename("$path.tmp", path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Carries out a command. True if there is something new to draw.
+fn perform(mut gs: umoria_core.GameState, cmd: Command, save_path: str) -> bool needs { std.sys.Fs } {
+    match cmd {
+        .ToggleWorldGen => {
+            let next: umoria_core.WorldGenKind = if gs.world_gen == .ClassicMoria { .CavernBsp } else { .ClassicMoria }
+            let _ = umoria_core.step(mut gs, .SetWorldGen(next))
+            let name = if next == .CavernBsp { "Cavern BSP" } else { "Classic Moria" }
+            umoria_core.add_message(mut gs, "New levels: $name.")
+            true
+        }
+        .Play(.Save) => {
+            let saved = save_game(gs, save_path)
+            umoria_core.add_message(mut gs, if saved { "Game saved." } else { "Could not save the game to $save_path." })
+            true
+        }
+        .Play(.SetControlScheme(scheme)) => {
+            let _ = umoria_core.step(mut gs, .SetControlScheme(scheme))
+            umoria_core.add_message(mut gs, "Controls: ${umoria_input.control_scheme_name(scheme)}.")
+            true
+        }
+        .Play(action) => umoria_core.step(mut gs, action)
+    }
+}
+
+// ------------------------------------------------------------------ drawing
+
+/// The atlases, in the form each renderer wants.
+struct Art { tiles: umoria_2d.TileAtlas, solid: umoria_3d.Atlas3D }
+
+/// The baked atlases in `dir`, or procedural ones if any is missing or has the wrong size.
+fn load_art(dir: str) -> Art needs { std.sys.Fs, std.sys.Stdio } {
+    let terrain = read_atlas(dir, "atlas_terrain.rgba")
+    let entities = read_atlas(dir, "atlas_entities.rgba")
+    let items = read_atlas(dir, "atlas_items.rgba")
+    let solid = umoria_3d.Atlas3D { terrain: terrain.clone(), entities: entities.clone(), items: items.clone() }
+    let tiles = umoria_2d.atlas_from_raw(move terrain, move entities, move items)
+    if !tiles.loaded {
+        std.sys.Stdio.eprintln("umoria-blood: no usable atlases in $dir; using built-in graphics")
+        solid = umoria_3d.atlas3d_procedural()
+    }
+    Art { tiles, solid }
+}
+
+/// Empty when the file cannot be read.
+priv fn read_atlas(dir: str, name: str) -> Vec<u8> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.read(std.path.join(dir, name))?
+    } catch { std.sys.IoError { .. } => [] }
+}
+
+fn draw(gs: umoria_core.GameState, art: Art, size: Size) -> Vec<u8> {
+    match gs.render_mode {
+        .Ascii => draw_ascii(gs, size)
+        .Tiles2D => umoria_2d.render_2d_frame(gs, art.tiles, size.w, size.h)
+        .FirstPerson3D => umoria_3d.render_3d_frame(gs, art.solid, size.w, size.h)
+    }
+}
+
+priv fn draw_ascii(gs: umoria_core.GameState, size: Size) -> Vec<u8> {
+    umoria_ascii.render_ascii_to_rgba(umoria_ascii.render_ascii_frame(gs, 80, 24, true), size.w, size.h)
+}
+
+// ------------------------------------------------------------------- window
+
+priv fn run_window(mut gs: umoria_core.GameState, win: umoria_window.HostWindow, cli: Cli, opened: Size)
+    needs { std.sys.Fs, std.sys.Stdio, umoria_window.X11Host } {
+    let art = load_art(cli.assets)
+    let window = opened
+    let dirty = true
+    while !gs.quit_requested {
+        if dirty {
+            let frame = frame_size(window)
+            let _ = win.present_rgba(draw(gs, art, frame), frame.w, frame.h)
+            dirty = false
+        }
+        let idle = true
+        // Everything queued is handled before the next frame, so held keys cannot pile up.
+        while !gs.quit_requested {
+            let .Some(ev) = win.poll_event() else { break }
+            idle = false
+            match ev {
+                .Key { code, shift, ctrl } => {
+                    if window_key(code, shift, ctrl) is .Some(key) {
+                        if perform(mut gs, command_for(gs, key), cli.save) { dirty = true }
+                    }
+                }
+                .Mouse { x, y, button } => {
+                    let action = click_action(gs, frame_size(window), window, x, y, button)
+                    if perform(mut gs, .Play(action), cli.save) { dirty = true }
+                }
+                .Resize { w, h } => {
+                    window = Size { w, h }
+                    dirty = true
+                }
+                .Close => { gs.quit_requested = true }
+            }
+        }
+        if idle { win.sleep_ms(16) }
+    }
+}
+
+// ----------------------------------------------------------------- terminal
+
+/// Alternate screen, cleared, with the cursor hidden; and back again.
+priv const ENTER_SCREEN: str = "\x1b[?1049h\x1b[2J\x1b[?25l"
+priv const LEAVE_SCREEN: str = "\x1b[0m\x1b[?25h\x1b[?1049l"
+
+/// Plays in the terminal. Input that is not a terminal is read to its end.
+fn run_terminal(mut gs: umoria_core.GameState, save_path: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    gs.render_mode = .Ascii
+    let input = std.os.from_raw(0)
+    let cooked = (try std.sys.Tty.raw_mode(input)).ok()
+    let played = try terminal_loop(mut gs, save_path)
+    let _ = try std.sys.Stdio.write_out(LEAVE_SCREEN)
+    if cooked is .Some(mode) { let _ = try std.sys.Tty.restore(input, mode) }
+    let _ = std.os.into_raw(move input)
+    match played {
+        .Ok(_) => 0
+        .Err(e) => { fail move e }
+    }
+}
+
+priv fn terminal_loop(mut gs: umoria_core.GameState, save_path: str)
+    needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    print(ENTER_SCREEN)?
+    let chunk = std.bytes.Bytes.new()
+    let dirty = true
+    while !gs.quit_requested {
+        if dirty { print(umoria_ascii.frame_to_ansi(umoria_ascii.render_ascii_frame(gs, 80, 24, true)))? }
+        dirty = false
+        chunk.clear()
+        let got = try {
+            std.sys.Stdio.read_in(mut chunk)?
+        } catch { std.sys.IoError { .. } => { fail Failed { msg: "cannot read the keyboard" } } }
+        if got == 0 { return }
+        for key in terminal_keys(chunk.view_of()) {
+            if gs.quit_requested { break }
+            if perform(mut gs, terminal_command(gs, key), save_path) { dirty = true }
+        }
+    }
+}
+
+/// `command_for`, without the views a terminal cannot show. Ctrl+C asks to quit, and a second
+/// one does so.
+fn terminal_command(gs: umoria_core.GameState, k: umoria_input.KeyInput) -> Command {
+    if k.ctrl && k.key == .Char('c') {
+        return match gs.screen {
+            .QuitConfirm => .Play(.Confirm)
+            _ => .Play(.Quit)
+        }
+    }
+    let cmd = command_for(gs, k)
+    match cmd {
+        .Play(.SetRenderMode(_)) | .Play(.CycleRenderMode) => .Play(.NoOp)
+        _ => cmd
+    }
+}
+
+priv fn print(s: str) needs { std.sys.Stdio } fails { Failed } {
+    try {
+        std.sys.Stdio.write_out(s)?
+    } catch { std.sys.IoError { .. } => { fail Failed { msg: "cannot write to standard output" } } }
+}
+
+// ----------------------------------------------------------------- headless
+
+priv fn write_screenshot(gs: umoria_core.GameState, cli: Cli, path: str)
+    needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let size = Size { w: cli.width, h: cli.height }
+    let rgba = if gs.render_mode == .Ascii { draw_ascii(gs, size) } else { draw(gs, load_art(cli.assets), size) }
+    make_parent(path)?
+    if !umoria_window.save_png(path, rgba, size.w, size.h) { fail Failed { msg: "cannot write $path" } }
+    print("$path\n")?
+}
+
+/// Writes the Bloodshot scene and the mesh with its materials.
+fn export_scene(gs: umoria_core.GameState, dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    make_dir(dir)?
+    write_text(std.path.join(dir, "umoria_scene.blood"), umoria_3d.export_bloodshot_scene_code(gs))?
+    write_text(std.path.join(dir, "umoria_dungeon.obj"), umoria_3d.export_dungeon_obj(gs))?
+    write_text(std.path.join(dir, "umoria_dungeon.mtl"), umoria_3d.export_dungeon_mtl())?
+}
+
+priv fn write_text(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    try {
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+    } catch { std.sys.IoError { .. } => { fail Failed { msg: "cannot write $path" } } }
+    print("$path\n")?
+}
+
+priv fn make_dir(dir: str) needs { std.sys.Fs } fails { Failed } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+    } catch { std.sys.IoError { .. } => { fail Failed { msg: "cannot create the folder $dir" } } }
+}
+
+priv fn make_parent(path: str) needs { std.sys.Fs } fails { Failed } {
+    let parent = std.path.parent(path) ?? ""
+    if !parent.is_empty() { make_dir(parent)? }
+}

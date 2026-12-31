@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_2d
+
+priv const RACES: [str; 8] = ["Human", "Half-Elf", "Elf", "Halfling", "Gnome", "Dwarf", "Half-Orc", "Half-Troll"]
+priv const CLASSES: [str; 6] = ["Warrior", "Mage", "Priest", "Rogue", "Ranger", "Paladin"]
+priv const STATS: [str; 6] = ["STR", "INT", "WIS", "DEX", "CON", "CHR"]
+
+/// UMoria's `PLAYER_FOOD_MAX`, `PLAYER_FOOD_ALERT` and `PLAYER_FOOD_WEAK`.
+priv const FOOD_MAX: i32 = 15000
+priv const FOOD_ALERT: i32 = 2000
+priv const FOOD_WEAK: i32 = 1000
+
+priv fn race_name(id: u8) -> str { if id < 8 { RACES[id.to_u64()].clone() } else { "?" } }
+
+priv fn class_name(id: u8) -> str { if id < 6 { CLASSES[id.to_u64()].clone() } else { "?" } }
+
+/// UMoria's stat notation: 3..=18, then 18/01 up to 18/100.
+priv fn stat_text(value: u8) -> str {
+    if value <= 18 { return "$value" }
+    let extra = value - 18
+    if extra < 10 { "18/0$extra" } else { "18/$extra" }
+}
+
+priv fn depth_text(level: i32) -> str {
+    if level <= 0 { "Town" } else { "L$level ${level * 50} ft" }
+}
+
+/// Dark stone inside a double bronze edge.
+priv fn stone_panel(mut c: Canvas, atlas: TileAtlas, r: Rect) {
+    c.fill(r, rgb(0x15120F), 256)
+    c.texture(atlas.terrain, 0, r, Tint { r: 82, g: 74, b: 64, grey: 60 })
+    c.bevel(r, BRONZE, BRONZE_DARK)
+    c.bevel(r.inset(1), BRONZE, BRONZE_DARK)
+    c.bevel(r.inset(3), BRONZE_DARK, BRONZE)
+}
+
+/// A labelled bar, glossy on its upper half.
+priv fn gauge(mut c: Canvas, r: Rect, label: str, value: str, filled: i32, col: Rgb) {
+    c.fill(r, rgb(0x0C0A0C), 256)
+    c.bevel(r, BRONZE_DARK, BRONZE)
+    let inner = r.inset(1)
+    let bar = Rect { x: inner.x, y: inner.y, w: std.num.min(filled, inner.w), h: inner.h }
+    c.fill(bar, col, 256)
+    c.fill(Rect { x: bar.x, y: bar.y, w: bar.w, h: bar.h / 3 }, rgb(0xFFFFFF), 60)
+    c.fill(Rect { x: bar.x, y: bar.y + bar.h * 2 / 3, w: bar.w, h: bar.h - bar.h * 2 / 3 }, BLACK, 70)
+    let y = r.y + (r.h - 8) / 2
+    c.text(r.x + 5, y, label, BONE, 1, 48)
+    c.text_right(r.x + r.w - 5, y, value, BONE)
+}
+
+/// Conditions worth a warning, worst first.
+priv fn conditions(p: umoria_core.Player) -> Vec<(str, Rgb)> {
+    let s = p.status
+    let out: Vec<(str, Rgb)> = []
+    let food = s.food.to_i32()
+    if s.paralysis > 0 { out.push(("Paralysed", RED)) }
+    if food < FOOD_WEAK { out.push(("Weak", RED)) } else if food < FOOD_ALERT { out.push(("Hungry", GOLD)) }
+    if s.blind > 0 { out.push(("Blind", RED)) }
+    if s.poisoned > 0 { out.push(("Poisoned", rgb(0x70D848))) }
+    if s.confused > 0 { out.push(("Confused", GOLD)) }
+    if s.afraid > 0 { out.push(("Afraid", GOLD)) }
+    if s.slow > 0 { out.push(("Slow", GOLD)) }
+    if s.fast > 0 { out.push(("Hasted", CYAN)) }
+    if s.heroism > 0 || s.super_heroism > 0 { out.push(("Heroic", CYAN)) }
+    if s.blessed > 0 { out.push(("Blessed", CYAN)) }
+    if s.word_of_recall > 0 { out.push(("Recall", CYAN)) }
+    out
+}
+
+priv fn draw_hud(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, r: Rect) {
+    let p = gs.player
+    stone_panel(mut c, atlas, r)
+    let x = r.x + 10
+    let w = r.w - 20
+
+    // Portrait and identity.
+    let portrait = Rect { x, y: r.y + 10, w: 66, h: 66 }
+    c.fill(portrait, rgb(0x2A2430), 256)
+    c.texture(atlas.terrain, 3, portrait, Tint { r: 200, g: 150, b: 110, grey: 0 })
+    c.sprite(atlas.entities, 0, portrait.inset(1), Tint.level(280), portrait)
+    c.bevel(portrait, GOLD, BRONZE_DARK)
+    let tx = x + 74
+    let tw = w - 74
+    c.text(tx, r.y + 14, p.name, GOLD, 1, tw)
+    c.text(tx, r.y + 30, race_name(p.race_id), BONE, 1, tw)
+    c.text(tx, r.y + 44, class_name(p.class_id), BONE, 1, tw)
+    c.text(tx, r.y + 60, "Level ${p.level}", GOLD, 1, tw)
+
+    let bar = Rect { x, y: r.y + 86, w, h: 18 }
+    gauge(mut c, bar, "HP", "${p.hp}/${p.max_hp}", portion(p.hp, p.max_hp, w - 2), rgb(0xC42420))
+    let mana = Rect { x, y: bar.y + 22, w, h: 18 }
+    gauge(mut c, mana, "Mana", "${p.mana}/${p.max_mana}", portion(p.mana, p.max_mana, w - 2), rgb(0x2854D0))
+    let food = p.status.food.to_i32()
+    let food_bar = Rect { x, y: mana.y + 22, w, h: 18 }
+    gauge(mut c, food_bar, "Food", "${std.num.max(food, 0) * 100 / FOOD_MAX}%", portion(food, FOOD_MAX, w - 2), rgb(0xC88418))
+
+    // Gold, depth, armour class and experience.
+    let y = food_bar.y + 26
+    let half = w / 2
+    c.sprite(atlas.items, 15, Rect { x, y, w: 20, h: 20 }, NO_TINT, r)
+    c.text(x + 24, y + 6, "${p.gold}", GOLD, 1, half - 26)
+    c.sprite(atlas.terrain, 11, Rect { x: x + half - 8, y, w: 20, h: 20 }, NO_TINT, r)
+    c.text(x + half + 16, y + 6, depth_text(gs.dungeon.level), CYAN, 1, half - 16)
+    c.sprite(atlas.items, 6, Rect { x, y: y + 24, w: 20, h: 20 }, NO_TINT, r)
+    c.text(x + 24, y + 30, "AC ${p.display_ac}", BONE, 1, half - 26)
+    c.text(x + half - 8, y + 30, "EXP ${p.exp}", BONE, 1, half + 8)
+
+    // Stats, yellow while drained.
+    let stats_y = y + 52
+    c.fill(Rect { x, y: stats_y - 4, w, h: 1 }, BRONZE_DARK, 256)
+    for i in 0..6i32 {
+        let at = i.to_u64()
+        let sx = x + i % 2 * (half + 4)
+        let sy = stats_y + i / 2 * 14
+        let drained = p.stats_current[at] < p.stats_max[at]
+        c.text(sx, sy + 2, STATS[at], DIM, 1, 24)
+        c.text(sx + 30, sy + 2, stat_text(p.stats_used[at]), if drained { GOLD } else { BONE }, 1, 56)
+    }
+
+    // Up to two lines of conditions.
+    let line_x = x
+    let line_y = stats_y + 48
+    for (label, col) in conditions(p) {
+        let wide = text_width(label, 1)
+        if line_x + wide > x + w {
+            line_x = x
+            line_y += 12
+        }
+        if line_y > stats_y + 60 { break }
+        c.text(line_x, line_y, label, col, 1, wide)
+        line_x += wide + 8
+    }
+
+    // Minimap, then worn equipment in whatever height is left.
+    let map_y = stats_y + 78
+    let bottom = r.y + r.h - 10
+    if map_y + 20 > bottom { return }
+    let frame = Rect { x: r.x + 8, y: map_y, w: r.w - 16, h: std.num.min(74, bottom - map_y) }
+    c.fill(frame, rgb(0x060608), 256)
+    c.bevel(frame, BRONZE_DARK, BRONZE)
+    draw_minimap(mut c, gs, frame.inset(3))
+    let row = frame.y + frame.h + 6
+    for i in umoria_core.EQUIP_WIELD..umoria_core.PLAYER_INVENTORY_SIZE {
+        if row + 20 > bottom || i >= p.inventory.len() { break }
+        let item = p.inventory[i]
+        if item.is_empty() { continue }
+        draw_item(mut c, atlas, item, Rect { x, y: row, w: 20, h: 20 }, NO_TINT, r)
+        c.text(x + 24, row + 6, item_label(item), BONE, 1, w - 24)
+        row += 22
+    }
+}
+
+/// The minimap colour of an explored tile.
+priv fn map_colour(gs: umoria_core.GameState, t: umoria_core.Tile) -> Rgb {
+    if item_on(gs, t) is .Some(item) {
+        match item.tval {
+            umoria_core.TV_OPEN_DOOR | umoria_core.TV_CLOSED_DOOR => return rgb(0xB87830),
+            umoria_core.TV_STORE_DOOR => return rgb(0xF08C28),
+            umoria_core.TV_SECRET_DOOR => return rgb(0x767068),
+            _ => {}
+        }
+    }
+    if t.is_open() || t.feature_id == umoria_core.TILE_BLOCKED_FLOOR {
+        return if t.temporary_light { rgb(0x9C7C48) } else { rgb(0x40382C) }
+    }
+    match t.feature_id {
+        umoria_core.TILE_QUARTZ_WALL => rgb(0x8CA0B0),
+        umoria_core.TILE_MAGMA_WALL => rgb(0x8C5038),
+        _ => rgb(0x767068),
+    }
+}
+
+/// Every explored tile, scaled to fit `area`, with stairs, visible monsters and the player.
+priv fn draw_minimap(mut c: Canvas, gs: umoria_core.GameState, area: Rect) {
+    let d = gs.dungeon
+    if area.w <= 0 || area.h <= 0 || d.width <= 0 || d.height <= 0 { return }
+    // Whole-pixel zoom when the level fits, otherwise shrink it to fit.
+    let zoom = std.num.min(area.w / d.width, area.h / d.height)
+    let w = if zoom > 0 { d.width * zoom } else { std.num.min(area.w, std.num.max(area.h * d.width / d.height, 1)) }
+    let h = if zoom > 0 { d.height * zoom } else { std.num.max(w * d.height / d.width, 1) }
+    let left = area.x + (area.w - w) / 2
+    let top = area.y + (area.h - h) / 2
+    for y in 0..h {
+        for x in 0..w {
+            let t = d.get_tile(umoria_core.Coord { y: y * d.height / h, x: x * d.width / w })
+            if t.temporary_light || t.permanent_light || t.field_mark {
+                c.fill(Rect { x: left + x, y: top + y, w: 1, h: 1 }, map_colour(gs, t), 256)
+            }
+        }
+    }
+    let size = std.num.max(zoom, 2)
+    let clip = Rect { x: left, y: top, w, h }
+    for y in 0..d.height {
+        for x in 0..d.width {
+            let t = d.get_tile(umoria_core.Coord { y, x })
+            if t.treasure_id == 0 || !(t.temporary_light || t.permanent_light || t.field_mark) { continue }
+            if item_on(gs, t) is .Some(item) {
+                if item.tval == umoria_core.TV_UP_STAIR || item.tval == umoria_core.TV_DOWN_STAIR {
+                    c.fill(Rect { x: left + x * w / d.width, y: top + y * h / d.height, w: size, h: size }.overlap(clip), CYAN, 256)
+                }
+            }
+        }
+    }
+    for m in gs.monsters {
+        if can_see(m) {
+            c.fill(Rect { x: left + m.pos.x * w / d.width, y: top + m.pos.y * h / d.height, w: size, h: size }.overlap(clip), RED, 256)
+        }
+    }
+    let me = Rect { x: left + gs.player.pos.x * w / d.width, y: top + gs.player.pos.y * h / d.height, w: size, h: size }
+    c.fill(me.inset(-1).overlap(clip), rgb(0xFFD830), 256)
+}

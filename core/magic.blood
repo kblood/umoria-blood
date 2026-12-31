@@ -1,0 +1,1250 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+
+// Potions, scrolls, food, staves, wands and spells. Every entry point returns true when
+// the action used a game turn. Timed effects only set the counters in `player.status`;
+// the engine ticks them down.
+
+namespace umoria_core
+
+const MG_BOLT_RANGE: i32 = 18
+const MG_EVIL: u16 = 0x0004
+const MG_UNDEAD: u16 = 0x0008
+const MG_WEAK_FROST: u16 = 0x0010
+const MG_WEAK_FIRE: u16 = 0x0020
+const MG_WEAK_LIGHT: u16 = 0x0100
+const MG_WEAK_STONE: u16 = 0x0200
+const MG_NO_SLEEP: u16 = 0x1000
+const MG_MAX_HP: u16 = 0x4000
+const MG_IMMUNE_LIGHT: u32 = 0x00080000
+const MG_IMMUNE_FROST: u32 = 0x00400000
+const MG_IMMUNE_FIRE: u32 = 0x00800000
+const MG_CM_WIN: u32 = 0x80000000
+
+priv fn mg_push_msg(mut gs: GameState, msg: str) { add_message(mut gs, msg) }
+
+// ------------------------------------------------------------------- pack
+
+priv fn mg_copy_item(i: Item) -> Item {
+    Item {
+        template_id: i.template_id
+        name: i.name.clone()
+        tval: i.tval
+        sval: i.sval
+        sprite: i.sprite
+        flags: i.flags
+        p1: i.p1
+        cost: i.cost
+        count: i.count
+        weight: i.weight
+        to_hit: i.to_hit
+        to_damage: i.to_damage
+        ac: i.ac
+        to_ac: i.to_ac
+        damage: i.damage
+        identified: i.identified
+        cursed: i.cursed
+        inscription: i.inscription.clone()
+        special_name_id: i.special_name_id
+        ident_flags: i.ident_flags
+        level: i.level
+    }
+}
+
+/// UMoria stacking: sub-types 64 and up merge; 192 and up also need the same `p1`.
+priv fn mg_stacks(a: Item, b: Item) -> bool {
+    a.tval == b.tval && a.sval == b.sval && a.sval >= 64 && (a.sval < 192 || a.p1 == b.p1)
+}
+
+/// The pack slot `item` would go into: a matching stack, else the first empty slot.
+priv fn mg_pack_slot(p: Player, item: Item) -> Option<u64> {
+    for i in 0..EQUIP_WIELD {
+        if !p.inventory[i].is_empty() && mg_stacks(p.inventory[i], item) { return Option.Some(i) }
+    }
+    for i in 0..EQUIP_WIELD {
+        if p.inventory[i].is_empty() { return Option.Some(i) }
+    }
+    Option.None
+}
+
+/// Adds `item.count` units to the pack. False, with nothing changed, when there is no room.
+priv fn mg_pack_add(mut p: Player, item: Item) -> bool {
+    match mg_pack_slot(p, item) {
+        .None => false
+        .Some(i) => {
+            p.pack_weight += item.weight.to_i32() * item.count.to_i32()
+            if p.inventory[i].is_empty() {
+                p.inventory[i] = mg_copy_item(item)
+                if i.to_u16() >= p.pack_count { p.pack_count = i.to_u16() + 1 }
+            } else {
+                p.inventory[i].count += item.count
+            }
+            true
+        }
+    }
+}
+
+/// Removes `number` units from a slot, closing the gap when a pack slot empties.
+priv fn mg_take(mut p: Player, idx: u64, number: u16) {
+    let held = p.inventory[idx].count
+    let taken = if number > held { held } else { number }
+    if idx < EQUIP_WIELD { p.pack_weight -= p.inventory[idx].weight.to_i32() * taken.to_i32() }
+    if held > taken {
+        p.inventory[idx].count = held - taken
+        return
+    }
+    if idx < EQUIP_WIELD && idx < p.pack_count.to_u64() {
+        let last = p.pack_count.to_u64() - 1
+        for i in idx..last {
+            let next = mg_copy_item(p.inventory[i + 1])
+            p.inventory[i] = next
+        }
+        p.inventory[last] = Item.empty()
+        p.pack_count -= 1
+    } else {
+        p.inventory[idx] = Item.empty()
+        if idx >= EQUIP_WIELD && p.equipment_count > 0 { p.equipment_count -= 1 }
+    }
+}
+
+priv fn mg_holds(gs: GameState, idx: u64, a: u8, b: u8) -> bool {
+    if idx >= gs.player.inventory.len() { return false }
+    let tv = gs.player.inventory[idx].tval
+    tv == a || tv == b
+}
+
+// ---------------------------------------------------------------- effects
+
+priv fn mg_add_timer(current: i16, turns: i32) -> i16 {
+    let total = current.to_i32() + turns
+    if total > 30000 { 30000 } else { total.to_i16() }
+}
+
+priv fn mg_heal(mut gs: GameState, amount: i32) {
+    if gs.player.hp >= gs.player.max_hp { return }
+    gs.player.hp += amount
+    if gs.player.hp >= gs.player.max_hp {
+        gs.player.hp = gs.player.max_hp
+        gs.player.hp_fraction = 0
+    }
+    mg_push_msg(mut gs, "You feel better.")
+}
+
+priv fn mg_heal_dice(mut gs: GameState, count: u8, sides: u8) {
+    let amount = gs.rng.dice_roll(Dice.new(count, sides))
+    mg_heal(mut gs, amount)
+}
+
+priv fn mg_hurt(mut gs: GameState, amount: i32, source: str) {
+    let _ = damage_player(mut gs, amount, source)
+}
+
+/// UMoria's `playerModifyStat`: applies equipment bonuses on the 3..18/100 scale.
+priv fn mg_update_used(mut p: Player, stat: u64) {
+    let v = p.stats_current[stat].to_i32()
+    let bonus = p.stats_modified[stat].to_i32()
+    if bonus > 0 {
+        for _ in 0..bonus {
+            if v < 18 { v += 1 } else if v < 108 { v += 10 } else { v = 118 }
+        }
+    } else {
+        for _ in 0..(-bonus) {
+            if v > 27 { v -= 10 } else if v > 18 { v = 18 } else if v > 3 { v -= 1 }
+        }
+    }
+    p.stats_used[stat] = v.to_u8()
+}
+
+priv fn mg_gain_stat(mut gs: GameState, stat: u64) {
+    let v = gs.player.stats_current[stat].to_i32()
+    if v >= 118 { return }
+    if v >= 18 && v < 116 {
+        let gain = ((118 - v) / 3 + 1) >> 1
+        v += gs.rng.random_number(gain) + gain
+    } else {
+        v += 1
+    }
+    gs.player.stats_current[stat] = v.to_u8()
+    if v.to_u8() > gs.player.stats_max[stat] { gs.player.stats_max[stat] = v.to_u8() }
+    mg_update_used(mut gs.player, stat)
+    mg_push_msg(mut gs, "Wow!  What a rush!")
+}
+
+priv fn mg_sustains(s: StatusEffects, stat: u64) -> bool {
+    if stat == A_STR { s.sustain_str }
+    else if stat == A_INT { s.sustain_int }
+    else if stat == A_WIS { s.sustain_wis }
+    else if stat == A_DEX { s.sustain_dex }
+    else if stat == A_CON { s.sustain_con }
+    else { s.sustain_chr }
+}
+
+priv fn mg_lose_stat(mut gs: GameState, stat: u64) {
+    if mg_sustains(gs.player.status, stat) {
+        mg_push_msg(mut gs, "You feel odd for a moment, but it passes.")
+        return
+    }
+    let v = gs.player.stats_current[stat].to_i32()
+    if v <= 3 { return }
+    if v >= 19 && v < 117 {
+        let loss = (((118 - v) >> 1) + 1) >> 1
+        v -= gs.rng.random_number(loss) + loss
+        if v < 18 { v = 18 }
+    } else {
+        v -= 1
+    }
+    gs.player.stats_current[stat] = v.to_u8()
+    mg_update_used(mut gs.player, stat)
+    mg_push_msg(mut gs, "You feel very sick.")
+}
+
+priv fn mg_restore_stat(mut gs: GameState, stat: u64) {
+    if gs.player.stats_current[stat] >= gs.player.stats_max[stat] { return }
+    gs.player.stats_current[stat] = gs.player.stats_max[stat]
+    mg_update_used(mut gs.player, stat)
+    mg_push_msg(mut gs, "You feel your old self return.")
+}
+
+priv fn mg_update_light(mut gs: GameState) {
+    let blind = gs.player.status.blind > 0
+    update_player_light(mut gs.dungeon, gs.player.pos, gs.player.carrying_light, blind)
+}
+
+priv fn mg_near(a: Coord, b: Coord) -> bool {
+    let dy = a.y - b.y
+    let dx = a.x - b.x
+    dy >= -SCREEN_HEIGHT / 2 && dy <= SCREEN_HEIGHT / 2 && dx >= -SCREEN_WIDTH / 2 && dx <= SCREEN_WIDTH / 2
+}
+
+/// A random open, unoccupied tile no further than `range` from `from`.
+priv fn mg_pick_spot(mut gs: GameState, from: Coord, range: i32) -> Option<Coord> {
+    let spots: Vec<Coord> = []
+    for y in 1..(gs.dungeon.height - 1) {
+        for x in 1..(gs.dungeon.width - 1) {
+            let c = Coord.new(y, x)
+            if c == from || c == gs.player.pos || c.distance(from) > range { continue }
+            let t = gs.dungeon.get_tile(c)
+            if t.is_open() && t.creature_id == 0 { spots.push(c) }
+        }
+    }
+    if spots.len() == 0 { return Option.None }
+    Option.Some(spots[gs.rng.rand_int(spots.len())])
+}
+
+priv fn mg_set_occupant(mut d: Dungeon, c: Coord, id: u16) {
+    if !d.in_bounds(c) { return }
+    let i = d.tile_idx(c)
+    d.tiles[i].creature_id = id
+}
+
+priv fn mg_teleport_player(mut gs: GameState, range: i32) {
+    match mg_pick_spot(mut gs, gs.player.pos, range) {
+        .None => mg_push_msg(mut gs, "Nothing happens.")
+        .Some(to) => {
+            if gs.dungeon.get_tile(gs.player.pos).creature_id == 1 {
+                mg_set_occupant(mut gs.dungeon, gs.player.pos, 0)
+            }
+            gs.player.pos = to
+            mg_set_occupant(mut gs.dungeon, to, 1)
+            mg_update_light(mut gs)
+        }
+    }
+}
+
+priv fn mg_light_area(mut gs: GameState) {
+    let pos = gs.player.pos
+    light_room(mut gs.dungeon, pos)
+    for y in (pos.y - 1)..=(pos.y + 1) {
+        for x in (pos.x - 1)..=(pos.x + 1) {
+            let c = Coord.new(y, x)
+            if !gs.dungeon.in_bounds(c) { continue }
+            let i = gs.dungeon.tile_idx(c)
+            gs.dungeon.tiles[i].permanent_light = true
+        }
+    }
+    mg_push_msg(mut gs, "You are surrounded by a white light.")
+}
+
+priv fn mg_map_area(mut gs: GameState) {
+    let pos = gs.player.pos
+    for y in 0..gs.dungeon.height {
+        for x in 0..gs.dungeon.width {
+            let c = Coord.new(y, x)
+            if !mg_near(pos, c) { continue }
+            let i = gs.dungeon.tile_idx(c)
+            gs.dungeon.tiles[i].permanent_light = true
+            if gs.dungeon.tiles[i].treasure_id != 0 { gs.dungeon.tiles[i].field_mark = true }
+        }
+    }
+    mg_push_msg(mut gs, "You sense your surroundings.")
+}
+
+/// Marks nearby floor objects whose kind is in `lo..=hi`, revealing hidden traps and doors.
+priv fn mg_detect_objects(mut gs: GameState, lo: u8, hi: u8) {
+    let pos = gs.player.pos
+    let found: i32 = 0
+    for y in 0..gs.dungeon.height {
+        for x in 0..gs.dungeon.width {
+            let c = Coord.new(y, x)
+            if !mg_near(pos, c) { continue }
+            let i = gs.dungeon.tile_idx(c)
+            let id = gs.dungeon.tiles[i].treasure_id.to_u64()
+            if id == 0 || id >= gs.items.len() { continue }
+            let tv = gs.items[id].tval
+            if tv < lo || tv > hi { continue }
+            if tv == TV_INVIS_TRAP { gs.items[id].tval = TV_VIS_TRAP }
+            if tv == TV_SECRET_DOOR {
+                gs.items[id].tval = TV_CLOSED_DOOR
+                gs.items[id].sprite = '+'
+            }
+            gs.dungeon.tiles[i].field_mark = true
+            found += 1
+        }
+    }
+    if found > 0 { mg_push_msg(mut gs, "You sense the presence of something!") }
+}
+
+/// A detection pulse survives the turn's visibility refresh, then wears off.
+priv fn mg_detect_monsters(mut gs: GameState, defenses: u16, movement: u32) {
+    let found: i32 = 0
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        let m = gs.monsters[i]
+        if !m.alive || !mg_near(gs.player.pos, m.pos) { continue }
+        let creature = get_creature(m.creature_id)
+        if defenses != 0 && (creature.defenses & defenses) == 0 { continue }
+        if movement != 0 && (creature.movement & movement) == 0 { continue }
+        gs.monsters[i].lit = true
+        gs.monsters[i].revealed_until = gs.turn + 1
+        found += 1
+    }
+    if found > 0 { mg_push_msg(mut gs, "You sense the presence of monsters!") }
+}
+
+// --------------------------------------------------------------- monsters
+
+priv fn mg_monster_at(gs: GameState, c: Coord) -> u64 {
+    let id = gs.dungeon.get_tile(c).creature_id.to_u64()
+    if id < MON_MIN_INDEX_ID || id >= gs.monsters.len() || !gs.monsters[id].alive { return 0 }
+    id
+}
+
+/// `damage_monster`, which handles the kill, with a message for a survivor.
+priv fn mg_damage_monster(mut gs: GameState, id: u64, amount: i32) {
+    let name = get_creature(gs.monsters[id].creature_id).name
+    let killed = damage_monster(mut gs, id.to_u16(), amount)
+    if !killed { mg_push_msg(mut gs, "The $name is hit.") }
+}
+
+/// Elemental damage: doubled against a weakness, quartered against an immunity.
+priv fn mg_elemental(gs: GameState, id: u64, amount: i32, weak: u16, immune: u32) -> i32 {
+    let t = get_creature(gs.monsters[id].creature_id)
+    if (t.defenses & weak) != 0 { amount * 2 }
+    else if (t.spells & immune) != 0 { amount / 4 }
+    else { amount }
+}
+
+/// The first monster along `dir`, or 0, and the last open tile the ray reached.
+priv fn mg_trace(gs: GameState, dir: Dir) -> (u64, Coord) {
+    let at = gs.player.pos
+    for _ in 0..MG_BOLT_RANGE {
+        let next = at.step(dir)
+        if next == at || !gs.dungeon.in_bounds(next) { break }
+        if gs.dungeon.get_tile(next).feature_id >= MIN_CLOSED_SPACE { break }
+        at = next
+        let id = mg_monster_at(gs, at)
+        if id != 0 { return (id, at) }
+    }
+    (0, at)
+}
+
+/// A confused player aims at random.
+priv fn mg_aim(mut gs: GameState, dir: Dir) -> Dir {
+    if gs.player.status.confused <= 0 { return dir }
+    mg_push_msg(mut gs, "You are confused.")
+    let dirs: [Dir; 8] = [.SW, .S, .SE, .W, .E, .NW, .N, .NE]
+    dirs[gs.rng.rand_int(8)]
+}
+
+priv fn mg_bolt(mut gs: GameState, dir: Dir, amount: i32, weak: u16, immune: u32) {
+    let (id, _) = mg_trace(gs, dir)
+    if id == 0 { return }
+    let dmg = mg_elemental(gs, id, amount, weak, immune)
+    mg_damage_monster(mut gs, id, dmg)
+}
+
+priv fn mg_ball(mut gs: GameState, dir: Dir, amount: i32, weak: u16, immune: u32) {
+    let (_, centre) = mg_trace(gs, dir)
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        let m = gs.monsters[i]
+        if !m.alive || m.pos.distance(centre) > 2 || !los(gs.dungeon, centre, m.pos) { continue }
+        let dmg = mg_elemental(gs, i, amount, weak, immune) / (m.pos.distance(centre) + 1)
+        mg_damage_monster(mut gs, i, dmg)
+    }
+}
+
+priv fn mg_sleep(mut gs: GameState, id: u64) {
+    let t = get_creature(gs.monsters[id].creature_id)
+    if (t.defenses & MG_NO_SLEEP) != 0 || gs.rng.random_number(40) < t.level.to_i32() {
+        mg_push_msg(mut gs, "The ${t.name} is unaffected.")
+        return
+    }
+    gs.monsters[id].sleep_count = 500
+    mg_push_msg(mut gs, "The ${t.name} falls asleep.")
+}
+
+priv fn mg_confuse(mut gs: GameState, id: u64) {
+    let turns = gs.rng.random_number(16) + 2
+    gs.monsters[id].confused = turns.to_u8()
+    gs.monsters[id].sleep_count = 0
+    let t = get_creature(gs.monsters[id].creature_id)
+    mg_push_msg(mut gs, "The ${t.name} looks confused.")
+}
+
+/// Sleeps monsters next to the player, or every monster in sight.
+priv fn mg_sleep_many(mut gs: GameState, adjacent_only: bool) {
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        let m = gs.monsters[i]
+        if !m.alive { continue }
+        let close = if adjacent_only {
+            m.pos.distance(gs.player.pos) <= 1
+        } else {
+            mg_near(gs.player.pos, m.pos) && los(gs.dungeon, gs.player.pos, m.pos)
+        }
+        if close { mg_sleep(mut gs, i) }
+    }
+}
+
+/// Damages every monster in sight that has `mask` in its defenses.
+priv fn mg_dispel(mut gs: GameState, mask: u16, max: i32) {
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        let m = gs.monsters[i]
+        if !m.alive || !mg_near(gs.player.pos, m.pos) || !los(gs.dungeon, gs.player.pos, m.pos) { continue }
+        if (get_creature(m.creature_id).defenses & mask) == 0 { continue }
+        let dmg = gs.rng.random_number(max)
+        mg_damage_monster(mut gs, i, dmg)
+    }
+}
+
+priv fn mg_teleport_monster(mut gs: GameState, id: u64) {
+    let from = gs.monsters[id].pos
+    match mg_pick_spot(mut gs, from, 100) {
+        .None => {}
+        .Some(to) => {
+            mg_set_occupant(mut gs.dungeon, from, 0)
+            mg_set_occupant(mut gs.dungeon, to, id.to_u16())
+            gs.monsters[id].pos = to
+            gs.monsters[id].lit = false
+            gs.monsters[id].sleep_count = 0
+        }
+    }
+}
+
+priv fn mg_polymorph(mut gs: GameState, id: u64) {
+    if (get_creature(gs.monsters[id].creature_id).movement & MG_CM_WIN) != 0 { return }
+    let level = gs.dungeon.level
+    let kind = random_creature_for_level(mut gs.rng, level)
+    let t = get_creature(kind)
+    let hp = if (t.defenses & MG_MAX_HP) != 0 { t.hit_die.max_roll() } else { gs.rng.dice_roll(t.hit_die) }
+    gs.monsters[id].creature_id = kind
+    gs.monsters[id].hp = hp
+    gs.monsters[id].max_hp = hp
+    gs.monsters[id].speed = t.speed.to_i32() - 10
+    gs.monsters[id].sleep_count = 0
+    mg_push_msg(mut gs, "The monster changes shape.")
+}
+
+priv fn mg_stone_to_mud(mut gs: GameState, dir: Dir) {
+    let (id, last) = mg_trace(gs, dir)
+    if id != 0 {
+        if (get_creature(gs.monsters[id].creature_id).defenses & MG_WEAK_STONE) != 0 {
+            mg_damage_monster(mut gs, id, 100)
+        }
+        return
+    }
+    let wall = last.step(dir)
+    if !gs.dungeon.is_interior(wall) { return }
+    let i = gs.dungeon.tile_idx(wall)
+    if gs.dungeon.tiles[i].feature_id < MIN_CAVE_WALL || gs.dungeon.tiles[i].feature_id == TILE_BOUNDARY_WALL { return }
+    gs.dungeon.tiles[i].feature_id = TILE_CORR_FLOOR
+    gs.dungeon.tiles[i].permanent_light = false
+    mg_push_msg(mut gs, "The wall turns into mud.")
+}
+
+/// Removes traps and closed or secret doors from one tile.
+priv fn mg_destroy_fixture(mut gs: GameState, c: Coord) {
+    if !gs.dungeon.in_bounds(c) { return }
+    let i = gs.dungeon.tile_idx(c)
+    let id = gs.dungeon.tiles[i].treasure_id.to_u64()
+    if id == 0 || id >= gs.items.len() { return }
+    let tv = gs.items[id].tval
+    if tv != TV_INVIS_TRAP && tv != TV_VIS_TRAP && tv != TV_CLOSED_DOOR && tv != TV_SECRET_DOOR { return }
+    gs.items[id] = Item.empty()
+    gs.dungeon.tiles[i].treasure_id = 0
+    gs.dungeon.tiles[i].field_mark = false
+    if gs.dungeon.tiles[i].feature_id == TILE_BLOCKED_FLOOR { gs.dungeon.tiles[i].feature_id = TILE_CORR_FLOOR }
+    mg_push_msg(mut gs, "There is a bright flash of light.")
+}
+
+priv fn mg_destroy_adjacent(mut gs: GameState) {
+    let pos = gs.player.pos
+    for y in (pos.y - 1)..=(pos.y + 1) {
+        for x in (pos.x - 1)..=(pos.x + 1) { mg_destroy_fixture(mut gs, Coord.new(y, x)) }
+    }
+}
+
+// ------------------------------------------------------------ item magic
+
+/// Identifies the first unidentified item carried or worn.
+priv fn mg_identify(mut gs: GameState, skip: u64) {
+    for i in 0..gs.player.inventory.len() {
+        if i == skip || gs.player.inventory[i].is_empty() || gs.player.inventory[i].identified { continue }
+        gs.player.inventory[i].identified = true
+        gs.player.inventory[i].ident_flags |= 0x08
+        mg_push_msg(mut gs, "Identified: ${gs.player.inventory[i].name}.")
+        return
+    }
+    mg_push_msg(mut gs, "You have nothing to identify.")
+}
+
+priv fn mg_remove_curse(mut gs: GameState) {
+    let lifted = false
+    for i in EQUIP_WIELD..gs.player.inventory.len() {
+        if !gs.player.inventory[i].cursed { continue }
+        gs.player.inventory[i].cursed = false
+        gs.player.inventory[i].flags &= 0x7FFFFFFF
+        lifted = true
+    }
+    if lifted { mg_push_msg(mut gs, "You feel as if someone is watching over you.") }
+}
+
+/// The worn armour slot to work on: a cursed piece first, else a random worn one.
+priv fn mg_armor_slot(mut gs: GameState) -> Option<u64> {
+    let slots: [u64; 6] = [EQUIP_BODY, EQUIP_ARM, EQUIP_OUTER, EQUIP_HANDS, EQUIP_HEAD, EQUIP_FEET]
+    let worn: Vec<u64> = []
+    for s in slots {
+        if gs.player.inventory[s].is_empty() { continue }
+        if gs.player.inventory[s].cursed { return Option.Some(s) }
+        worn.push(s)
+    }
+    if worn.len() == 0 { return Option.None }
+    Option.Some(worn[gs.rng.rand_int(worn.len())])
+}
+
+priv fn mg_enchant_weapon(mut gs: GameState, to_hit: i16, to_damage: i16) {
+    let w = EQUIP_WIELD
+    if gs.player.inventory[w].is_empty() {
+        mg_push_msg(mut gs, "Nothing happens.")
+        return
+    }
+    gs.player.inventory[w].to_hit += to_hit
+    gs.player.inventory[w].to_damage += to_damage
+    if to_hit >= 0 && to_damage >= 0 {
+        gs.player.inventory[w].cursed = false
+        mg_push_msg(mut gs, "Your weapon glows faintly.")
+    } else {
+        gs.player.inventory[w].cursed = true
+        mg_push_msg(mut gs, "Your weapon glows black.")
+    }
+}
+
+priv fn mg_enchant_armor(mut gs: GameState, bonus: i16) {
+    match mg_armor_slot(mut gs) {
+        .None => mg_push_msg(mut gs, "Nothing happens.")
+        .Some(s) => {
+            gs.player.inventory[s].to_ac += bonus
+            gs.player.inventory[s].cursed = bonus < 0
+            mg_push_msg(mut gs, "Your armor glows.")
+        }
+    }
+}
+
+priv fn mg_create_food(mut gs: GameState) {
+    let ration = Item.from_template(get_item_template(344))
+    ration.count = 1
+    ration.identified = true
+    if mg_pack_add(mut gs.player, ration) {
+        mg_push_msg(mut gs, "A ration of food appears in your pack.")
+    } else {
+        mg_push_msg(mut gs, "Your pack is too full.")
+    }
+}
+
+priv fn mg_recharge(mut gs: GameState, amount: i32) {
+    for i in 0..EQUIP_WIELD {
+        let tv = gs.player.inventory[i].tval
+        if tv != TV_STAFF && tv != TV_WAND { continue }
+        let charges = gs.rng.random_number(amount / 10 + 2) + 1
+        gs.player.inventory[i].p1 += charges
+        mg_push_msg(mut gs, "Your device glows.")
+        return
+    }
+    mg_push_msg(mut gs, "You have nothing to recharge.")
+}
+
+// ----------------------------------------------------------------- potions
+
+priv fn mg_potion_effect(mut gs: GameState, bit: u64) {
+    match bit {
+        0 => mg_gain_stat(mut gs, A_STR)
+        1 => mg_lose_stat(mut gs, A_STR)
+        2 => mg_restore_stat(mut gs, A_STR)
+        3 => mg_gain_stat(mut gs, A_INT)
+        4 => mg_lose_stat(mut gs, A_INT)
+        5 => mg_restore_stat(mut gs, A_INT)
+        6 => mg_gain_stat(mut gs, A_WIS)
+        7 => mg_lose_stat(mut gs, A_WIS)
+        8 => mg_restore_stat(mut gs, A_WIS)
+        9 => mg_gain_stat(mut gs, A_CHR)
+        10 => mg_lose_stat(mut gs, A_CHR)
+        11 => mg_restore_stat(mut gs, A_CHR)
+        12 => mg_heal_dice(mut gs, 2, 7)
+        13 => mg_heal_dice(mut gs, 4, 7)
+        14 => mg_heal_dice(mut gs, 6, 7)
+        15 => mg_heal(mut gs, 1000)
+        16 => mg_gain_stat(mut gs, A_CON)
+        17 => {
+            let gain = gs.player.exp / 2 + 10
+            gs.player.exp += if gain > 100000 { 100000 } else { gain }
+            if gs.player.exp > gs.player.max_exp { gs.player.max_exp = gs.player.exp }
+            mg_push_msg(mut gs, "You feel more experienced.")
+        }
+        18 => {
+            if !gs.player.status.free_action {
+                let turns = gs.rng.random_number(4) + 4
+                gs.player.status.paralysis = mg_add_timer(gs.player.status.paralysis, turns)
+                mg_push_msg(mut gs, "You fall asleep.")
+            }
+        }
+        19 => {
+            let turns = gs.rng.random_number(100) + 100
+            gs.player.status.blind = mg_add_timer(gs.player.status.blind, turns)
+            mg_update_light(mut gs)
+            mg_push_msg(mut gs, "You are covered by a veil of darkness.")
+        }
+        20 => {
+            let turns = gs.rng.random_number(20) + 12
+            gs.player.status.confused = mg_add_timer(gs.player.status.confused, turns)
+            mg_push_msg(mut gs, "Hey!  This is good stuff!  * Hick! *")
+        }
+        21 => {
+            let turns = gs.rng.random_number(15) + 10
+            gs.player.status.poisoned = mg_add_timer(gs.player.status.poisoned, turns)
+            mg_push_msg(mut gs, "You feel very sick.")
+        }
+        22 => {
+            let turns = gs.rng.random_number(25) + 15
+            gs.player.status.fast = mg_add_timer(gs.player.status.fast, turns)
+            mg_push_msg(mut gs, "You feel yourself moving faster.")
+        }
+        23 => {
+            let turns = gs.rng.random_number(30) + 15
+            gs.player.status.slow = mg_add_timer(gs.player.status.slow, turns)
+            mg_push_msg(mut gs, "You feel yourself moving slower.")
+        }
+        25 => mg_gain_stat(mut gs, A_DEX)
+        26 => mg_restore_stat(mut gs, A_DEX)
+        27 => mg_restore_stat(mut gs, A_CON)
+        28 => {
+            if gs.player.status.blind > 0 {
+                gs.player.status.blind = 0
+                mg_update_light(mut gs)
+                mg_push_msg(mut gs, "The veil of darkness lifts.")
+            }
+        }
+        29 => { gs.player.status.confused = 0 }
+        30 => { gs.player.status.poisoned = 0 }
+        _ => {}
+    }
+}
+
+priv fn mg_potion2_effect(mut gs: GameState, bit: u64) {
+    match bit {
+        1 => {
+            gs.player.exp -= gs.player.exp / 5
+            mg_push_msg(mut gs, "You feel your memories fade.")
+        }
+        2 => {
+            gs.player.status.poisoned = 0
+            gs.player.status.paralysis = mg_add_timer(gs.player.status.paralysis, 4)
+            gs.player.status.food = 0
+            mg_push_msg(mut gs, "The potion makes you vomit!")
+        }
+        3 => {
+            let turns = gs.rng.random_number(10) + 10
+            gs.player.status.invulnerability = mg_add_timer(gs.player.status.invulnerability, turns)
+        }
+        4 => {
+            let turns = gs.rng.random_number(25) + 25
+            gs.player.status.heroism = mg_add_timer(gs.player.status.heroism, turns)
+            gs.player.status.afraid = 0
+            mg_push_msg(mut gs, "You feel like a hero.")
+        }
+        5 => {
+            let turns = gs.rng.random_number(25) + 25
+            gs.player.status.super_heroism = mg_add_timer(gs.player.status.super_heroism, turns)
+            gs.player.status.afraid = 0
+            mg_push_msg(mut gs, "You feel like a killing machine.")
+        }
+        6 => {
+            gs.player.status.afraid = 0
+            mg_push_msg(mut gs, "You feel bolder.")
+        }
+        7 => {
+            if gs.player.exp < gs.player.max_exp {
+                gs.player.exp = gs.player.max_exp
+                mg_push_msg(mut gs, "You feel your life energies returning.")
+            }
+        }
+        8 => {
+            let turns = gs.rng.random_number(10) + 10
+            gs.player.status.heat_resistance = mg_add_timer(gs.player.status.heat_resistance, turns)
+        }
+        9 => {
+            let turns = gs.rng.random_number(10) + 10
+            gs.player.status.cold_resistance = mg_add_timer(gs.player.status.cold_resistance, turns)
+        }
+        10 => {
+            let turns = gs.rng.random_number(12) + 12
+            gs.player.status.detect_invisible = mg_add_timer(gs.player.status.detect_invisible, turns)
+        }
+        11 => {
+            if gs.player.status.poisoned > 0 {
+                gs.player.status.poisoned = gs.player.status.poisoned / 2 + 1
+                mg_push_msg(mut gs, "The effect of the poison has been reduced.")
+            }
+        }
+        12 => {
+            if gs.player.status.poisoned > 0 {
+                gs.player.status.poisoned = 0
+                mg_push_msg(mut gs, "The effect of the poison has been cured.")
+            }
+        }
+        13 => {
+            if gs.player.mana < gs.player.max_mana {
+                gs.player.mana = gs.player.max_mana
+                gs.player.mana_fraction = 0
+                mg_push_msg(mut gs, "Your feel your head clear.")
+            }
+        }
+        14 => {
+            let turns = gs.rng.random_number(100) + 100
+            gs.player.status.timed_infra = mg_add_timer(gs.player.status.timed_infra, turns)
+            mg_push_msg(mut gs, "Your eyes begin to tingle.")
+        }
+        _ => {}
+    }
+}
+
+/// Drinks a potion. `p1` is its food value.
+pub fn quaff_potion(mut gs: GameState, inv_idx: u64) -> bool {
+    if !mg_holds(gs, inv_idx, TV_POTION1, TV_POTION2) {
+        mg_push_msg(mut gs, "That is not a potion.")
+        return false
+    }
+    let tval = gs.player.inventory[inv_idx].tval
+    let flags = gs.player.inventory[inv_idx].flags
+    let food = gs.player.inventory[inv_idx].p1
+    mg_take(mut gs.player, inv_idx, 1)
+    if flags == 0 { mg_push_msg(mut gs, "You feel less thirsty.") }
+    for bit in 0..32 {
+        if (flags & (1u32 << bit.to_u32())) == 0 { continue }
+        if tval == TV_POTION1 { mg_potion_effect(mut gs, bit) }
+        else { mg_potion2_effect(mut gs, bit) }
+    }
+    gs.player.status.food = mg_add_timer(gs.player.status.food, food)
+    true
+}
+
+// -------------------------------------------------------------------- food
+
+priv fn mg_food_effect(mut gs: GameState, bit: u64, damage: Dice) {
+    match bit {
+        0 => mg_potion_effect(mut gs, 21)
+        1 => mg_potion_effect(mut gs, 19)
+        2 => {
+            let turns = gs.rng.random_number(10) + 10
+            gs.player.status.afraid = mg_add_timer(gs.player.status.afraid, turns)
+            mg_push_msg(mut gs, "You feel very scared!")
+        }
+        3 => mg_potion_effect(mut gs, 20)
+        4 => {
+            let turns = gs.rng.random_number(200) + 25 * 10
+            gs.player.status.image = mg_add_timer(gs.player.status.image, turns)
+            mg_push_msg(mut gs, "You feel drugged.")
+        }
+        5 => mg_potion_effect(mut gs, 30)
+        6 => mg_potion_effect(mut gs, 28)
+        7 => { gs.player.status.afraid = 0 }
+        8 => mg_potion_effect(mut gs, 29)
+        9 => mg_lose_stat(mut gs, A_STR)
+        10 => mg_lose_stat(mut gs, A_CON)
+        15 => mg_restore_stat(mut gs, A_STR)
+        16 => mg_restore_stat(mut gs, A_CON)
+        17 => mg_restore_stat(mut gs, A_INT)
+        18 => mg_restore_stat(mut gs, A_WIS)
+        19 => mg_restore_stat(mut gs, A_DEX)
+        20 => mg_restore_stat(mut gs, A_CHR)
+        21 => mg_heal_dice(mut gs, 1, 6)
+        22 => mg_heal_dice(mut gs, 1, 12)
+        23 => mg_heal_dice(mut gs, 1, 18)
+        25 => mg_heal_dice(mut gs, 3, 12)
+        26 => {
+            let dmg = gs.rng.dice_roll(damage)
+            mg_hurt(mut gs, dmg, "poisonous food")
+        }
+        _ => {}
+    }
+}
+
+/// Eats one unit of food or a mushroom.
+pub fn eat_food(mut gs: GameState, inv_idx: u64) -> bool {
+    if !mg_holds(gs, inv_idx, TV_FOOD, TV_FOOD) {
+        mg_push_msg(mut gs, "You can't eat that!")
+        return false
+    }
+    let flags = gs.player.inventory[inv_idx].flags
+    let food = gs.player.inventory[inv_idx].p1
+    let damage = gs.player.inventory[inv_idx].damage
+    mg_take(mut gs.player, inv_idx, 1)
+    for bit in 0..32 {
+        if (flags & (1u32 << bit.to_u32())) != 0 { mg_food_effect(mut gs, bit, damage) }
+    }
+    gs.player.status.food = mg_add_timer(gs.player.status.food, food)
+    mg_push_msg(mut gs, "That tasted good.")
+    true
+}
+
+// ----------------------------------------------------------------- scrolls
+
+priv fn mg_scroll_effect(mut gs: GameState, bit: u64, slot: u64) {
+    match bit {
+        0 => mg_enchant_weapon(mut gs, 1, 0)
+        1 => mg_enchant_weapon(mut gs, 0, 1)
+        2 => mg_enchant_armor(mut gs, 1)
+        3 => mg_identify(mut gs, slot)
+        4 => mg_remove_curse(mut gs)
+        5 => mg_light_area(mut gs)
+        7 => mg_teleport_player(mut gs, 10)
+        8 => mg_teleport_player(mut gs, 100)
+        9 => {
+            let down = gs.dungeon.level <= 1 || gs.rng.random_number(2) == 1
+            gs.dungeon.level += if down { 1 } else { -1 }
+            gs.generate_new_level = true
+        }
+        10 => {
+            gs.player.status.confuse_monster = true
+            mg_push_msg(mut gs, "Your hands begin to glow.")
+        }
+        11 => mg_map_area(mut gs)
+        12 => mg_sleep_many(mut gs, true)
+        14 => mg_detect_objects(mut gs, TV_GOLD, TV_GOLD)
+        15 => mg_detect_objects(mut gs, TV_CHEST, TV_MAX_OBJECT)
+        16 => mg_detect_objects(mut gs, TV_INVIS_TRAP, TV_VIS_TRAP)
+        17 => mg_detect_objects(mut gs, TV_UP_STAIR, TV_SECRET_DOOR)
+        19 => mg_detect_monsters(mut gs, 0, CM_INVISIBLE)
+        20 => {
+            for i in MON_MIN_INDEX_ID..gs.monsters.len() { gs.monsters[i].sleep_count = 0 }
+            mg_push_msg(mut gs, "You hear a high pitched humming noise.")
+        }
+        22 => mg_destroy_adjacent(mut gs)
+        24 => mg_recharge(mut gs, 60)
+        26 => {
+            let turns = gs.rng.random_number(50) + 50
+            gs.player.status.blind = mg_add_timer(gs.player.status.blind, turns)
+            mg_update_light(mut gs)
+            mg_push_msg(mut gs, "You are surrounded by darkness.")
+        }
+        27 => {
+            let turns = gs.rng.random_number(25) + 3 * gs.player.level.to_i32()
+            gs.player.status.protect_evil = mg_add_timer(gs.player.status.protect_evil, turns)
+        }
+        28 => mg_create_food(mut gs)
+        29 => mg_dispel(mut gs, MG_UNDEAD, 60)
+        _ => mg_push_msg(mut gs, "Nothing happens.")
+    }
+}
+
+priv fn mg_bless(mut gs: GameState, spread: i32) {
+    let turns = gs.rng.random_number(spread) + spread
+    gs.player.status.blessed = mg_add_timer(gs.player.status.blessed, turns)
+    mg_push_msg(mut gs, "You feel righteous.")
+}
+
+priv fn mg_scroll2_effect(mut gs: GameState, bit: u64) {
+    match bit {
+        0 => {
+            let h = gs.rng.random_number(2)
+            let d = gs.rng.random_number(2)
+            mg_enchant_weapon(mut gs, h.to_i16(), d.to_i16())
+        }
+        1 => {
+            let h = -gs.rng.random_number(5) - gs.rng.random_number(5)
+            let d = -gs.rng.random_number(5) - gs.rng.random_number(5)
+            mg_enchant_weapon(mut gs, h.to_i16(), d.to_i16())
+        }
+        2 => {
+            let bonus = gs.rng.random_number(2) + 1
+            mg_enchant_armor(mut gs, bonus.to_i16())
+        }
+        3 => {
+            let bonus = -gs.rng.random_number(5) - gs.rng.random_number(5)
+            mg_enchant_armor(mut gs, bonus.to_i16())
+        }
+        5 => mg_bless(mut gs, 12)
+        6 => mg_bless(mut gs, 24)
+        7 => mg_bless(mut gs, 48)
+        8 => {
+            gs.player.status.word_of_recall = (25 + gs.rng.random_number(30)).to_i16()
+            mg_push_msg(mut gs, "The air about you becomes charged.")
+        }
+        _ => mg_push_msg(mut gs, "Nothing happens.")
+    }
+}
+
+/// Reads a scroll. Refused, without using a turn, while blind or confused.
+pub fn read_scroll(mut gs: GameState, inv_idx: u64) -> bool {
+    if !mg_holds(gs, inv_idx, TV_SCROLL1, TV_SCROLL2) {
+        mg_push_msg(mut gs, "That is not a scroll.")
+        return false
+    }
+    if gs.player.status.blind > 0 || gs.player.status.confused > 0 {
+        mg_push_msg(mut gs, "You are in no condition to read.")
+        return false
+    }
+    let tval = gs.player.inventory[inv_idx].tval
+    let flags = gs.player.inventory[inv_idx].flags
+    // Consume first, so effects that add to the pack see the freed space. `slot` is the
+    // index to protect from identify only while a stack of this scroll is still there.
+    let remaining = gs.player.inventory[inv_idx].count > 1
+    mg_take(mut gs.player, inv_idx, 1)
+    let slot = if remaining { inv_idx } else { PLAYER_INVENTORY_SIZE }
+    for bit in 0..32 {
+        if (flags & (1u32 << bit.to_u32())) == 0 { continue }
+        if tval == TV_SCROLL1 { mg_scroll_effect(mut gs, bit, slot) }
+        else { mg_scroll2_effect(mut gs, bit) }
+    }
+    true
+}
+
+// ------------------------------------------------------------------ staves
+
+priv fn mg_starlight(mut gs: GameState) {
+    let dirs: [Dir; 8] = [.SW, .S, .SE, .W, .E, .NW, .N, .NE]
+    for d in dirs { mg_light_ray(mut gs, d) }
+}
+
+priv fn mg_light_ray(mut gs: GameState, dir: Dir) {
+    let at = gs.player.pos
+    for _ in 0..MG_BOLT_RANGE {
+        let next = at.step(dir)
+        if next == at || !gs.dungeon.in_bounds(next) { break }
+        at = next
+        let i = gs.dungeon.tile_idx(at)
+        gs.dungeon.tiles[i].permanent_light = true
+        if gs.dungeon.tiles[i].feature_id >= MIN_CLOSED_SPACE { break }
+        let id = mg_monster_at(gs, at)
+        if id != 0 && (get_creature(gs.monsters[id].creature_id).defenses & MG_WEAK_LIGHT) != 0 {
+            let dmg = gs.rng.dice_roll(Dice.new(2, 8))
+            mg_damage_monster(mut gs, id, dmg)
+        }
+    }
+}
+
+priv fn mg_staff_effect(mut gs: GameState, bit: u64) {
+    match bit {
+        0 => mg_light_area(mut gs)
+        1 => mg_detect_objects(mut gs, TV_UP_STAIR, TV_SECRET_DOOR)
+        2 => mg_detect_objects(mut gs, TV_INVIS_TRAP, TV_VIS_TRAP)
+        3 => mg_detect_objects(mut gs, TV_GOLD, TV_GOLD)
+        4 => mg_detect_objects(mut gs, TV_CHEST, TV_MAX_OBJECT)
+        5 => mg_teleport_player(mut gs, 100)
+        10 => mg_starlight(mut gs)
+        13 => mg_sleep_many(mut gs, false)
+        14 => mg_heal_dice(mut gs, 3, 8)
+        15 => mg_potion2_effect(mut gs, 10)
+        16 => mg_potion_effect(mut gs, 22)
+        17 => mg_potion_effect(mut gs, 23)
+        19 => mg_remove_curse(mut gs)
+        20 => mg_detect_monsters(mut gs, MG_EVIL, 0)
+        21 => {
+            gs.player.status.blind = 0
+            gs.player.status.confused = 0
+            gs.player.status.poisoned = 0
+            mg_update_light(mut gs)
+            mg_push_msg(mut gs, "You feel cured.")
+        }
+        22 => mg_dispel(mut gs, MG_EVIL, 60)
+        24 => mg_scroll_effect(mut gs, 26, PLAYER_INVENTORY_SIZE)
+        _ => mg_push_msg(mut gs, "Nothing happens.")
+    }
+}
+
+/// Zaps a staff, spending one of its `p1` charges.
+pub fn use_staff(mut gs: GameState, inv_idx: u64) -> bool {
+    if !mg_holds(gs, inv_idx, TV_STAFF, TV_STAFF) {
+        mg_push_msg(mut gs, "That is not a staff.")
+        return false
+    }
+    if gs.player.inventory[inv_idx].p1 <= 0 {
+        mg_push_msg(mut gs, "The staff has no charges left.")
+        return false
+    }
+    let flags = gs.player.inventory[inv_idx].flags
+    gs.player.inventory[inv_idx].p1 -= 1
+    for bit in 0..32 {
+        if (flags & (1u32 << bit.to_u32())) != 0 { mg_staff_effect(mut gs, bit) }
+    }
+    true
+}
+
+// ------------------------------------------------------------------- wands
+
+priv fn mg_wand_effect(mut gs: GameState, bit: u64, dir: Dir) {
+    let (id, _) = mg_trace(gs, dir)
+    match bit {
+        0 => {
+            mg_light_ray(mut gs, dir)
+            mg_push_msg(mut gs, "A line of blue shimmering light appears.")
+        }
+        1 => {
+            let dmg = gs.rng.dice_roll(Dice.new(4, 8))
+            mg_bolt(mut gs, dir, dmg, MG_WEAK_LIGHT, MG_IMMUNE_LIGHT)
+        }
+        2 => {
+            let dmg = gs.rng.dice_roll(Dice.new(6, 8))
+            mg_bolt(mut gs, dir, dmg, MG_WEAK_FROST, MG_IMMUNE_FROST)
+        }
+        3 => {
+            let dmg = gs.rng.dice_roll(Dice.new(9, 8))
+            mg_bolt(mut gs, dir, dmg, MG_WEAK_FIRE, MG_IMMUNE_FIRE)
+        }
+        4 => mg_stone_to_mud(mut gs, dir)
+        5 => { if id != 0 { mg_polymorph(mut gs, id) } }
+        6 => {
+            if id != 0 {
+                let amount = gs.rng.dice_roll(Dice.new(4, 6))
+                gs.monsters[id].hp += amount
+                if gs.monsters[id].hp > gs.monsters[id].max_hp { gs.monsters[id].hp = gs.monsters[id].max_hp }
+                gs.monsters[id].sleep_count = 0
+            }
+        }
+        7 => { if id != 0 { gs.monsters[id].speed += 1 } }
+        8 => { if id != 0 { gs.monsters[id].speed -= 1 } }
+        9 => { if id != 0 { mg_confuse(mut gs, id) } }
+        10 => { if id != 0 { mg_sleep(mut gs, id) } }
+        11 => {
+            if id != 0 && (get_creature(gs.monsters[id].creature_id).defenses & MG_UNDEAD) == 0 {
+                mg_damage_monster(mut gs, id, 75)
+            }
+        }
+        12 => mg_destroy_line(mut gs, dir)
+        13 => {
+            let dmg = gs.rng.dice_roll(Dice.new(2, 6))
+            mg_bolt(mut gs, dir, dmg, 0, 0)
+        }
+        16 => { if id != 0 { mg_teleport_monster(mut gs, id) } }
+        17 => mg_destroy_line(mut gs, dir)
+        18 => mg_ball(mut gs, dir, 32, MG_WEAK_LIGHT, MG_IMMUNE_LIGHT)
+        19 => mg_ball(mut gs, dir, 48, MG_WEAK_FROST, MG_IMMUNE_FROST)
+        20 => mg_ball(mut gs, dir, 72, MG_WEAK_FIRE, MG_IMMUNE_FIRE)
+        21 => mg_ball(mut gs, dir, 12, 0x0040, 0x00100000)
+        22 => mg_ball(mut gs, dir, 60, 0x0080, 0x00200000)
+        _ => mg_push_msg(mut gs, "Nothing happens.")
+    }
+}
+
+priv fn mg_destroy_line(mut gs: GameState, dir: Dir) {
+    let at = gs.player.pos
+    for _ in 0..MG_BOLT_RANGE {
+        let next = at.step(dir)
+        if next == at || !gs.dungeon.in_bounds(next) { break }
+        at = next
+        mg_destroy_fixture(mut gs, at)
+        if gs.dungeon.get_tile(at).feature_id >= MIN_CLOSED_SPACE { break }
+    }
+}
+
+/// Fires a wand along `dir`, spending one of its `p1` charges.
+pub fn aim_wand(mut gs: GameState, inv_idx: u64, dir: Dir) -> bool {
+    if !mg_holds(gs, inv_idx, TV_WAND, TV_WAND) {
+        mg_push_msg(mut gs, "That is not a wand.")
+        return false
+    }
+    if dir == .None || dir == .Wait { return false }
+    if gs.player.inventory[inv_idx].p1 <= 0 {
+        mg_push_msg(mut gs, "The wand has no charges left.")
+        return false
+    }
+    let flags = gs.player.inventory[inv_idx].flags
+    gs.player.inventory[inv_idx].p1 -= 1
+    let aimed = mg_aim(mut gs, dir)
+    for bit in 0..32 {
+        if (flags & (1u32 << bit.to_u32())) == 0 { continue }
+        // Wand of Wonder picks one of the other effects.
+        let effect = if bit == 23 { gs.rng.rand_int(11) } else { bit }
+        mg_wand_effect(mut gs, effect, aimed)
+    }
+    true
+}
+
+// ------------------------------------------------------------------ spells
+
+/// UMoria's INT/WIS adjustment used by spell failure.
+priv fn mg_mind_bonus(stat: u8) -> i32 {
+    if stat > 117 { 7 } else if stat > 107 { 6 } else if stat > 87 { 5 } else if stat > 67 { 4 }
+    else if stat > 17 { 3 } else if stat > 14 { 2 } else if stat > 7 { 1 } else { 0 }
+}
+
+priv fn mg_spell_needs_dir(priest: bool, spell: u8) -> bool {
+    if priest { return spell == 8 || spell == 17 }
+    spell == 0 || spell == 6 || spell == 7 || spell == 8 || spell == 10 || spell == 14 || spell == 15 ||
+        spell == 19 || spell == 22 || spell == 23 || spell == 24 || spell == 26 || spell == 28
+}
+
+/// Word of Destruction, Genocide, Earthquake and Glyph of Warding are not ported yet.
+priv fn mg_spell_ported(priest: bool, spell: u8) -> bool {
+    if priest { spell != 21 && spell != 29 } else { spell != 29 && spell != 30 }
+}
+
+priv fn mg_mage_spell(mut gs: GameState, spell: u8, dir: Dir) {
+    match spell {
+        0 => mg_wand_effect(mut gs, 13, dir)
+        1 => mg_detect_monsters(mut gs, 0, 0)
+        2 => mg_teleport_player(mut gs, 10)
+        3 => mg_light_area(mut gs)
+        4 => mg_heal_dice(mut gs, 4, 4)
+        5 => mg_detect_objects(mut gs, TV_INVIS_TRAP, TV_SECRET_DOOR)
+        6 => mg_wand_effect(mut gs, 21, dir)
+        7 => mg_wand_effect(mut gs, 9, dir)
+        8 => mg_wand_effect(mut gs, 1, dir)
+        9 => mg_destroy_adjacent(mut gs)
+        10 => mg_wand_effect(mut gs, 10, dir)
+        11 => mg_potion2_effect(mut gs, 12)
+        12 => mg_teleport_player(mut gs, gs.player.level.to_i32() * 5)
+        13 => mg_remove_curse(mut gs)
+        14 => mg_wand_effect(mut gs, 2, dir)
+        15 => mg_stone_to_mud(mut gs, dir)
+        16 => mg_create_food(mut gs)
+        17 => mg_recharge(mut gs, 20)
+        18 => mg_sleep_many(mut gs, true)
+        19 => mg_wand_effect(mut gs, 5, dir)
+        20 => mg_identify(mut gs, PLAYER_INVENTORY_SIZE)
+        21 => mg_sleep_many(mut gs, false)
+        22 => mg_wand_effect(mut gs, 3, dir)
+        23 => mg_wand_effect(mut gs, 8, dir)
+        24 => mg_wand_effect(mut gs, 19, dir)
+        25 => mg_recharge(mut gs, 60)
+        26 => mg_wand_effect(mut gs, 16, dir)
+        27 => mg_potion_effect(mut gs, 22)
+        28 => mg_wand_effect(mut gs, 20, dir)
+        _ => {}
+    }
+}
+
+priv fn mg_priest_spell(mut gs: GameState, spell: u8, dir: Dir) {
+    let level = gs.player.level.to_i32()
+    match spell {
+        0 => mg_detect_monsters(mut gs, MG_EVIL, 0)
+        1 => mg_heal_dice(mut gs, 3, 3)
+        2 => mg_bless(mut gs, 12)
+        3 => { gs.player.status.afraid = 0 }
+        4 => mg_light_area(mut gs)
+        5 => mg_detect_objects(mut gs, TV_INVIS_TRAP, TV_VIS_TRAP)
+        6 => mg_detect_objects(mut gs, TV_UP_STAIR, TV_SECRET_DOOR)
+        7 => mg_potion2_effect(mut gs, 11)
+        8 => mg_wand_effect(mut gs, 9, dir)
+        9 => mg_teleport_player(mut gs, level * 3)
+        10 => mg_heal_dice(mut gs, 4, 4)
+        11 => mg_bless(mut gs, 24)
+        12 => mg_sleep_many(mut gs, true)
+        13 => mg_create_food(mut gs)
+        14 => mg_remove_curse(mut gs)
+        15 => {
+            mg_potion2_effect(mut gs, 8)
+            mg_potion2_effect(mut gs, 9)
+        }
+        16 => mg_potion2_effect(mut gs, 12)
+        17 => {
+            let dmg = gs.rng.dice_roll(Dice.new(3, 6)) + level
+            mg_ball(mut gs, dir, dmg, MG_EVIL, 0)
+        }
+        18 => mg_heal_dice(mut gs, 8, 4)
+        19 => mg_potion2_effect(mut gs, 10)
+        20 => mg_scroll_effect(mut gs, 27, PLAYER_INVENTORY_SIZE)
+        22 => mg_map_area(mut gs)
+        23 => mg_heal_dice(mut gs, 16, 4)
+        24 => {
+            for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+                let m = gs.monsters[i]
+                if !m.alive || !los(gs.dungeon, gs.player.pos, m.pos) { continue }
+                let t = get_creature(m.creature_id)
+                if (t.defenses & MG_UNDEAD) == 0 || t.level.to_i32() >= level { continue }
+                mg_confuse(mut gs, i)
+            }
+        }
+        25 => mg_bless(mut gs, 48)
+        26 => mg_dispel(mut gs, MG_UNDEAD, 3 * level)
+        27 => mg_heal(mut gs, 200)
+        28 => mg_dispel(mut gs, MG_EVIL, 3 * level)
+        30 => {
+            gs.player.status.afraid = 0
+            gs.player.status.poisoned = 0
+            mg_heal(mut gs, 1000)
+            mg_dispel(mut gs, MG_EVIL, 4 * level)
+        }
+        _ => {}
+    }
+}
+
+/// Casts a learnt spell or prayer (`spell_idx` is 0..31 in the class's list). A failed
+/// roll still costs mana and the turn; a refused cast costs neither.
+pub fn cast_spell(mut gs: GameState, spell_idx: u8, dir: Dir) -> bool {
+    let class_id = gs.player.class_id
+    let kind = get_class(class_id).magic
+    if kind == .NoMagic {
+        mg_push_msg(mut gs, "You can't cast spells!")
+        return false
+    }
+    let priest = kind == .Priest
+    let spell = get_spell(class_id, spell_idx)
+    if spell_idx >= 31 || spell.level == 99 || spell.level.to_u16() > gs.player.level ||
+        (gs.player.spells_learnt & (1u32 << spell_idx.to_u32())) == 0 {
+        mg_push_msg(mut gs, "You don't know that spell.")
+        return false
+    }
+    if gs.player.status.blind > 0 || gs.player.status.confused > 0 {
+        mg_push_msg(mut gs, "You are in no condition to cast.")
+        return false
+    }
+    if spell.mana.to_i32() > gs.player.mana {
+        mg_push_msg(mut gs, "You don't have enough mana.")
+        return false
+    }
+    if !mg_spell_ported(priest, spell_idx) {
+        mg_push_msg(mut gs, "That magic does not work yet.")
+        return false
+    }
+    if mg_spell_needs_dir(priest, spell_idx) && (dir == .None || dir == .Wait) { return false }
+
+    let stat = if priest { A_WIS } else { A_INT }
+    let chance = spell.fail_chance.to_i32() - 3 * (gs.player.level.to_i32() - spell.level.to_i32()) -
+        3 * (mg_mind_bonus(gs.player.stats_used[stat]) - 1)
+    if chance > 95 { chance = 95 }
+    if chance < 5 { chance = 5 }
+    gs.player.mana -= spell.mana.to_i32()
+    if gs.rng.random_number(100) < chance {
+        mg_push_msg(mut gs, "You failed to get the spell off!")
+        return true
+    }
+    if priest { mg_priest_spell(mut gs, spell_idx, dir) }
+    else { mg_mage_spell(mut gs, spell_idx, dir) }
+    let bit = 1u32 << spell_idx.to_u32()
+    if (gs.player.spells_worked & bit) == 0 {
+        gs.player.spells_worked |= bit
+        gs.player.exp += spell.exp_gain.to_i32() << 2
+        if gs.player.exp > gs.player.max_exp { gs.player.max_exp = gs.player.exp }
+    }
+    true
+}

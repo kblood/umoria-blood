@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Menus and full-screen notices, drawn over the 3D view.
+
+namespace umoria_3d
+
+/// An item's name for a menu. The kind is named when the player does not yet know the item,
+/// so potions, scrolls and other magic keep their secret.
+priv fn item_label(i: umoria_core.Item) -> str {
+    if i.is_empty() { return "(nothing)" }
+    let kind = magic_kind(i.tval)
+    let magic = !kind.is_empty()
+    let n = i.count
+    let known = i.identified || !magic
+    let base = if !known { "$kind (unknown)" }
+        else if magic && !i.name.starts_with("&") { "$kind of ${i.name}" }
+        else { i.name.clone() }
+    let bare = base.replace("& ", "").replace("ch~", if n > 1 { "ches" } else { "ch" })
+        .replace("~", if n > 1 { "s" } else { "" })
+    let out = if n > 1 { "$n $bare" } else { bare }
+    if i.damage.sides > 0 && i.tval >= umoria_core.TV_BOW && i.tval <= umoria_core.TV_DIGGING {
+        out.push(" (${i.damage.count}d${i.damage.sides})")
+    }
+    if i.identified && (i.to_hit != 0 || i.to_damage != 0) {
+        out.push(" (${signed(i.to_hit)},${signed(i.to_damage)})")
+    }
+    if i.ac > 0 { out.push(" [${i.ac}${if i.identified && i.to_ac != 0 { signed(i.to_ac) } else { "" }}]") }
+    if i.identified && i.cursed { out.push(" {cursed}") }
+    out
+}
+
+priv fn signed(n: i16) -> str { if n < 0 { "$n" } else { "+$n" } }
+
+/// The kind word for items whose name is only their effect, or "".
+priv fn magic_kind(tval: u8) -> str {
+    if tval == umoria_core.TV_POTION1 || tval == umoria_core.TV_POTION2 { return "Potion" }
+    if tval == umoria_core.TV_SCROLL1 || tval == umoria_core.TV_SCROLL2 { return "Scroll" }
+    if tval == umoria_core.TV_WAND { return "Wand" }
+    if tval == umoria_core.TV_STAFF { return "Staff" }
+    if tval == umoria_core.TV_RING { return "Ring" }
+    if tval == umoria_core.TV_AMULET { return "Amulet" }
+    ""
+}
+
+priv struct Row { icon: Option<u8>, text: str, color: u32 }
+
+priv fn plain(text: str) -> Row { Row { icon: .None, text: text.clone(), color: INK } }
+priv fn faint(text: str) -> Row { Row { icon: .None, text: text.clone(), color: INK_DIM } }
+
+const ROW_H: i32 = 15
+
+/// A centred list. It uses two columns when the rows do not fit in one.
+priv fn draw_list(mut cv: Canvas, atlas: Atlas3D, title: str, rows: Vec<Row>, footer: str) {
+    let head: i32 = 40
+    let room = std.num.max((cv.h - 24 - head - 24) / ROW_H, 1)
+    let count = rows.len().to_i32()
+    let columns = if count > room && cv.w >= 560 { 2 } else { 1 }
+    let per = std.num.min((count + columns - 1) / columns, room)
+    let w = std.num.min(cv.w - 16, if columns == 2 { 900 } else { 560 })
+    let h = head + std.num.max(per, 3) * ROW_H + 26
+    let x = (cv.w - w) / 2
+    let y = std.num.max((cv.h - h) / 2, 4)
+    fill_rect(mut cv, 0, 0, cv.w, cv.h, 0x000000, 120)
+    panel(mut cv, x, y, w, h, 236)
+    draw_centered(mut cv, cv.w / 2, y + 9, title, GOLD, if text_width(title, 2) < w - 20 { 2 } else { 1 })
+    fill_rect(mut cv, x + 12, y + head - 3, w - 24, 1, 0x5A4630, 256)
+    let cw = (w - 24) / columns
+    for i in 0..count {
+        if i >= per * columns { break }
+        let row = rows[i.to_u64()]
+        let rx = x + 14 + (i / per) * cw
+        let ry = y + head + 2 + (i % per) * ROW_H
+        let tx = rx
+        if row.icon is .Some(cell) {
+            blit_cell(mut cv, atlas.items, cell, rx, ry - 1, ROW_H, .Keep, 256)
+            tx += ROW_H + 5
+        }
+        draw_text(mut cv, tx, ry, fit_text(row.text, rx + cw - 8 - tx), row.color, 1)
+    }
+    let hint = if count > per * columns { "${count - per * columns} more not shown   $footer" } else { footer.clone() }
+    draw_centered(mut cv, cv.w / 2, y + h - 19, fit_text(hint, w - 16), INK_DIM, 1)
+}
+
+/// Letters a..z for a menu line.
+priv fn letter(i: u64) -> str {
+    let abc = "abcdefghijklmnopqrstuvwxyz"
+    let k = std.num.min(i, 25u64)
+    abc[k..k + 1].clone()
+}
+
+priv fn item_row(key: str, i: umoria_core.Item) -> Row {
+    Row { icon: .Some(item_cell(i.tval, i.sval)), text: "$key) ${item_label(i)}", color: INK }
+}
+
+priv fn pack_rows(gs: umoria_core.GameState) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for i in 0..umoria_core.EQUIP_WIELD {
+        if i >= gs.player.inventory.len() { break }
+        let it = gs.player.inventory[i]
+        if !it.is_empty() { rows.push(item_row(letter(i), it)) }
+    }
+    if rows.is_empty() { rows.push(faint("Your pack is empty.")) }
+    rows
+}
+
+priv fn draw_inventory(mut cv: Canvas, atlas: Atlas3D, gs: umoria_core.GameState) {
+    let lb = gs.player.pack_weight / 10
+    draw_list(mut cv, atlas, "Inventory", pack_rows(gs), "Pack weight $lb lb   [Esc] close")
+}
+
+const SLOT_NAMES: [str; 12] = [
+    "Wielding", "On head", "Around neck", "On body", "On arm", "On hands",
+    "Right hand", "Left hand", "On feet", "About body", "Light", "Spare weapon",
+]
+
+priv fn draw_equipment(mut cv: Canvas, atlas: Atlas3D, gs: umoria_core.GameState) {
+    let rows: Vec<Row> = []
+    for i in 0..12u64 {
+        let slot = umoria_core.EQUIP_WIELD + i
+        if slot >= gs.player.inventory.len() { break }
+        let it = gs.player.inventory[slot]
+        let key = letter(i)
+        let name = SLOT_NAMES[i]
+        rows.push(if it.is_empty() { faint("$key) $name: -") } else {
+            Row { icon: .Some(item_cell(it.tval, it.sval)), text: "$key) $name: ${item_label(it)}", color: INK }
+        })
+    }
+    draw_list(mut cv, atlas, "Equipment", rows, "[Esc] close")
+}
+
+priv fn draw_store(mut cv: Canvas, atlas: Atlas3D, gs: umoria_core.GameState, id: u8) {
+    let name = umoria_core.store_name(id)
+    let title = if name.is_empty() { "Store" } else { name }
+    let rows: Vec<Row> = []
+    if id.to_u64() < gs.stores.len() {
+        let store = gs.stores[id.to_u64()]
+        // The owner's row also holds the race and shop: keep the name.
+        let owner = umoria_core.get_store_owner(store.owner_id).name
+        let cut = owner.find("(") ?? owner.len()
+        rows.push(faint("Owner: ${owner[0..cut].trim()}"))
+        let n: u64 = 0
+        for r in store.stock {
+            // A negative cost is a price not yet settled by haggling.
+            let price = if r.cost < 0 { -r.cost } else { r.cost }
+            let row = item_row(letter(n), r.item)
+            row.text.push("  -  $price gold")
+            if price > gs.player.gold { row.color = INK_DIM }
+            rows.push(row)
+            n += 1
+        }
+        if n == 0 { rows.push(faint("The shelves are bare.")) }
+    }
+    draw_list(mut cv, atlas, title, rows, "Your gold: ${gs.player.gold}   [Esc] leave")
+}
+
+/// Keys as the input mapper reads them, for the player's chosen layout.
+priv fn draw_help(mut cv: Canvas, atlas: Atlas3D, gs: umoria_core.GameState) {
+    let rows: Vec<Row> = match gs.controls {
+        .Wasd3D => [
+            plain("W S / A D    step ahead and back / sidestep")
+            plain("Q / E        turn left / right 45 degrees")
+            plain("Space / g    open a door / pick up")
+            plain("i / Tab      inventory / equipment")
+            plain("Shift+W / T  wear or wield / take off")
+            plain("u / r        quaff a potion / read a scroll")
+        ]
+        _ => [
+            plain(if gs.controls == .ClassicVi { "h j k l      move   y u b n  diagonals" } else { "Arrows       move   1-9  numpad" })
+            plain("Shift+move   run")
+            plain("o c / g      open, close a door / pick up")
+            plain("i / e        inventory / equipment")
+            plain("w / Shift+T  wear or wield / take off")
+            plain("q / r        quaff a potion / read a scroll")
+        ]
+    }
+    rows.push(plain("m / p        cast a spell / pray"))
+    rows.push(plain("z / Shift+Z  aim a wand / use a staff"))
+    rows.push(plain("< / >        take stairs up / down"))
+    rows.push(plain("Shift+E / R  eat / rest"))
+    rows.push(plain("Shift+M / C  map / character"))
+    rows.push(plain("F1 F2 F3     ASCII, 2D tiles, 3D view   F4  key layout"))
+    rows.push(faint("On the map, red is a monster and blue a staircase."))
+    draw_list(mut cv, atlas, "Help", rows, "[Esc] close")
+}
+
+const STAT_NAMES: [str; 6] = ["STR", "INT", "WIS", "DEX", "CON", "CHR"]
+
+/// UMoria writes stats above 18 as 18/01 to 18/100.
+priv fn stat_text(v: u8) -> str {
+    if v <= 18 { return "$v" }
+    let over = v - 18
+    if over < 10 { "18/0$over" } else { "18/$over" }
+}
+
+priv fn draw_character(mut cv: Canvas, atlas: Atlas3D, gs: umoria_core.GameState, title: str, footer: str) {
+    let p = gs.player
+    let race = umoria_core.get_race(p.race_id).name
+    let class = umoria_core.get_class(p.class_id).title
+    let rows: Vec<Row> = [
+        plain("Name   ${p.name}"), plain("Race   $race"), plain("Class  $class")
+        plain("Level  ${p.level}   Exp ${p.exp}   Gold ${p.gold}")
+        plain("HP     ${p.hp}/${p.max_hp}   Mana ${p.mana}/${p.max_mana}")
+        plain("To hit ${signed(p.display_to_hit)}   Damage ${signed(p.display_to_damage)}   AC ${p.display_ac}")
+    ]
+    for i in 0..6u64 { rows.push(plain("${STAT_NAMES[i]}    ${stat_text(p.stats_used[i])}")) }
+    for line in p.history { rows.push(faint(line.clone())) }
+    draw_list(mut cv, atlas, title, rows, footer)
+}
+
+priv fn draw_spells(mut cv: Canvas, atlas: Atlas3D, gs: umoria_core.GameState, book: u8) {
+    let p = gs.player
+    let rows: Vec<Row> = []
+    // A book's flags name the spells it holds.
+    let held = if book.to_u64() < p.inventory.len() { p.inventory[book.to_u64()].flags } else { 0u32 }
+    let n: u64 = 0
+    for s in 0..31u8 {
+        let bit = 1u32 << s.to_u32()
+        if held & bit == 0 { continue }
+        let spell = umoria_core.get_spell(p.class_id, s)
+        if spell.level >= 99 { continue }
+        let learnt = p.spells_learnt & bit != 0
+        let text = "${letter(n)}) ${spell.name}   level ${spell.level}   mana ${spell.mana}"
+        rows.push(if learnt { plain(text) } else { faint(text) })
+        n += 1
+    }
+    if n == 0 { rows.push(faint("There is nothing here you can learn.")) }
+    draw_list(mut cv, atlas, "Spells", rows, "[Esc] close")
+}
+
+priv fn draw_messages_screen(mut cv: Canvas, atlas: Atlas3D, gs: umoria_core.GameState) {
+    let rows: Vec<Row> = []
+    let n = gs.messages.len()
+    let room = std.num.max((cv.h - 88) / ROW_H, 1).to_u64()
+    for i in (if n > room { n - room } else { 0 })..n { rows.push(plain(gs.messages[i].clone())) }
+    if n == 0 { rows.push(faint("No messages yet.")) }
+    draw_list(mut cv, atlas, "Messages", rows, "[Esc] close")
+}
+
+priv fn draw_options(mut cv: Canvas, atlas: Atlas3D, gs: umoria_core.GameState) {
+    let o = gs.options
+    let rows: Vec<Row> = []
+    let list = [
+        ("Cut corners when running", o.run_cut_corners), ("Examine corners when running", o.run_examine_corners)
+        ("Show self while running", o.run_print_self), ("Stop at map edge", o.find_bound)
+        ("Run through open doors", o.run_ignore_doors), ("Prompt to pick up", o.prompt_to_pickup)
+        ("Show weights", o.show_inventory_weights), ("Highlight mineral seams", o.highlight_seams)
+        ("Beep on error", o.error_beep_sound), ("Show message counts", o.display_counts)
+    ]
+    let n: u64 = 0
+    for entry in list {
+        rows.push(plain("${letter(n)}) [${if entry.1 { "x" } else { " " }}] ${entry.0}"))
+        n += 1
+    }
+    draw_list(mut cv, atlas, "Options", rows, "[Esc] close")
+}
+
+priv fn draw_map_screen(mut cv: Canvas, gs: umoria_core.GameState) {
+    fill_rect(mut cv, 0, 0, cv.w, cv.h, 0x000000, 150)
+    let d = gs.dungeon
+    let scale = std.num.max(1, std.num.min((cv.w - 24) / d.width, (cv.h - 64) / d.height))
+    let w = std.num.min(d.width * scale, cv.w - 16)
+    let h = std.num.min(d.height * scale, cv.h - 56)
+    let x = (cv.w - w) / 2
+    let y = (cv.h - h) / 2
+    panel(mut cv, x - 6, y - 26, w + 12, h + 48, 236)
+    draw_centered(mut cv, cv.w / 2, y - 20, "Map  -  ${depth_label(d.level)}", GOLD, 1)
+    // Centre on the level when it fits, on the player when it does not.
+    let fits = d.width * scale <= w && d.height * scale <= h
+    let cx = if fits { d.width / 2 } else { gs.player.pos.x }
+    let cy = if fits { d.height / 2 } else { gs.player.pos.y }
+    draw_map(mut cv, gs, x, y, w, h, scale, cx, cy)
+    draw_centered(mut cv, cv.w / 2, y + h + 5, "[Esc] close", INK_DIM, 1)
+}
+
+/// One line in a box above the status bar.
+priv fn draw_prompt(mut cv: Canvas, text: str) {
+    let w = std.num.min(text_width(text, 1) + 32, cv.w - 8)
+    let x = (cv.w - w) / 2
+    let y = cv.h * 58 / 100
+    panel(mut cv, x, y, w, 29, 236)
+    draw_centered(mut cv, cv.w / 2, y + 8, fit_text(text, w - 12), GOLD, 1)
+}
+
+/// Large words with lines under them, or at the bottom when `low`, over a tinted view.
+priv fn draw_notice(mut cv: Canvas, title: str, lines: Vec<str>, tint: u32, alpha: u32, color: u32, low: bool) {
+    fill_rect(mut cv, 0, 0, cv.w, cv.h, tint, alpha)
+    let scale = std.num.clamp<i32>(cv.w / (title.len().to_i32() * GLYPH_W * 2), 1, 7)
+    let y = cv.h * (if low { 7 } else { 22 }) / 100
+    draw_centered(mut cv, cv.w / 2 + scale, y + scale, title, scale_rgb(color, 70), scale)
+    draw_centered(mut cv, cv.w / 2, y, title, color, scale)
+    y = if low { cv.h - lines.len().to_i32() * 17 - 40 } else { y + GLYPH_H * scale + 16 }
+    let widest: i32 = 0
+    for l in lines { widest = std.num.max(widest, text_width(l, 1)) }
+    let w = std.num.min(widest + 40, cv.w - 8)
+    panel(mut cv, (cv.w - w) / 2, y, w, lines.len().to_i32() * 17 + 18, 200)
+    y += 10
+    for l in lines {
+        draw_centered(mut cv, cv.w / 2, y, fit_text(l, w - 12), INK, 1)
+        y += 17
+    }
+}
+
+priv fn draw_screen(mut cv: Canvas, gs: umoria_core.GameState, atlas: Atlas3D) {
+    let p = gs.player
+    match gs.screen {
+        .Playing => {}
+        .Title => draw_notice(mut cv, "UMORIA", [
+            "The Dungeons of Moria, in Blood"
+            "After UMoria 5.7.15 by Robert A. Koeneke and James E. Wilson"
+            ""
+            "Slay the Balrog in the deepest halls."
+            "Press Enter to begin"
+        ], 0x000000, 40, 0xF0A83C, true)
+        .CharacterCreation => draw_character(mut cv, atlas, gs, "Create your character", "[Enter] accept   [Esc] back")
+        .Inventory => draw_inventory(mut cv, atlas, gs)
+        .Equipment => draw_equipment(mut cv, atlas, gs)
+        .CharacterSheet => draw_character(mut cv, atlas, gs, "Character", "[Esc] close")
+        .SpellList { book } => draw_spells(mut cv, atlas, gs, book)
+        .StoreView { store_id } => draw_store(mut cv, atlas, gs, store_id)
+        .Map => draw_map_screen(mut cv, gs)
+        .Help => draw_help(mut cv, atlas, gs)
+        .Messages => draw_messages_screen(mut cv, atlas, gs)
+        .Options => draw_options(mut cv, atlas, gs)
+        .Recall => draw_recall(mut cv, atlas, gs)
+        .DirPrompt(_) => draw_prompt(mut cv, "Which direction?")
+        .ItemPrompt(_) => draw_list(mut cv, atlas, "Which item?", pack_rows(gs), "Press a letter   [Esc] cancel")
+        .QuitConfirm => draw_prompt(mut cv, "Really quit? (y/n)")
+        .Death => {
+            let by = if gs.died_from.is_empty() { "unknown causes" } else { gs.died_from.clone() }
+            draw_notice(mut cv, "YOU HAVE DIED", [
+                "${p.name}, level ${p.level}"
+                "Killed by $by"
+                "${depth_label(gs.dungeon.level)}, turn ${gs.turn}, ${p.gold} gold"
+            ], 0x500404, 150, 0xF04030, false)
+        }
+        .Victory => draw_notice(mut cv, "VICTORY", [
+            "${p.name}, level ${p.level}, has slain the Balrog"
+            "All hail the ruler of Moria!"
+            "Turn ${gs.turn}, ${p.gold} gold"
+        ], 0x584008, 130, 0xFFD860, false)
+    }
+}
+
+/// Monsters in view, as the recall screen.
+priv fn draw_recall(mut cv: Canvas, atlas: Atlas3D, gs: umoria_core.GameState) {
+    let rows: Vec<Row> = []
+    for n in umoria_core.MON_MIN_INDEX_ID..gs.monsters.len() {
+        let m = gs.monsters[n]
+        if !m.alive || !m.lit { continue }
+        let c = umoria_core.get_creature(m.creature_id)
+        let away = m.pos.distance(gs.player.pos)
+        rows.push(plain("${c.name}   $away squares away"))
+    }
+    if rows.is_empty() { rows.push(faint("No monsters are in view.")) }
+    draw_list(mut cv, atlas, "Monsters in view", rows, "[Esc] close")
+}
+
+/// A hall with magma walls and its lord, behind the title.
+priv fn title_scene() -> umoria_core.GameState {
+    let gs = umoria_core.GameState.new(1)
+    gs.dungeon = umoria_core.Dungeon.new(15, 15, 50)
+    for y in 1..14i32 {
+        for x in 5..10i32 {
+            let pillar = (x == 5 || x == 9) && y % 3 == 1
+            let f = if pillar { umoria_core.TILE_MAGMA_WALL } else { umoria_core.TILE_DARK_FLOOR }
+            gs.dungeon.set_tile(umoria_core.Coord { y, x }, umoria_core.Tile.of_feature(f))
+        }
+    }
+    gs.player.pos = umoria_core.Coord { y: 12, x: 7 }
+    gs.player.facing = .N
+    gs.player.carrying_light = true
+    gs.monsters.push(umoria_core.Monster {
+        alive: true, creature_id: umoria_core.BALROG_CREATURE_ID
+        lit: true, pos: umoria_core.Coord { y: 9, x: 7 }, ..umoria_core.Monster.empty()
+    })
+    gs
+}

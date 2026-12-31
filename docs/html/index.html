@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>umoria-blood · umoria-blood</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside><div class="brand"><span>@</span> umoria-blood<small>Devlog og dokumentation</small></div><nav><a href="index.html" class="active" aria-current="page">Oversigt</a><div class="toc"><a href="#det-kan-spillet">Det kan spillet</a><a href="#kom-i-gang">Kom i gang</a><a href="#kendte-begrænsninger">Kendte begrænsninger</a><a href="#referencer">Referencer</a><a href="#licens">Licens</a></div><a href="architecture.html">Arkitektur</a><a href="devlog.html">Devlog</a><a href="challenges-and-solutions.html">Udfordringer og løsninger</a><a href="gallery.html">Galleri</a></nav></aside>
+<main>
+<h1 id="umoria-blood">umoria-blood</h1>
+<p>UMoria 5.7.15 porteret til <strong>Blood 0.0.28</strong>: den klassiske roguelike med en modulær kerne og tre udskiftelige visninger.</p>
+<blockquote><p><strong>Status 31. december 2026:</strong> Porten er færdig og spilbar. Alle 7 pakker består <code>blood check</code>, og 190 af 190 tests passerer.</p></blockquote>
+<figure><a href="../screenshots/05_3d_dungeon_classic.png"><img src="../screenshots/05_3d_dungeon_classic.png" alt="3D-visning i en klassisk Moria-gang"></a><figcaption>3D-visning i en klassisk Moria-gang</figcaption></figure>
+<h2 id="det-kan-spillet">Det kan spillet</h2>
+<div class="table"><table><tr><th>Delsystem</th><th>Valg</th><th>Skift fra kommandolinjen</th><th>Skift i spillet</th></tr><tr><td>Grafik</td><td>ASCII, 2D AMoria-fliser, 3D førsteperson, ren terminal</td><td><code>--mode ascii</code>, <code>2d</code>, <code>3d</code>, <code>tui</code></td><td><code>F1</code>, <code>F2</code>, <code>F3</code>, <code>F5</code></td></tr><tr><td>Verdensgenerering</td><td>Klassisk Moria, <code>CavernBsp</code></td><td><code>--gen classic</code>, <code>cavern</code></td><td><code>Ctrl+G</code> eller <code>Shift+F5</code></td></tr><tr><td>Styring</td><td>Vi-taster, piletaster/numpad, WASD+QE</td><td><code>--controls vi</code>, <code>arrows</code>, <code>wasd</code></td><td><code>F4</code></td></tr></table></div>
+<p>2D-visningen kan desuden styres med musen. Uden <code>--controls</code> vælges Vi-taster i ASCII og TUI, piletaster i 2D og WASD i 3D.</p>
+<p>Indholdet omfatter 279 monstre og 215 angreb, 420 genstande, 8 racer, 6 klasser, 62 formularer og 6 butikker med 18 ejere.</p>
+<figure class="diagram"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" font-family="monospace" font-size="15" role="img" aria-label="Arkitekturdiagram">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#d4a24c"/></marker></defs>
+<rect width="900" height="470" rx="10" fill="#14110f"/>
+<g fill="#221c18" stroke="#6b5a45" stroke-width="1.5">
+<rect x="350" y="25" width="200" height="60" rx="6"/>
+<rect x="40" y="150" width="200" height="60" rx="6"/>
+<rect x="350" y="150" width="200" height="60" rx="6" stroke="#b33a2b" stroke-width="3"/>
+<rect x="40" y="375" width="200" height="60" rx="6"/>
+<rect x="100" y="270" width="200" height="60" rx="6"/>
+<rect x="350" y="270" width="200" height="60" rx="6"/>
+<rect x="600" y="270" width="200" height="60" rx="6"/>
+</g>
+<g fill="#f0d9a8" text-anchor="middle">
+<text x="450" y="50">app</text><text x="140" y="175">input</text><text x="450" y="175">core</text><text x="140" y="400">window_linux</text><text x="200" y="295">render_ascii</text><text x="450" y="295">render_2d</text><text x="700" y="295">render_3d</text>
+</g>
+<g fill="#a8998a" text-anchor="middle" font-size="12">
+<text x="450" y="70">hovedløkke, valg</text><text x="140" y="195">tast/mus → Action</text><text x="450" y="195">GameState, caps: []</text><text x="140" y="420">X11 / GLX</text><text x="200" y="315">terminal</text><text x="450" y="315">tiles → pixels</text><text x="700" y="315">3D → pixels</text>
+</g>
+<g stroke="#d4a24c" stroke-width="1.5" fill="none" marker-end="url(#a)">
+<path d="M240 180H348"/><path d="M200 270L390 212"/><path d="M450 270V212"/><path d="M700 270L510 212"/><path d="M240 405H325V198H348"/>
+<path d="M350 55H140V148"/><path d="M450 85V148"/>
+</g>
+<text x="450" y="452" fill="#a8998a" font-size="12" text-anchor="middle">Pil = "afhænger af". app afhænger også af alle renderers og window_linux.</text>
+</svg>
+<figcaption>Overblik over arkitekturen</figcaption></figure>
+<h2 id="kom-i-gang">Kom i gang</h2>
+<h3 id="krav">Krav</h3>
+<ul><li>Linux x86_64 (udviklet på Ubuntu 26.04)</li><li>Blood 0.0.28</li><li>Clang 21 (<code>BLOOD_CC=clang-21</code>)</li><li>X11- og OpenGL/GLX-udviklingsfiler</li><li>Python 3, kun til dokumentationen</li></ul>
+<h3 id="byg-og-test">Byg og test</h3>
+<pre data-lang="sh"><code><span class="k">export</span> <span class="t">PATH</span>=<span class="s">&quot;$HOME/.blood/bin:$PATH&quot;</span>
+<span class="k">export</span> <span class="t">BLOOD_CC</span>=clang-<span class="n">21</span>
+blood check
+blood test
+blood build umoria_app.main -o ./umoria_app   <span class="c"># ca. 1,2 MB native binær</span>
+ln -sf umoria_app umoria-blood</code></pre>
+<h3 id="kør">Kør</h3>
+<pre data-lang="sh"><code>./umoria-blood --mode 2d
+./umoria-blood --mode 3d --gen cavern --depth <span class="n">2</span>
+./umoria-blood --mode tui                      <span class="c"># uden X11, fx over SSH</span>
+./umoria-blood --help</code></pre>
+<p>Kør fra projektets rod, så <code>assets/</code> findes, eller angiv <code>--assets DIR</code>. Spillet gemmer i <code>umoria_save.txt</code>; brug <code>--save FILE</code> og <code>--load FILE</code> til andre filer.</p>
+<h3 id="eksport-og-skærmbilleder">Eksport og skærmbilleder</h3>
+<pre data-lang="sh"><code>./umoria-blood --<span class="k">export</span>-bloodshot exports --depth <span class="n">1</span> --seed <span class="n">42</span>
+./umoria-blood --mode 3d --screenshot billede.png</code></pre>
+<p>Eksporten skriver <code>umoria_scene.blood</code>, <code>umoria_dungeon.obj</code> og <code>umoria_dungeon.mtl</code> til <code>exports/</code>.</p>
+<h3 id="byg-dokumentationen">Byg dokumentationen</h3>
+<pre data-lang="sh"><code>python3 docs/build_html.py</code></pre>
+<h2 id="kendte-begrænsninger">Kendte begrænsninger</h2>
+<ul><li><strong>Samme seed giver ikke originalens dungeon.</strong> RNG'en bygger på <code>std.rand.seeded</code>, ikke UMorias Lehmer-generator.</li><li><strong>Ingen systematisk sammenligning med C++-originalen.</strong> Testene verificerer portens egen adfærd.</li><li><strong>Vinduet kræver X11</strong> (eller XWayland). Terminalvisningen har ikke det krav.</li></ul>
+<h2 id="referencer">Referencer</h2>
+<div class="table"><table><tr><th>Reference</th><th>Bruges til</th><th>Commit</th></tr><tr><td><a href="https://github.com/dungeons-of-moria/umoria">umoria</a></td><td>Spillogik og data (5.7.15)</td><td><code>3bf8abc</code></td></tr><tr><td><a href="https://github.com/anomalyco/blood">blood</a></td><td>Sprog, <code>std</code> og <code>pkg/</code></td><td><code>23f2d2d</code></td></tr><tr><td><a href="https://github.com/anomalyco/bloodshot">bloodshot</a></td><td>Sceneformat og path tracing</td><td><code>b3a54d1</code></td></tr><tr><td><a href="https://github.com/ozekimasaki/bloodstone">bloodstone</a></td><td>Reference for Blood-grafik</td><td><code>ebfb2a4</code></td></tr><tr><td><a href="https://github.com/monikalnbo/blood-graphics">blood-graphics</a></td><td>Reference for Blood-grafik</td><td><code>bd56c2c</code></td></tr></table></div>
+<h2 id="licens">Licens</h2>
+<p><code>umoria-blood</code> er udgivet under <strong>GPL-3.0-or-later</strong>, fordi det er en portering af UMoria 5.7.15 med samme licens. Licensteksten ligger i <code>LICENSE</code> i projektets rod.</p>
+<ul><li>UMoria: Copyright (c) 1981-86 Robert A. Koeneke og 1987-94 James E. Wilson.</li><li>Licenserne for øvrige referencer skal tjekkes, før kode eller assets genbruges.</li></ul>
+<footer class="pager"><a class="next" href="architecture.html">Arkitektur →</a></footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,43 @@
+# umoria-blood
+
+UMoria 5.7.15 porteret til Blood 0.0.28 med tre udskiftelige visninger (ASCII, 2D-fliser, 3D), to banegeneratorer og tre tastaturlayouts.
+
+Kræver Linux x86_64, Blood 0.0.28, clang-21 samt X11- og OpenGL-udviklingsfiler.
+
+## Byg og test
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+export BLOOD_CC=clang-21
+blood check
+blood test                                  # 190 tests
+blood build umoria_app.main -o ./umoria_app
+ln -sf umoria_app umoria-blood
+```
+
+## Kør
+
+Kør fra projektets rod, så `assets/` findes (ellers brug `--assets DIR`).
+
+```sh
+./umoria-blood --mode ascii   # klassisk ASCII i vindue
+./umoria-blood --mode 2d      # 2D AMoria-fliser (standard)
+./umoria-blood --mode 3d      # 3D førsteperson
+./umoria-blood --mode tui     # ren terminal, fx over SSH
+```
+
+I vinduet: `F1`/`F2`/`F3` vælger visning, `F5` skifter cyklisk, `F4` skifter taster, `Ctrl+G` skifter banegenerator, `Ctrl+S` gemmer, `?` viser hjælp.
+
+## Eksportér til Bloodshot
+
+```sh
+./umoria-blood --export-bloodshot exports --depth 1 --seed 42
+```
+
+## Dokumentation
+
+Åbn [docs/html/index.html](docs/html/index.html). Byg den igen med `python3 docs/build_html.py`.
+
+## Licens
+
+GPL-3.0-or-later, se [LICENSE](LICENSE). UMoria: Copyright (c) 1981-86 Robert A. Koeneke, 1987-94 James E. Wilson.

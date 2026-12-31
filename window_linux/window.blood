@@ -1,0 +1,87 @@
+/// Native window host and headless screenshot writers.
+namespace umoria_window
+
+/// The C entry points in `x11_host.c`. Provide this in `main`, then use `HostWindow`.
+pub extern service X11Host {
+    priv fn raw_open(title: std.ffi.CStr, w: i32, h: i32) -> i32 = "umoria_win_open"
+    priv fn raw_present(@ptr rgba: [u8], w: i32, h: i32) = "umoria_win_present_rgba"
+    priv fn raw_poll(mut kind: i32, mut a: i32, mut b: i32, mut mods: i32) -> i32 = "umoria_win_poll_event"
+    priv fn raw_sleep(ms: i32) = "umoria_win_sleep_ms"
+    priv fn raw_close() = "umoria_win_close"
+}
+
+pub const KEY_ENTER: u32 = 1001
+pub const KEY_ESC: u32 = 1002
+pub const KEY_BACKSPACE: u32 = 1003
+pub const KEY_TAB: u32 = 1004
+pub const KEY_UP: u32 = 1005
+pub const KEY_DOWN: u32 = 1006
+pub const KEY_LEFT: u32 = 1007
+pub const KEY_RIGHT: u32 = 1008
+pub const KEY_F1: u32 = 1009
+pub const KEY_F2: u32 = 1010
+pub const KEY_F3: u32 = 1011
+pub const KEY_F4: u32 = 1012
+pub const KEY_F5: u32 = 1013
+
+/// Largest accepted window or image side.
+pub const MAX_SIDE: u32 = 16384
+
+@derive(Copy, Eq)
+pub enum WinEvent {
+    /// `code` is an ASCII byte or a `KEY_*` constant. Ctrl+P is `'p'` with `ctrl` set.
+    Key { code: u32, shift: bool, ctrl: bool }
+    /// Window pixels, not framebuffer pixels. Buttons 4 and 5 are the scroll wheel.
+    Mouse { x: i32, y: i32, button: u32 }
+    Resize { w: u32, h: u32 }
+    Close
+}
+
+/// The process's one open window.
+pub struct HostWindow {
+    priv opened: bool
+}
+
+/// `.None` when there is no usable display, a size is out of range, `title` contains NUL, or a
+/// window is already open.
+pub fn HostWindow.open(title: str, w: u32, h: u32) -> Option<HostWindow> needs { X11Host } {
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE { return .None }
+    let ok = provide { std.mem.Arena } {
+        try {
+            X11Host.raw_open(std.ffi.CStr.from_str(title)?, w.to_i32(), h.to_i32()) == 1
+        } catch { std.Malformed { .. } => false }
+    }
+    if ok { .Some(HostWindow { opened: true }) } else { .None }
+}
+
+/// Draws an RGBA8 frame stretched to the window. False when `rgba` is not `w * h * 4` bytes.
+pub fn HostWindow.present_rgba(win: HostWindow, rgba: Vec<u8>, w: u32, h: u32) -> bool needs { X11Host } {
+    if !win.opened || !valid_image(rgba, w, h) { return false }
+    X11Host.raw_present(rgba, w.to_i32(), h.to_i32())
+    true
+}
+
+/// The next queued event, without blocking.
+pub fn HostWindow.poll_event(win: HostWindow) -> Option<WinEvent> needs { X11Host } {
+    if !win.opened { return .None }
+    let kind: i32 = 0
+    let a: i32 = 0
+    let b: i32 = 0
+    let mods: i32 = 0
+    X11Host.raw_poll(mut kind, mut a, mut b, mut mods)
+    match kind {
+        1 => .Some(.Key { code: a.to_u32(), shift: (mods & 1) != 0, ctrl: (mods & 2) != 0 }),
+        2 => .Some(.Mouse { x: a, y: b, button: mods.to_u32() }),
+        3 => .Some(.Resize { w: a.to_u32(), h: b.to_u32() }),
+        4 => .Some(.Close),
+        _ => .None,
+    }
+}
+
+pub fn HostWindow.sleep_ms(_win: HostWindow, ms: u32) needs { X11Host } {
+    X11Host.raw_sleep(std.num.min(ms, 60_000).to_i32())
+}
+
+pub fn HostWindow.close(move win: HostWindow) needs { X11Host } {
+    if win.opened { X11Host.raw_close() }
+}

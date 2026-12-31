@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The command line.
+
+namespace umoria_app
+
+@derive(Copy, Eq)
+enum Mode { Ascii, Tui, Tiles2D, FirstPerson3D }
+
+/// What the user asked for. A `.None` was not given, so a loaded game keeps its own setting.
+struct Cli {
+    help: bool = false
+    mode: Option<Mode> = .None
+    gen_kind: Option<umoria_core.WorldGenKind> = .None
+    controls: Option<umoria_core.ControlScheme> = .None
+    seed: u32 = 42
+    depth: Option<i32> = .None
+    race: u8 = 0
+    class: u8 = 0
+    name: str = "Adventurer"
+    load: Option<str> = .None
+    save: str = "umoria_save.txt"
+    assets: str = "assets"
+    width: u32 = 960
+    height: u32 = 600
+    screenshot: Option<str> = .None
+    export_dir: Option<str> = .None
+}
+
+/// A command line that makes no sense.
+struct Usage { msg: str }
+
+const MIN_WIDTH: u64 = 320
+const MIN_HEIGHT: u64 = 200
+
+fn parse_args(args: Vec<str>) -> Cli fails { Usage } {
+    let cli = Cli {}
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i].clone()
+        i += 1
+        if flag == "--help" || flag == "-h" {
+            cli.help = true
+            continue
+        }
+        if !KNOWN_FLAGS.contains("|$flag|") || flag.contains("|") { fail Usage { msg: "unknown option: $flag" } }
+        if i >= args.len() { fail Usage { msg: "$flag needs a value" } }
+        let value = args[i].clone()
+        i += 1
+        if value.is_empty() { fail Usage { msg: "$flag needs a value" } }
+
+        if flag == "--mode" {
+            cli.mode = .Some(match value {
+                "ascii" => .Ascii
+                "tui" => .Tui
+                "2d" => .Tiles2D
+                "3d" => .FirstPerson3D
+                _ => { fail one_of(flag, "ascii, tui, 2d, 3d", value) }
+            })
+        } else if flag == "--gen" {
+            cli.gen_kind = .Some(match value {
+                "classic" => .ClassicMoria
+                "cavern" => .CavernBsp
+                _ => { fail one_of(flag, "classic, cavern", value) }
+            })
+        } else if flag == "--controls" {
+            cli.controls = .Some(match value {
+                "vi" => .ClassicVi
+                "arrows" => .ArrowsNumpad
+                "wasd" => .Wasd3D
+                _ => { fail one_of(flag, "vi, arrows, wasd", value) }
+            })
+        } else if flag == "--seed" {
+            cli.seed = number(flag, value, 0, 4294967295)?.to_u32()
+        } else if flag == "--depth" {
+            cli.depth = .Some(number(flag, value, 0, 65535)?.to_i32())
+        } else if flag == "--race" {
+            cli.race = number(flag, value, 0, umoria_core.PLAYER_MAX_RACES - 1)?.to_u8()
+        } else if flag == "--class" {
+            cli.class = number(flag, value, 0, umoria_core.PLAYER_MAX_CLASSES - 1)?.to_u8()
+        } else if flag == "--width" {
+            cli.width = number(flag, value, MIN_WIDTH, umoria_2d.MAX_FRAME_PX.to_u64())?.to_u32()
+        } else if flag == "--height" {
+            cli.height = number(flag, value, MIN_HEIGHT, umoria_2d.MAX_FRAME_PX.to_u64())?.to_u32()
+        } else if flag == "--name" {
+            cli.name = value
+        } else if flag == "--load" {
+            cli.load = .Some(value)
+        } else if flag == "--save" {
+            cli.save = value
+        } else if flag == "--assets" {
+            cli.assets = value
+        } else if flag == "--screenshot" {
+            cli.screenshot = .Some(value)
+        } else {
+            cli.export_dir = .Some(value)
+        }
+    }
+    cli
+}
+
+/// Every option that takes a value.
+priv const KNOWN_FLAGS: str = "|--mode|--gen|--controls|--seed|--depth|--race|--class|--name|--load|--save|--assets|--width|--height|--screenshot|--export-bloodshot|"
+
+priv fn one_of(flag: str, choices: str, got: str) -> Usage {
+    Usage { msg: "$flag must be one of $choices (got \"$got\")" }
+}
+
+priv fn number(flag: str, value: str, lo: u64, hi: u64) -> u64 fails { Usage } {
+    let n = try {
+        std.num.parse_u64(value)?
+    } catch {
+        std.Malformed { .. } => { fail Usage { msg: "$flag must be a whole number (got \"$value\")" } }
+        std.Overflow { .. } => { fail Usage { msg: "$flag must be from $lo to $hi (got $value)" } }
+    }
+    if n < lo || n > hi { fail Usage { msg: "$flag must be from $lo to $hi (got $n)" } }
+    n
+}
+
+fn render_mode_of(m: Mode) -> umoria_core.RenderMode {
+    match m {
+        .Ascii | .Tui => .Ascii
+        .Tiles2D => .Tiles2D
+        .FirstPerson3D => .FirstPerson3D
+    }
+}
+
+fn default_controls(m: Mode) -> umoria_core.ControlScheme {
+    match m {
+        .Ascii | .Tui => .ClassicVi
+        .Tiles2D => .ArrowsNumpad
+        .FirstPerson3D => .Wasd3D
+    }
+}
+
+const HELP: str = r#"UMoria-Blood - The Dungeons of Moria
+
+Brug / Usage:
+  umoria-blood [options]
+
+Visning / View:
+  --mode ascii|tui|2d|3d     Vindue med ASCII, fliser eller 3D; tui = ren terminal
+                             Window with ASCII, tiles or 3D; tui = plain terminal  [2d]
+  --width N  --height N      Vinduets eller billedets størrelse / Window or image size  [960 600]
+  --assets DIR               Mappe med atlas_*.rgba / Folder with atlas_*.rgba  [assets]
+
+Spil / Game:
+  --gen classic|cavern       Banegenerator / Level generator  [classic]
+  --controls vi|arrows|wasd  Taster / Keys  [vi: ascii, tui; arrows: 2d; wasd: 3d]
+  --seed N                   Tilfældighedsfrø / Random seed  [42]
+  --depth N                  Start på dybde N, 0 = byen / Start at depth N, 0 = town  [0]
+  --race 0..7                0 Human, 1 Half-Elf, 2 Elf, 3 Halfling,
+                             4 Gnome, 5 Dwarf, 6 Half-Orc, 7 Half-Troll  [0]
+  --class 0..5               0 Warrior, 1 Mage, 2 Priest, 3 Rogue, 4 Ranger, 5 Paladin  [0]
+  --name TEXT                Heltens navn / Hero's name  [Adventurer]
+  --load FILE                Hent et gemt spil / Load a saved game
+  --save FILE                Her gemmes spillet / Where the game is saved  [umoria_save.txt]
+
+Uden skærm / Without a display:
+  --screenshot FILE.png      Gem ét billede og afslut / Write one image and exit
+  --export-bloodshot DIR     Skriv umoria_scene.blood, umoria_dungeon.obj og .mtl, og afslut
+                             Write the Bloodshot scene, OBJ and MTL, and exit
+  --help                     Denne hjælp / This help
+
+Taster / Keys:
+  F1 ASCII   F2 2D   F3 3D   F5 næste visning / next view   F4 taster / key layout
+  Ctrl+G, Shift+F5           Skift banegenerator / Switch level generator (new levels)
+  Ctrl+S, Shift+S            Gem / Save
+  ?                          Hjælp i spillet / Help in the game
+"#

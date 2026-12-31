@@ -1,0 +1,754 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15 game flow: new characters, levels, turns and screens.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+//
+// The host drives the game with `new_game` and `step`. Player commands are in
+// `engine_player.blood` and saved games in `save.blood`.
+
+namespace umoria_core
+
+pub const PLAYER_FOOD_FULL: i16 = 10000
+pub const PLAYER_FOOD_MAX: i16 = 15000
+pub const PLAYER_FOOD_ALERT: i16 = 2000
+pub const PLAYER_FOOD_WEAK: i16 = 1000
+pub const PLAYER_FOOD_FAINT: i16 = 300
+/// The Balrog waits on every level from here down.
+pub const BALROG_MIN_LEVEL: i32 = 50
+
+priv const EG_PY_HUNGRY: u32 = 0x1
+priv const EG_PY_WEAK: u32 = 0x2
+priv const EG_DAY_LENGTH: i32 = 5000
+priv const EG_STORE_TURNS: i32 = 1000
+priv const EG_WEIGHT_CAP: i32 = 3000
+
+// Template ids of the first store door and the first trap, and the other fixtures.
+priv const EG_OPEN_DOOR: u16 = 367
+priv const EG_CLOSED_DOOR: u16 = 368
+priv const EG_SECRET_DOOR: u16 = 369
+priv const EG_UP_STAIR: u16 = 370
+priv const EG_DOWN_STAIR: u16 = 371
+priv const EG_STORE_DOOR: u16 = 372
+priv const EG_TRAP: u16 = 378
+priv const EG_RUBBLE: u16 = 396
+
+/// What handling an action came to.
+@derive(Copy, Eq)
+priv enum EgResult {
+    /// Nothing changed.
+    Ignored
+    /// Something changed, but no game time passed.
+    Free
+    /// One game turn, which `step` still has to run.
+    Turn
+    /// One game turn that ends on a new level, whose monsters do not act yet.
+    Arrived
+    /// Game time passed and has already been run.
+    Done
+}
+
+// ----------------------------------------------------------- new characters
+
+/// A finished character standing in town, ready to play. The same arguments always give the
+/// same game. Unknown race and class ids count as 0 (Human, Warrior); the pairing is not
+/// checked against `RaceDef.classes_bits`.
+pub fn new_game(
+    seed: u32, race_id: u8, class_id: u8, name: str,
+    gen_kind: WorldGenKind, render_mode: RenderMode, control_scheme: ControlScheme,
+) -> GameState {
+    let gs = GameState.new(seed.to_u64())
+    gs.town_seed = seed
+    gs.magic_seed = (gs.rng.next_u64() & 0x7FFFFFFF).to_u32()
+    gs.world_gen = gen_kind
+    gs.render_mode = render_mode
+    gs.controls = control_scheme
+
+    gs.player.name = name.clone()
+    gs.player.race_id = if race_id.to_u64() < PLAYER_MAX_RACES { race_id } else { 0 }
+    gs.player.class_id = if class_id.to_u64() < PLAYER_MAX_CLASSES { class_id } else { 0 }
+    eg_roll_body(mut gs)
+    eg_roll_stats(mut gs)
+    gs.player.gold = 199 + gs.rng.random_number(201)
+    gs.player.status.food = PLAYER_FOOD_FULL
+    gs.player.status.food_digested = 2
+
+    for id in class_starting_provisions(gs.player.class_id) { eg_give_provision(mut gs, id) }
+    if get_spell(gs.player.class_id, 0).level.to_u16() <= gs.player.level {
+        gs.player.spells_learnt = 1
+        gs.player.spells_order.push(0)
+    }
+    eg_refresh(mut gs)
+
+    gs.stores = init_stores(mut gs.rng)
+    gs.character_generated = true
+    gs.screen = .Playing
+    enter_level(mut gs, 0, true)
+    add_message(mut gs, "Welcome to the Dungeons of Moria!")
+    gs
+}
+
+/// `new_game`, but waiting at the title screen; `Action.Confirm` starts it.
+pub fn new_game_at_title(
+    seed: u32, race_id: u8, class_id: u8, name: str,
+    gen_kind: WorldGenKind, render_mode: RenderMode, control_scheme: ControlScheme,
+) -> GameState {
+    let gs = new_game(seed, race_id, class_id, name, gen_kind, render_mode, control_scheme)
+    gs.screen = .Title
+    gs
+}
+
+priv fn eg_roll_body(mut gs: GameState) {
+    let race = get_race(gs.player.race_id)
+    gs.player.male = true
+    gs.player.age = (race.base_age.to_i32() + gs.rng.random_number(race.max_age.to_i32())).to_u16()
+    let height = gs.rng.normal_dist(race.male_height_base.to_i32(), race.male_height_mod.to_i32())
+    let weight = gs.rng.normal_dist(race.male_weight_base.to_i32(), race.male_weight_mod.to_i32())
+    gs.player.height = std.num.max(height, 1).to_u16()
+    gs.player.weight = std.num.max(weight, 1).to_u16()
+    gs.player.social_class = gs.rng.random_number(100).to_i16()
+}
+
+/// UMoria's `characterGenerateStats`: 5 + d3 + d4 + d5 each, redone until the total is fair,
+/// then the race and class adjustments.
+priv fn eg_roll_stats(mut gs: GameState) {
+    let race = get_race(gs.player.race_id)
+    let class = get_class(gs.player.class_id)
+    let rolled: [i32; 6] = [0, 0, 0, 0, 0, 0]
+    for _ in 0..1000 {
+        let total: i32 = 0
+        for i in 0u64..6 {
+            let extra = gs.rng.random_number(3) + gs.rng.random_number(4) + gs.rng.random_number(5)
+            rolled[i] = 5 + extra
+            total += extra
+        }
+        if total > 42 && total < 54 { break }
+    }
+    for i in 0u64..6 {
+        let v = eg_adjust_stat(mut gs.rng, rolled[i], race.stat_adj[i].to_i32())
+        v = eg_adjust_stat(mut gs.rng, v, class.stat_adj[i].to_i32())
+        gs.player.stats_max[i] = v.to_u8()
+        gs.player.stats_current[i] = v.to_u8()
+        gs.player.stats_used[i] = v.to_u8()
+    }
+}
+
+/// UMoria's `createModifyPlayerStat`: gains above 18 are random.
+priv fn eg_adjust_stat(mut rng: Rng, stat: i32, adjustment: i32) -> i32 {
+    if adjustment < 0 { return cb_modify_stat(stat.to_u8(), adjustment).to_i32() }
+    let v = stat
+    for _ in 0..adjustment {
+        if v < 18 { v += 1 }
+        else if v < 88 { v += rng.random_number(15) + 5 }
+        else if v < 108 { v += rng.random_number(6) + 2 }
+        else if v < 118 { v += 1 }
+    }
+    v
+}
+
+/// Starting gear is known and in use: one of it is worn if it can be, and the rest is packed.
+priv fn eg_give_provision(mut gs: GameState, template_id: u16) {
+    let item = Item.from_template(get_item_template(template_id))
+    item.identified = true
+    item.ident_flags |= 0x08
+    if eg_equip_slot(item.tval) is .Some(slot) {
+        if gs.player.inventory[slot].is_empty() {
+            let worn = mg_copy_item(item)
+            worn.count = 1
+            gs.player.inventory[slot] = worn
+            item.count -= 1
+        }
+    }
+    if item.count > 0 { let _ = mg_pack_add(mut gs.player, item) }
+}
+
+// ------------------------------------------------------------------ levels
+
+/// Night falls every other `EG_DAY_LENGTH` turns.
+priv fn eg_is_night(turn: i32) -> bool { (turn / EG_DAY_LENGTH) % 2 == 1 }
+
+/// Leaves this level for a new one; 0 (or less) is the town, which always looks the same.
+/// The player arrives on a staircase leading back the way they came, if there is one:
+/// `coming_from_above` picks an up staircase.
+pub fn enter_level(mut gs: GameState, target_level: i32, coming_from_above: bool) {
+    eg_enter(mut gs, target_level, if coming_from_above { TV_UP_STAIR } else { TV_DOWN_STAIR })
+}
+
+/// `arrive_on` is the staircase kind to arrive on, or `TV_NOTHING` for the generator's spot.
+priv fn eg_enter(mut gs: GameState, target_level: i32, arrive_on: u8) {
+    let level = std.num.clamp(target_level, 0, 65535)
+    let night = eg_is_night(gs.turn)
+    // The town comes from its own seed, so it is the same on every visit.
+    let town_rng = Rng.new(gs.town_seed.to_u64())
+    let generated = if level == 0 {
+        generate_level(mut town_rng, 0, gs.world_gen)
+    } else {
+        generate_level(mut gs.rng, level, gs.world_gen)
+    }
+    let GeneratedLevel { dungeon, spawn, blueprint } = move generated
+    gs.dungeon = move dungeon
+    gs.explored = Vec.filled(gs.dungeon.tiles.len(), false)
+    gs.monsters = Vec.filled(MON_MIN_INDEX_ID, Monster.empty())
+    gs.items = Vec.filled(MIN_TREASURE_LIST_ID, Item.empty())
+    gs.generate_new_level = false
+    gs.teleport_player = false
+    disturb_player(mut gs)
+    if level == 0 { apply_town_lighting(mut gs.dungeon, night) }
+
+    // Traps go last: they are the only fixtures a full item list can do without.
+    for f in blueprint.features { if f.kind != .Trap { eg_place_feature(mut gs, f) } }
+    for f in blueprint.features { if f.kind == .Trap { eg_place_feature(mut gs, f) } }
+
+    let arrivals: Vec<Coord> = []
+    for f in blueprint.features {
+        if arrive_on != TV_NOTHING && feature_tval(f.kind) == arrive_on { arrivals.push(f.pos) }
+    }
+    let at = if arrivals.is_empty() { spawn } else { arrivals[gs.rng.rand_int(arrivals.len())] }
+    gs.player.pos = at
+    mg_set_occupant(mut gs.dungeon, at, PLAYER_CREATURE_INDEX)
+
+    for s in blueprint.items {
+        let item = match s.kind {
+            .Object => random_item_for_level(mut gs.rng, level)
+            .Gold => make_gold_item(mut gs.rng, level)
+        }
+        let _ = place_item_at(mut gs, item, s.pos)
+    }
+
+    if level >= BALROG_MIN_LEVEL && !gs.total_winner { eg_place_balrog(mut gs) }
+    if level == 0 { populate_town_monsters(mut gs.rng, gs.dungeon, at, night, mut blueprint) }
+    for m in blueprint.monsters {
+        if m.pos.distance(at) <= 2 { continue }
+        let creature = random_creature_for_level(mut gs.rng, level)
+        let _ = spawn_monster_at(mut gs, creature, m.pos, m.asleep)
+    }
+
+    if level > gs.player.max_dungeon_depth.to_i32() { gs.player.max_dungeon_depth = level.to_u16() }
+    eg_update_view(mut gs)
+}
+
+priv fn eg_place_feature(mut gs: GameState, f: Feature) {
+    let id = match f.kind {
+        .UpStair => EG_UP_STAIR
+        .DownStair => EG_DOWN_STAIR
+        .OpenDoor | .BrokenDoor => EG_OPEN_DOOR
+        .ClosedDoor | .LockedDoor | .StuckDoor => EG_CLOSED_DOOR
+        .SecretDoor => EG_SECRET_DOOR
+        .StoreDoor => EG_STORE_DOOR + f.p1.to_u16()
+        .Rubble => EG_RUBBLE
+        .Trap => EG_TRAP + f.p1.to_u16()
+    }
+    let item = Item.from_template(get_item_template(id))
+    if f.kind == .Trap {
+        // `f.p1` chose the template: a trap's own `p1` is the experience for disarming it.
+        if item.sprite == ' ' { item.sprite = '^' }
+    } else {
+        item.p1 = f.p1
+    }
+    if place_item_at(mut gs, item, f.pos) != 0 { return }
+    // No room for the fixture: do not leave a doorway that nothing can open.
+    let i = gs.dungeon.tile_idx(f.pos)
+    if gs.dungeon.tiles[i].treasure_id == 0 && gs.dungeon.tiles[i].feature_id == TILE_BLOCKED_FLOOR {
+        gs.dungeon.tiles[i].feature_id = TILE_CORR_FLOOR
+    }
+}
+
+/// Out of the player's sight if possible.
+priv fn eg_place_balrog(mut gs: GameState) {
+    for tries in 0..200 {
+        let c = random_open_spot(mut gs.rng, gs.dungeon)
+        let near = c.distance(gs.player.pos) < 15
+        if near && tries < 150 { continue }
+        if spawn_monster_at(mut gs, BALROG_CREATURE_ID, c, true) != 0 { return }
+    }
+}
+
+/// Lamp light and what the player sees, after anything has moved.
+priv fn eg_update_view(mut gs: GameState) {
+    let blind = gs.player.status.blind > 0
+    update_player_light(mut gs.dungeon, gs.player.pos, gs.player.carrying_light, blind)
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() { update_monster_visibility(mut gs, i.to_u16()) }
+    eg_remember_view(mut gs)
+}
+
+/// Adds what is in view, and the tile underfoot, to `gs.explored`.
+priv fn eg_remember_view(mut gs: GameState) {
+    if gs.explored.len() != gs.dungeon.tiles.len() {
+        gs.explored = Vec.filled(gs.dungeon.tiles.len(), false)
+    }
+    for i in 0..gs.dungeon.tiles.len() {
+        let t = gs.dungeon.tiles[i]
+        if t.temporary_light || t.permanent_light || t.field_mark { gs.explored[i] = true }
+    }
+    if gs.dungeon.in_bounds(gs.player.pos) {
+        let here = gs.dungeon.tile_idx(gs.player.pos)
+        gs.explored[here] = true
+    }
+}
+
+// -------------------------------------------------------------------- step
+
+/// Applies one player action, and one or more game turns if it takes time. Returns true if the
+/// action did anything, so false means there is nothing to redraw; `gs.free_turn` tells whether
+/// game time passed. `Action.Save` does nothing here: the host saves with `serialize_save`.
+pub fn step(mut gs: GameState, action: Action) -> bool {
+    let result = eg_handle(mut gs, action)
+    gs.free_turn = result == .Ignored || result == .Free
+    match result {
+        .Ignored => { return false }
+        .Free => { if !gs.is_dead { eg_refresh(mut gs) } }
+        .Turn => eg_end_turn(mut gs, action == .Stay, true)
+        .Arrived => eg_end_turn(mut gs, false, false)
+        .Done => {}
+    }
+    true
+}
+
+/// One tick of real-time play: a game turn in which the player does nothing, so monsters come
+/// and attack a player who stands still. The host calls it every `gs.realtime_tick_ms`. Returns
+/// false, with nothing changed, unless a living player is on the `.Playing` screen in
+/// `TimeMode.RealTime`; menus therefore pause the game.
+pub fn step_realtime_tick(mut gs: GameState) -> bool {
+    if gs.time_mode != .RealTime || gs.screen != .Playing || gs.is_dead || gs.total_winner { return false }
+    gs.free_turn = false
+    eg_one_turn(mut gs, false, true)
+    true
+}
+
+priv fn eg_handle(mut gs: GameState, action: Action) -> EgResult {
+    match action {
+        .NoOp | .Save => { return .Ignored }
+        .SetRenderMode(m) => {
+            gs.render_mode = m
+            return .Free
+        }
+        .CycleRenderMode => {
+            gs.render_mode = match gs.render_mode {
+                .Ascii => .Tiles2D
+                .Tiles2D => .FirstPerson3D
+                .FirstPerson3D => .Ascii
+            }
+            return .Free
+        }
+        .ToggleRealTime => {
+            gs.time_mode = if gs.time_mode == .TurnBased { .RealTime } else { .TurnBased }
+            return eg_say(mut gs, if gs.time_mode == .RealTime {
+                "Real-time mode ON (monsters act automatically)."
+            } else {
+                "Turn-based mode ON."
+            })
+        }
+        .Cycle3DCamera => {
+            let (camera, name): (Camera3DMode, str) = match gs.camera_3d {
+                .FirstPerson => (.Tabletop, "Tabletop Board")
+                .Tabletop => (.ThirdPerson, "Third Person")
+                .ThirdPerson => (.FirstPerson, "First Person")
+            }
+            gs.camera_3d = camera
+            return eg_say(mut gs, "3D camera: $name")
+        }
+        .SetControlScheme(s) => {
+            gs.controls = s
+            return .Free
+        }
+        .SetWorldGen(w) => {
+            gs.world_gen = w
+            return .Free
+        }
+        _ => {}
+    }
+
+    let screen = gs.screen
+    match screen {
+        .Playing => eg_play(mut gs, action)
+        .Title | .CharacterCreation => match action {
+            .Confirm => {
+                if !gs.character_generated { eg_restart(mut gs, 0) }
+                gs.screen = .Playing
+                .Free
+            }
+            .Quit => eg_quit(mut gs)
+            _ => .Ignored
+        }
+        .Death | .Victory => match action {
+            .Confirm => {
+                eg_restart(mut gs, 1)
+                .Free
+            }
+            .Quit => eg_quit(mut gs)
+            _ => .Ignored
+        }
+        .QuitConfirm => match action {
+            .Confirm => eg_quit(mut gs)
+            .Cancel => eg_show(mut gs, .Playing)
+            _ => .Ignored
+        }
+        .StoreView { store_id } => eg_in_store(mut gs, store_id, action)
+        .ItemPrompt(pending) => match action {
+            .Select(n) => match pending {
+                .Sell { store_id, .. } => eg_sell(mut gs, store_id, .Some(n))
+                _ => eg_resume(mut gs, eg_with_slot(pending, n))
+            }
+            .Cancel => match pending {
+                .Sell { store_id, .. } => eg_show(mut gs, .StoreView { store_id })
+                _ => eg_show(mut gs, .Playing)
+            }
+            .Confirm => .Ignored
+            _ => eg_resume(mut gs, action)
+        }
+        .Inventory => match action {
+            .Select(n) => eg_resume(mut gs, eg_use_action(gs, n.to_u64()))
+            .Cancel | .Confirm | .ShowInventory => eg_show(mut gs, .Playing)
+            _ => eg_resume(mut gs, action)
+        }
+        .Equipment => match action {
+            .Select(n) => eg_resume(mut gs, .TakeOff(.Some(n)))
+            .Cancel | .Confirm | .ShowEquipment => eg_show(mut gs, .Playing)
+            _ => eg_resume(mut gs, action)
+        }
+        .SpellList { book } => match action {
+            .Select(n) => match spell_at_book_line(gs, book.to_u64(), n.to_u64()) {
+                .Some(spell) => eg_resume(mut gs, .CastSpell { book: .Some(book), spell: .Some(spell), dir: .None })
+                .None => .Ignored
+            }
+            .Cancel => eg_show(mut gs, .Playing)
+            .Confirm => .Ignored
+            _ => eg_resume(mut gs, action)
+        }
+        .DirPrompt(_) => match action {
+            .Cancel => eg_show(mut gs, .Playing)
+            .Confirm | .Select(_) => .Ignored
+            _ => eg_resume(mut gs, action)
+        }
+        .CharacterSheet | .Map | .Help | .Messages | .Options | .Recall => match action {
+            .Cancel | .Confirm => eg_show(mut gs, .Playing)
+            .Select(_) => .Ignored
+            _ => eg_resume(mut gs, action)
+        }
+    }
+}
+
+priv fn eg_show(mut gs: GameState, screen: UiScreen) -> EgResult {
+    gs.screen = screen
+    .Free
+}
+
+priv fn eg_quit(mut gs: GameState) -> EgResult {
+    gs.quit_requested = true
+    .Free
+}
+
+/// Closes a menu and carries out the action it led to.
+priv fn eg_resume(mut gs: GameState, action: Action) -> EgResult {
+    gs.screen = .Playing
+    let result = eg_play(mut gs, action)
+    // Closing the menu is itself a change.
+    if result == .Ignored { .Free } else { result }
+}
+
+/// The same character from birth, with the seed moved on by `seed_step`.
+priv fn eg_restart(mut gs: GameState, seed_step: u32) {
+    let seed = if gs.town_seed == std.u32.MAX { 0 } else { gs.town_seed + seed_step }
+    let name = if gs.player.name.is_empty() { "Adventurer" } else { gs.player.name.clone() }
+    let fresh = new_game(
+        seed, gs.player.race_id, gs.player.class_id, name, gs.world_gen, gs.render_mode, gs.controls,
+    )
+    fresh.options = gs.options
+    fresh.time_mode = gs.time_mode
+    fresh.camera_3d = gs.camera_3d
+    fresh.realtime_tick_ms = gs.realtime_tick_ms
+    gs = move fresh
+}
+
+// ------------------------------------------------------------------ stores
+
+/// Walks in. The shelf prices are what this player will be charged.
+priv fn eg_open_store(mut gs: GameState, store_id: u8) -> EgResult {
+    if store_id.to_u64() >= gs.stores.len() {
+        add_message(mut gs, "The doors are locked.")
+        return .Free
+    }
+    eg_price_stock(mut gs, store_id.to_u64())
+    gs.screen = .StoreView { store_id }
+    .Free
+}
+
+priv fn eg_price_stock(mut gs: GameState, s: u64) {
+    if s >= gs.stores.len() { return }
+    for i in 0..gs.stores[s].stock.len() {
+        let price = store_item_price(gs.stores[s], gs.stores[s].stock[i].item, gs.player.race_id, true)
+        gs.stores[s].stock[i].cost = price
+    }
+}
+
+/// `Select` buys, and `Confirm` asks what to sell. Trading takes no game time.
+priv fn eg_in_store(mut gs: GameState, store_id: u8, action: Action) -> EgResult {
+    match action {
+        .Select(n) => {
+            if store_id.to_u64() >= gs.stores.len() || n.to_u64() >= gs.stores[store_id.to_u64()].stock.len() {
+                return .Ignored
+            }
+            let _ = store_buy(mut gs, store_id, n.to_u64())
+            eg_price_stock(mut gs, store_id.to_u64())
+            .Free
+        }
+        .Confirm => eg_sell(mut gs, store_id, .None)
+        .Drop(slot) => eg_sell(mut gs, store_id, slot)
+        .Sell { slot, .. } => eg_sell(mut gs, store_id, slot)
+        .Cancel => eg_show(mut gs, .Playing)
+        .Quit => eg_show(mut gs, .QuitConfirm)
+        _ => .Ignored
+    }
+}
+
+priv fn eg_sell(mut gs: GameState, store_id: u8, slot: Option<u8>) -> EgResult {
+    match slot {
+        .None => {
+            if gs.player.inventory[0].is_empty() {
+                add_message(mut gs, "You have nothing to sell.")
+            } else {
+                gs.screen = .ItemPrompt(.Sell { store_id, slot: .None })
+            }
+        }
+        .Some(n) => {
+            let _ = store_sell(mut gs, store_id, n.to_u64())
+            eg_price_stock(mut gs, store_id.to_u64())
+            gs.screen = .StoreView { store_id }
+        }
+    }
+    .Free
+}
+
+// ------------------------------------------------------------- end of turn
+
+/// Runs a game turn, and further ones for as long as the player is paralysed. In real time the
+/// paralysis lasts for ticks of the clock instead, and `eg_play` refuses to act meanwhile.
+priv fn eg_end_turn(mut gs: GameState, resting: bool, monsters_act: bool) {
+    let act = monsters_act
+    for _ in 0..1000 {
+        if gs.is_dead || gs.total_winner { return }
+        eg_one_turn(mut gs, resting, act)
+        if gs.player.status.paralysis <= 0 || gs.time_mode == .RealTime { return }
+        act = true
+    }
+}
+
+priv fn eg_one_turn(mut gs: GameState, resting: bool, monsters_act: bool) {
+    let act = monsters_act
+    gs.turn += 1
+    eg_tick_player(mut gs, resting)
+    if gs.is_dead { return }
+    if eg_level_requests(mut gs) { act = false }
+    eg_refresh(mut gs)
+    if act { update_monsters(mut gs) }
+    if gs.is_dead { return }
+    let _ = eg_level_requests(mut gs)
+    if gs.turn % EG_STORE_TURNS == 0 { store_maintain(mut gs.rng, mut gs.stores) }
+    eg_refresh(mut gs)
+    eg_update_view(mut gs)
+}
+
+/// Carries out teleports and level changes that magic asked for. True if the level changed.
+priv fn eg_level_requests(mut gs: GameState) -> bool {
+    if gs.generate_new_level {
+        let level = gs.dungeon.level
+        eg_enter(mut gs, level, TV_NOTHING)
+        return true
+    }
+    if gs.teleport_player {
+        gs.teleport_player = false
+        mg_teleport_player(mut gs, 100)
+    }
+    false
+}
+
+/// Counts one turn off a timer. True when it runs out.
+priv fn eg_expires(mut timer: i16) -> bool {
+    if timer <= 0 { return false }
+    timer -= 1
+    timer == 0
+}
+
+priv fn eg_tick_player(mut gs: GameState, resting: bool) {
+    eg_burn_light(mut gs)
+    let regen = eg_digest(mut gs)
+    if gs.is_dead { return }
+    if gs.player.status.regenerate_hp { regen = regen * 3 / 2 }
+    if resting { regen *= 2 }
+    if gs.player.status.poisoned <= 0 && gs.player.hp < gs.player.max_hp {
+        let (hp, rest) = eg_regenerate(gs.player.hp, gs.player.hp_fraction, gs.player.max_hp, regen, 1442)
+        gs.player.hp = hp
+        gs.player.hp_fraction = rest
+    }
+    if gs.player.mana < gs.player.max_mana {
+        let (mana, rest) = eg_regenerate(gs.player.mana, gs.player.mana_fraction, gs.player.max_mana, regen, 524)
+        gs.player.mana = mana
+        gs.player.mana_fraction = rest
+    }
+    eg_tick_timers(mut gs)
+    if gs.is_dead { return }
+    if (gs.player.status.status & CB_PY_SEARCH) != 0 { eg_search(mut gs) }
+    if gs.player.status.teleport && gs.rng.random_number(100) == 1 { mg_teleport_player(mut gs, 40) }
+}
+
+/// Gains `max * percent + base` 65536ths of a point.
+priv fn eg_regenerate(now: i32, fraction: u16, max: i32, percent: i32, base: i32) -> (i32, u16) {
+    let total = max.to_i64() * percent.to_i64() + base.to_i64() + fraction.to_i64()
+    let value = now + (total >> 16).to_i32()
+    if value >= max { return (max, 0) }
+    (value, (total & 0xFFFF).to_u16())
+}
+
+priv fn eg_burn_light(mut gs: GameState) {
+    if gs.player.inventory[EQUIP_LIGHT].tval != TV_LIGHT || gs.player.inventory[EQUIP_LIGHT].p1 <= 0 { return }
+    gs.player.inventory[EQUIP_LIGHT].p1 -= 1
+    let left = gs.player.inventory[EQUIP_LIGHT].p1
+    if left == 0 {
+        disturb_player(mut gs)
+        add_message(mut gs, "Your light has gone out!")
+    } else if left < 40 && gs.player.status.blind <= 0 && gs.rng.random_number(5) == 1 {
+        disturb_player(mut gs)
+        add_message(mut gs, "Your light is growing faint.")
+    }
+}
+
+/// UMoria's `playerFoodConsumption`. Returns the regeneration rate for this state of hunger.
+priv fn eg_digest(mut gs: GameState) -> i32 {
+    let food = gs.player.status.food.to_i32()
+    if food > PLAYER_FOOD_MAX.to_i32() {
+        food = PLAYER_FOOD_MAX.to_i32()
+        add_message(mut gs, "You are bloated from overeating.")
+    }
+    let used = gs.player.status.food_digested.to_i32()
+    if gs.player.status.speed < 0 { used += gs.player.status.speed.to_i32() * gs.player.status.speed.to_i32() }
+    if gs.player.status.slow_digest { used -= 1 }
+    food -= std.num.max(used, 1)
+    gs.player.status.food = std.num.max(food, -30000).to_i16()
+
+    if food >= PLAYER_FOOD_ALERT.to_i32() {
+        gs.player.status.status &= ~(EG_PY_HUNGRY | EG_PY_WEAK)
+        return 197
+    }
+    if food >= PLAYER_FOOD_WEAK.to_i32() {
+        gs.player.status.status &= ~EG_PY_WEAK
+        if (gs.player.status.status & EG_PY_HUNGRY) == 0 {
+            gs.player.status.status |= EG_PY_HUNGRY
+            disturb_player(mut gs)
+            add_message(mut gs, "You are getting hungry.")
+        }
+        return 197
+    }
+    if (gs.player.status.status & EG_PY_WEAK) == 0 {
+        gs.player.status.status |= EG_PY_HUNGRY | EG_PY_WEAK
+        disturb_player(mut gs)
+        add_message(mut gs, "You are getting weak from hunger.")
+    }
+    if food < 0 {
+        let _ = damage_player(mut gs, -food / 16, "starvation")
+        return 0
+    }
+    if food >= PLAYER_FOOD_FAINT.to_i32() { return 98 }
+    if gs.rng.random_number(8) == 1 {
+        gs.player.status.paralysis = cb_add_turns(gs.player.status.paralysis, gs.rng.random_number(5))
+        disturb_player(mut gs)
+        add_message(mut gs, "You faint from the lack of food.")
+    }
+    33
+}
+
+priv fn eg_poison_damage(con_adj: i32, turn: i32) -> i32 {
+    if con_adj <= -4 { 4 }
+    else if con_adj <= -2 { 3 }
+    else if con_adj == -1 { 2 }
+    else if con_adj == 0 { 1 }
+    else if turn % (if con_adj < 4 { 2 } else { 3 }) == 0 { 1 }
+    else { 0 }
+}
+
+/// Every timed effect loses a turn; what the effect did is undone by `eg_refresh`.
+priv fn eg_tick_timers(mut gs: GameState) {
+    if gs.player.status.poisoned > 0 {
+        if eg_expires(mut gs.player.status.poisoned) {
+            add_message(mut gs, "You feel better.")
+        } else {
+            let damage = eg_poison_damage(cb_con_adj(gs.player.stats_used[A_CON]), gs.turn)
+            if damage_player(mut gs, damage, "poison") { return }
+        }
+    }
+    let _ = eg_expires(mut gs.player.status.paralysis)
+    if eg_expires(mut gs.player.status.blind) { eg_wears_off(mut gs, "The veil of darkness lifts.") }
+    if eg_expires(mut gs.player.status.confused) { eg_wears_off(mut gs, "You feel less confused now.") }
+    if eg_expires(mut gs.player.status.afraid) { eg_wears_off(mut gs, "You feel bolder now.") }
+    if eg_expires(mut gs.player.status.fast) { eg_wears_off(mut gs, "You feel yourself slow down.") }
+    if eg_expires(mut gs.player.status.slow) { eg_wears_off(mut gs, "You feel yourself speed up.") }
+    if eg_expires(mut gs.player.status.image) { eg_wears_off(mut gs, "You can see clearly again.") }
+    if eg_expires(mut gs.player.status.protect_evil) { eg_wears_off(mut gs, "You no longer feel safe from evil.") }
+    if eg_expires(mut gs.player.status.invulnerability) { eg_wears_off(mut gs, "Your skin returns to normal.") }
+    if eg_expires(mut gs.player.status.heroism) { eg_wears_off(mut gs, "The heroism wears off.") }
+    if eg_expires(mut gs.player.status.super_heroism) { eg_wears_off(mut gs, "The super heroism wears off.") }
+    if eg_expires(mut gs.player.status.blessed) { eg_wears_off(mut gs, "The prayer has expired.") }
+    if eg_expires(mut gs.player.status.heat_resistance) { eg_wears_off(mut gs, "You no longer feel safe from flame.") }
+    if eg_expires(mut gs.player.status.cold_resistance) { eg_wears_off(mut gs, "You no longer feel safe from cold.") }
+    let _ = eg_expires(mut gs.player.status.detect_invisible)
+    let _ = eg_expires(mut gs.player.status.timed_infra)
+    if eg_expires(mut gs.player.status.word_of_recall) { eg_recall(mut gs) }
+}
+
+priv fn eg_wears_off(mut gs: GameState, msg: str) {
+    disturb_player(mut gs)
+    add_message(mut gs, msg)
+}
+
+/// To town from the dungeon, and from town back to the deepest level reached.
+priv fn eg_recall(mut gs: GameState) {
+    if gs.dungeon.level > 0 {
+        add_message(mut gs, "You feel yourself yanked upwards!")
+        eg_enter(mut gs, 0, TV_NOTHING)
+    } else {
+        add_message(mut gs, "You feel yourself yanked downwards!")
+        eg_enter(mut gs, std.num.max(gs.player.max_dungeon_depth.to_i32(), 1), TV_NOTHING)
+    }
+}
+
+// ----------------------------------------------------------- derived values
+
+/// Recomputes everything that follows from what the player carries, wears, knows and feels.
+priv fn eg_refresh(mut gs: GameState) {
+    let weight: i32 = 0
+    let packed: u16 = 0
+    let worn: u16 = 0
+    for i in 0..gs.player.inventory.len() {
+        if gs.player.inventory[i].is_empty() { continue }
+        weight += gs.player.inventory[i].weight.to_i32() * gs.player.inventory[i].count.to_i32()
+        if i < EQUIP_WIELD { packed = i.to_u16() + 1 } else { worn += 1 }
+    }
+    gs.player.pack_weight = weight
+    gs.player.pack_count = packed
+    gs.player.equipment_count = worn
+    gs.player.carrying_light =
+        gs.player.inventory[EQUIP_LIGHT].tval == TV_LIGHT && gs.player.inventory[EQUIP_LIGHT].p1 > 0
+
+    calc_player_bonuses(mut gs)
+    let limit = gs.player.stats_used[A_STR].to_i32() * 130 + gs.player.weight.to_i32()
+    if limit > EG_WEIGHT_CAP { limit = EG_WEIGHT_CAP }
+    let heavy = if weight > limit { weight / (limit + 1) } else { 0 }
+    if heavy != gs.player.pack_heaviness.to_i32() {
+        let worse = heavy > gs.player.pack_heaviness.to_i32()
+        gs.player.pack_heaviness = heavy.to_i16()
+        add_message(mut gs, if worse { "Your pack is so heavy that it slows you down." } else { "You move more quickly under the weight of your pack." })
+        calc_player_bonuses(mut gs)
+    }
+    eg_settle_level(mut gs)
+    eg_count_new_spells(mut gs)
+}
+
+/// Magic changes `exp` directly; this gives or takes the levels that go with it.
+priv fn eg_settle_level(mut gs: GameState) {
+    let level = gs.player.level
+    if level.to_u64() < PLAYER_MAX_LEVEL && gs.player.exp > 0 && cb_exp_to_leave(gs.player, level) <= gs.player.exp {
+        gs.player.exp -= 1
+        gain_experience(mut gs, 1)
+    } else if level > 1 && gs.player.exp < cb_exp_to_leave(gs.player, level - 1) {
+        gs.player.exp += 1
+        lose_experience(mut gs, 1)
+    }
+}

@@ -1,0 +1,496 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+
+namespace umoria_input
+
+// ------------------------------------------------------------------ raw input
+
+/// A physical key, independent of the control scheme in use.
+@derive(Copy, Eq)
+pub enum KeyCode {
+    Char(u8)
+    Enter
+    Escape
+    Backspace
+    Tab
+    Space
+    Up
+    Down
+    Left
+    Right
+    F1
+    F2
+    F3
+    F4
+    F5
+    Home
+    End
+    PageUp
+    PageDown
+}
+
+/// A key press plus its modifiers. `Char` may carry either the translated character (for
+/// example `'H'` with `shift` false) or the base character plus `shift` true; both forms are
+/// treated the same way.
+@derive(Copy, Eq)
+pub struct KeyInput {
+    pub key: KeyCode
+    pub shift: bool
+    pub ctrl: bool
+}
+
+pub fn KeyInput.new(key: KeyCode) -> KeyInput {
+    KeyInput { key, shift: false, ctrl: false }
+}
+
+pub fn KeyInput.shifted(key: KeyCode) -> KeyInput {
+    KeyInput { key, shift: true, ctrl: false }
+}
+
+pub fn KeyInput.ctrl(key: KeyCode) -> KeyInput {
+    KeyInput { key, shift: false, ctrl: true }
+}
+
+/// A mouse click relative to the player's tile (`tile_dx` grows east, `tile_dy` grows south).
+/// `button` 0 is the primary button, 2 the secondary button.
+@derive(Copy, Eq)
+pub struct MouseInput {
+    pub tile_dx: i32
+    pub tile_dy: i32
+    pub button: u8
+}
+
+pub fn MouseInput.new(tile_dx: i32, tile_dy: i32, button: u8) -> MouseInput {
+    MouseInput { tile_dx, tile_dy, button }
+}
+
+// ------------------------------------------------------------- control schemes
+
+pub fn next_control_scheme(scheme: umoria_core.ControlScheme) -> umoria_core.ControlScheme {
+    match scheme {
+        .ClassicVi => .ArrowsNumpad,
+        .ArrowsNumpad => .Wasd3D,
+        .Wasd3D => .ClassicVi,
+    }
+}
+
+pub fn control_scheme_name(scheme: umoria_core.ControlScheme) -> str {
+    match scheme {
+        .ClassicVi => "Classic Vi",
+        .ArrowsNumpad => "Arrows + Numpad",
+        .Wasd3D => "WASD 3D",
+    }
+}
+
+// --------------------------------------------------------------- key mapping
+
+pub fn map_key(
+    scheme: umoria_core.ControlScheme,
+    screen: umoria_core.UiScreen,
+    ev: KeyInput,
+) -> umoria_core.Action {
+    // Renderer and control-scheme hotkeys work on every screen.
+    match ev.key {
+        .F1 => return .SetRenderMode(.Ascii),
+        .F2 => return .SetRenderMode(.Tiles2D),
+        .F3 => return .SetRenderMode(.FirstPerson3D),
+        .F4 => return .SetControlScheme(next_control_scheme(scheme)),
+        .F5 => return .CycleRenderMode,
+        _ => {}
+    }
+
+    match screen {
+        .Playing => map_playing(scheme, ev),
+        .Inventory | .Equipment | .StoreView { .. } | .SpellList { .. } | .ItemPrompt(_) => {
+            map_modal(ev)
+        }
+        .DirPrompt(action) => map_dir_prompt(ev, action),
+        .QuitConfirm => map_yes_no(ev),
+        .CharacterSheet | .Map | .Help | .Messages | .Options | .Recall => match ev.key {
+            .Escape => .Cancel,
+            .Enter => .Confirm,
+            _ => .NoOp,
+        },
+        _ => .NoOp,
+    }
+}
+
+pub fn map_mouse(
+    screen: umoria_core.UiScreen,
+    ev: MouseInput,
+) -> umoria_core.Action {
+    match screen {
+        .Playing => match mouse_direction(ev.tile_dx, ev.tile_dy) {
+            .Some(dir) => .Move(dir),
+            .None => {
+                if ev.tile_dx == 0 && ev.tile_dy == 0 {
+                    // Primary click on the player picks up; other buttons wait a turn.
+                    if ev.button == 0 { .PickUp } else { .Stay }
+                } else {
+                    .NoOp
+                }
+            }
+        },
+        .DirPrompt(action) => match mouse_direction(ev.tile_dx, ev.tile_dy) {
+            .Some(dir) => complete_dir(action, dir),
+            .None => {
+                if ev.tile_dx == 0 && ev.tile_dy == 0 {
+                    complete_dir(action, .Wait)
+                } else {
+                    .NoOp
+                }
+            }
+        },
+        _ => .NoOp,
+    }
+}
+
+// ------------------------------------------------------------------- playing
+
+priv fn map_playing(scheme: umoria_core.ControlScheme, ev: KeyInput) -> umoria_core.Action {
+    if ev.ctrl {
+        match ev.key {
+            .Char(raw) => {
+                let (ch, _shift) = normalize_char(raw, ev.shift)
+                return match ch {
+                    't' => .Tunnel(.None),
+                    'p' => .ShowMessages,
+                    's' => .Save,
+                    'q' => .Quit,
+                    _ => .NoOp,
+                }
+            }
+            _ => return .NoOp,
+        }
+    }
+
+    match ev.key {
+        .Tab => return .ShowEquipment,
+        _ => {}
+    }
+
+    match scheme {
+        .ClassicVi => map_classic_vi(ev),
+        .ArrowsNumpad => map_arrows_numpad(ev),
+        .Wasd3D => map_wasd3d(ev),
+    }
+}
+
+priv fn map_classic_vi(ev: KeyInput) -> umoria_core.Action {
+    match ev.key {
+        .Char(raw) => map_classic_vi_char(raw, ev.shift),
+        _ => .NoOp,
+    }
+}
+
+priv fn map_classic_vi_char(raw: u8, raw_shift: bool) -> umoria_core.Action {
+    let (ch, shift) = normalize_char(raw, raw_shift);
+
+    // Shifted punctuation: support both translated (`'<'`) and base-plus-shift (`','`+shift).
+    if ch == '<' { return .GoUpStairs }
+    if ch == '>' { return .GoDownStairs }
+    if ch == '?' { return .ShowHelp }
+    if ch == ',' {
+        return if shift { .GoUpStairs } else { .PickUp }
+    }
+    if ch == '.' {
+        return if shift { .GoDownStairs } else { .Stay }
+    }
+    if ch == '/' {
+        return if shift { .ShowHelp } else { .IdentifySymbol }
+    }
+
+    match dir_from_vi(ch) {
+        .Some(dir) => return if shift { .Run(dir) } else { .Move(dir) },
+        .None => {}
+    }
+
+    if ch == '5' {
+        return if shift { .NoOp } else { .Stay }
+    }
+
+    map_command_char(ch, shift)
+}
+
+priv fn map_arrows_numpad(ev: KeyInput) -> umoria_core.Action {
+    match ev.key {
+        .Up => return if ev.shift { .Run(.N) } else { .Move(.N) },
+        .Down => return if ev.shift { .Run(.S) } else { .Move(.S) },
+        .Left => return if ev.shift { .Run(.W) } else { .Move(.W) },
+        .Right => return if ev.shift { .Run(.E) } else { .Move(.E) },
+        .Char(raw) => {
+            let (ch, shift) = normalize_char(raw, ev.shift);
+            if ch >= '1' && ch <= '9' {
+                match dir_from_numpad(ch) {
+                    .Some(dir) => {
+                        if dir == .Wait {
+                            return .Stay
+                        }
+                        return if shift { .Run(dir) } else { .Move(dir) }
+                    }
+                    .None => return .NoOp,
+                }
+            }
+            return map_classic_vi_char(raw, ev.shift)
+        }
+        _ => .NoOp,
+    }
+}
+
+priv fn map_wasd3d(ev: KeyInput) -> umoria_core.Action {
+    match ev.key {
+        .Up => return .StepForward,
+        .Down => return .StepBack,
+        .Left => return .TurnLeft,
+        .Right => return .TurnRight,
+        .Space => return .OpenDoor(.None),
+        .Enter => return .PickUp,
+        .Char(raw) => {
+            let (ch, shift) = normalize_char(raw, ev.shift);
+            if ch == ' ' { return .OpenDoor(.None) }
+
+            if ch >= '1' && ch <= '9' && !shift {
+                // Quick item/spell slots 1..9.
+                return .Select(ch - '1')
+            }
+
+            if ch == '<' { return .GoUpStairs }
+            if ch == '>' { return .GoDownStairs }
+            if ch == '?' { return .ShowHelp }
+            if ch == ',' {
+                return if shift { .GoUpStairs } else { .PickUp }
+            }
+            if ch == '.' {
+                return if shift { .GoDownStairs } else { .Stay }
+            }
+            if ch == '/' {
+                return if shift { .ShowHelp } else { .IdentifySymbol }
+            }
+
+            if !shift {
+                match ch {
+                    'w' => return .StepForward,
+                    's' => return .StepBack,
+                    'a' => return .StrafeLeft,
+                    'd' => return .StrafeRight,
+                    'q' => return .TurnLeft,
+                    'e' => return .TurnRight,
+                    _ => {}
+                }
+            }
+
+            // Aliases for commands whose usual key is a WASD3D movement key.
+            if shift {
+                match ch {
+                    'w' => return .Wear(.None),
+                    'd' => return .Drop(.None),
+                    'l' => return .Locate,
+                    _ => {}
+                }
+            } else {
+                match ch {
+                    'u' => return .Quaff(.None),
+                    'f' => return .Search,
+                    'b' => return .Bash(.None),
+                    'j' => return .Disarm(.None),
+                    _ => {}
+                }
+            }
+
+            map_command_char(ch, shift)
+        }
+        _ => .NoOp,
+    }
+}
+
+// ------------------------------------------- shared letter command table
+
+/// The standard Moria letter commands shared by all three schemes. Movement keys are resolved
+/// before this table; scheme conflicts are resolved by the caller.
+priv fn map_command_char(ch: u8, shift: bool) -> umoria_core.Action {
+    if shift {
+        return match ch {
+            't' => .TakeOff(.None),
+            'e' => .Eat(.None),
+            'z' => .UseStaff(.None),
+            'r' => .Rest,
+            'c' => .ShowCharacter,
+            'm' => .ShowMap,
+            'q' => .Quit,
+            's' => .Save,
+            'd' => .Disarm(.None),
+            'w' => .Locate,
+            'g' => .GainSpells,
+            'p' => .BrowseBook(.None),
+            'x' => .SwapWeapon,
+            'f' => .Refuel,
+            _ => .NoOp,
+        }
+    }
+
+    match ch {
+        'o' => .OpenDoor(.None),
+        'c' => .CloseDoor(.None),
+        's' => .Search,
+        'g' => .PickUp,
+        'i' => .ShowInventory,
+        'e' => .ShowEquipment,
+        'w' => .Wear(.None),
+        't' => .Throw { slot: .None, dir: .None },
+        'd' => .Drop(.None),
+        'q' => .Quaff(.None),
+        'r' => .ReadScroll(.None),
+        'm' => .CastSpell { book: .None, spell: .None, dir: .None },
+        'p' => .Pray { book: .None, prayer: .None, dir: .None },
+        'z' => .AimWand { slot: .None, dir: .None },
+        'f' => .Bash(.None),
+        'x' => .Look(.None),
+        '#' => .ToggleSearchMode,
+        '=' => .ShowOptions,
+        '{' => .Inscribe(.None),
+        '^' => .SpikeDoor(.None),
+        _ => .NoOp,
+    }
+}
+
+// --------------------------------------------------------------------- modals
+
+priv fn map_modal(ev: KeyInput) -> umoria_core.Action {
+    match ev.key {
+        .Escape => .Cancel,
+        .Enter => .Confirm,
+        .Char(raw) => {
+            let (ch, _shift) = normalize_char(raw, ev.shift)
+            if ch == 'y' { return .Confirm }
+            if ch >= 'a' && ch <= 'z' { return .Select(ch - 'a') }
+            if ch >= '0' && ch <= '9' { return .Select(ch - '0') }
+            .NoOp
+        }
+        _ => .NoOp,
+    }
+}
+
+priv fn map_yes_no(ev: KeyInput) -> umoria_core.Action {
+    match ev.key {
+        .Escape => .Cancel,
+        .Enter => .Confirm,
+        .Char(raw) => {
+            let (ch, _shift) = normalize_char(raw, ev.shift)
+            match ch {
+                'y' => .Confirm,
+                'n' => .Cancel,
+                _ => .NoOp,
+            }
+        }
+        _ => .NoOp,
+    }
+}
+
+// ---------------------------------------------------------------- dir prompt
+
+priv fn map_dir_prompt(ev: KeyInput, action: umoria_core.Action) -> umoria_core.Action {
+    match ev.key {
+        .Escape => return .Cancel,
+        .Up => return complete_dir(action, .N),
+        .Down => return complete_dir(action, .S),
+        .Left => return complete_dir(action, .W),
+        .Right => return complete_dir(action, .E),
+        .Char(raw) => {
+            let (ch, _shift) = normalize_char(raw, ev.shift)
+            if ch == '.' { return complete_dir(action, .Wait) }
+            match dir_from_vi(ch) {
+                .Some(dir) => return complete_dir(action, dir),
+                .None => {}
+            }
+            match dir_from_numpad(ch) {
+                .Some(dir) => return complete_dir(action, dir),
+                .None => {}
+            }
+            .NoOp
+        }
+        _ => .NoOp,
+    }
+}
+
+// --------------------------------------------------------------- mouse helper
+
+priv fn mouse_direction(dx: i32, dy: i32) -> Option<umoria_core.Dir> {
+    if dx < -1 || dx > 1 || dy < -1 || dy > 1 || (dx == 0 && dy == 0) {
+        return .None
+    }
+    if dy < 0 {
+        if dx < 0 { return .Some(.NW) }
+        if dx > 0 { return .Some(.NE) }
+        return .Some(.N)
+    }
+    if dy > 0 {
+        if dx < 0 { return .Some(.SW) }
+        if dx > 0 { return .Some(.SE) }
+        return .Some(.S)
+    }
+    if dx < 0 { return .Some(.W) }
+    .Some(.E)
+}
+
+// ------------------------------------------------------------ direction utils
+
+priv fn dir_from_vi(ch: u8) -> Option<umoria_core.Dir> {
+    match ch {
+        'h' => .Some(.W),
+        'j' => .Some(.S),
+        'k' => .Some(.N),
+        'l' => .Some(.E),
+        'y' => .Some(.NW),
+        'u' => .Some(.NE),
+        'b' => .Some(.SW),
+        'n' => .Some(.SE),
+        _ => .None,
+    }
+}
+
+priv fn dir_from_numpad(ch: u8) -> Option<umoria_core.Dir> {
+    match ch {
+        '1' => .Some(.SW),
+        '2' => .Some(.S),
+        '3' => .Some(.SE),
+        '4' => .Some(.W),
+        '5' => .Some(.Wait),
+        '6' => .Some(.E),
+        '7' => .Some(.NW),
+        '8' => .Some(.N),
+        '9' => .Some(.NE),
+        _ => .None,
+    }
+}
+
+/// Fill in the pending direction of an action opened from `UiScreen.DirPrompt`.
+priv fn complete_dir(action: umoria_core.Action, dir: umoria_core.Dir) -> umoria_core.Action {
+    match action {
+        .Move(_) => .Move(dir),
+        .Run(_) => .Run(dir),
+        .Tunnel(_) => .Tunnel(dir),
+        .OpenDoor(_) => .OpenDoor(dir),
+        .CloseDoor(_) => .CloseDoor(dir),
+        .SpikeDoor(_) => .SpikeDoor(dir),
+        .Bash(_) => .Bash(dir),
+        .Disarm(_) => .Disarm(dir),
+        .Look(_) => .Look(dir),
+        .AimWand { slot, .. } => .AimWand { slot, dir },
+        .Throw { slot, .. } => .Throw { slot, dir },
+        .CastSpell { book, spell, .. } => .CastSpell { book, spell, dir },
+        .Pray { book, prayer, .. } => .Pray { book, prayer, dir },
+        _ => action,
+    }
+}
+
+/// Lower-case ASCII letters and report whether shift was applied. An already-upper-case
+/// character is folded to lower case and marked shifted, so both wire formats work.
+priv fn normalize_char(raw: u8, shift: bool) -> (u8, bool) {
+    if raw >= 'A' && raw <= 'Z' {
+        (raw + 32, true)
+    } else {
+        (raw, shift)
+    }
+}

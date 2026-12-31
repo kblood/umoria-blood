@@ -1,0 +1,311 @@
+namespace umoria_3d
+
+priv fn at(y: i32, x: i32) -> umoria_core.Coord { umoria_core.Coord { y, x } }
+
+priv fn put_item(mut gs: umoria_core.GameState, c: umoria_core.Coord, tval: u8, sval: u8, name: str) {
+    let item = umoria_core.Item.empty()
+    item.tval = tval
+    item.sval = sval
+    item.name = name.clone()
+    item.count = 1
+    let t = gs.dungeon.get_tile(c)
+    t.treasure_id = gs.items.len().to_u16()
+    let blocks = tval == umoria_core.TV_CLOSED_DOOR || tval == umoria_core.TV_SECRET_DOOR || tval == umoria_core.TV_RUBBLE
+    if blocks { t.feature_id = umoria_core.TILE_BLOCKED_FLOOR }
+    gs.dungeon.set_tile(c, t)
+    gs.items.push(item)
+}
+
+/// A lit room, x 5..=13 and y 5..=13, with a door in the north wall. The hero stands in the
+/// middle and faces north.
+priv fn room() -> umoria_core.GameState {
+    let gs = umoria_core.GameState.new(1)
+    gs.screen = .Playing
+    gs.dungeon = umoria_core.Dungeon.new(24, 32, 5)
+    for y in 0..24i32 {
+        for x in 0..32i32 {
+            let open = x >= 5 && x <= 13 && y >= 5 && y <= 13
+            let ring = x >= 4 && x <= 14 && y >= 4 && y <= 14
+            let f = if open { umoria_core.TILE_LIGHT_FLOOR }
+                else if y == 4 && x == 6 { umoria_core.TILE_MAGMA_WALL }
+                else if y == 4 && x == 12 { umoria_core.TILE_QUARTZ_WALL }
+                else { umoria_core.TILE_GRANITE_WALL }
+            let t = umoria_core.Tile.of_feature(f)
+            t.permanent_light = ring
+            t.perma_lit_room = ring
+            gs.dungeon.set_tile(at(y, x), t)
+        }
+    }
+    put_item(mut gs, at(4, 9), umoria_core.TV_CLOSED_DOOR, 0, "door")
+    gs.player.pos = at(9, 9)
+    gs.player.facing = .N
+    gs.player.hp = 20
+    gs.player.max_hp = 40
+    gs
+}
+
+priv fn add_kobold(mut gs: umoria_core.GameState, c: umoria_core.Coord) {
+    gs.monsters.push(umoria_core.Monster { alive: true, creature_id: 30, lit: true, pos: c, ..umoria_core.Monster.empty() })
+}
+
+priv fn differing(a: Vec<u8>, b: Vec<u8>) -> u64 requires a.len() == b.len() {
+    let n: u64 = 0
+    for i in 0..a.len() { if a[i] != b[i] { n += 1 } }
+    n
+}
+
+/// Different colours in a band of rows, sampled from the middle half of the frame.
+priv fn colours(px: Vec<u8>, w: u64, y0: u64, y1: u64) -> u64 {
+    let seen: Vec<bool> = std.Vec.filled(4096, false)
+    let n: u64 = 0
+    for y in y0..y1 {
+        for x in w / 4..w * 3 / 4 {
+            let i = (y * w + x) * 4
+            if i + 2 >= px.len() { continue }
+            let key = (px[i].to_u64() >> 4) << 8 | (px[i + 1].to_u64() >> 4) << 4 | px[i + 2].to_u64() >> 4
+            if key < seen.len() && !seen[key] { seen[key] = true; n += 1 }
+        }
+    }
+    n
+}
+
+/// The blue in a patch of a 320x200 frame's sky, clear of the message log and the minimap.
+priv fn sky_blue(px: Vec<u8>) -> u64 requires px.len() == 256000 {
+    let n: u64 = 0
+    for y in 40..60u64 { for x in 60..200u64 { n += px[(y * 320 + x) * 4 + 2].to_u64() } }
+    n
+}
+
+test "a frame is exactly width by height RGBA and opaque" {
+    let gs = room()
+    let a = atlas3d_procedural()
+    for size in [(960u32, 600u32), (640u32, 400u32), (321u32, 203u32), (64u32, 48u32), (1u32, 1u32), (3u32, 500u32)] {
+        let px = render_3d_frame(gs, a, size.0, size.1)
+        assert px.len() == size.0.to_u64() * size.1.to_u64() * 4
+        let clear: u64 = 0
+        for i in 0..px.len() / 4 { if px[i * 4 + 3] != 255 { clear += 1 } }
+        assert clear == 0
+    }
+}
+
+test "an empty frame has no bytes" {
+    let gs = room()
+    let a = atlas3d_procedural()
+    assert render_3d_frame(gs, a, 0, 400).is_empty()
+    assert render_3d_frame(gs, a, 640, 0).is_empty()
+}
+
+test "ceiling, wall and floor bands are textured" {
+    let px = render_3d_frame(room(), atlas3d_procedural(), 640, 400)
+    assert colours(px, 640, 60, 120) > 4
+    assert colours(px, 640, 160, 185) > 4
+    assert colours(px, 640, 240, 320) > 4
+}
+
+test "walls, floor and ceiling take their colours from the atlas" {
+    let gs = room()
+    let a = atlas3d_procedural()
+    let before = render_3d_frame(gs, a, 320, 200)
+    for cell in [T_GRANITE, T_CLOSED_DOOR, T_LIT_FLOOR] {
+        let b = atlas3d_procedural()
+        for y in 0..64u64 { for x in 0..64u64 { put_texel(mut b.terrain, cell, x, y, 0x00FF00, 255) } }
+        assert differing(before, render_3d_frame(gs, b, 320, 200)) > 100
+    }
+}
+
+test "all eight facings give different views" {
+    let gs = room()
+    // Off centre, so that opposite walls are not alike.
+    gs.player.pos = at(8, 11)
+    let a = atlas3d_procedural()
+    let views: Vec<Vec<u8>> = []
+    for d in [umoria_core.Dir.N, .NE, .E, .SE, .S, .SW, .W, .NW] {
+        gs.player.facing = d
+        let px = render_3d_frame(gs, a, 320, 200)
+        for old in views { assert differing(old, px) > 1000 }
+        views.push(move px)
+    }
+}
+
+test "monsters and items are drawn in front and hidden by walls" {
+    let a = atlas3d_procedural()
+    let empty = render_3d_frame(room(), a, 320, 200)
+    let gs = room()
+    add_kobold(mut gs, at(6, 9))
+    let ahead = differing(empty, render_3d_frame(gs, a, 320, 200))
+    assert ahead > 400
+    gs.monsters[gs.monsters.len() - 1].pos = at(7, 9)
+    assert differing(empty, render_3d_frame(gs, a, 320, 200)) > ahead
+    let coins = room()
+    put_item(mut coins, at(7, 9), umoria_core.TV_GOLD, 1, "gold")
+    assert differing(empty, render_3d_frame(coins, a, 320, 200)) > 100
+}
+
+test "a monster behind the hero or behind a wall is not in view" {
+    let a = atlas3d_procedural()
+    let gs = room()
+    let w = build_world(gs)
+    let hit = cast_ray(w, 9.5, 9.5, 0.0, -1.0)
+    assert hit.depth > 4.4 && hit.depth < 4.6
+    let east = cast_ray(w, 9.5, 9.5, 1.0, 0.0)
+    assert east.depth > 4.4 && east.depth < 4.6
+    // The minimap also shows monsters, so compare the middle of the view only.
+    let before = render_3d_frame(gs, a, 320, 200)
+    add_kobold(mut gs, at(12, 9))
+    let after = render_3d_frame(gs, a, 320, 200)
+    let changed: u64 = 0
+    for y in 80..160u64 { for x in 100..220u64 {
+        let i = (y * 320 + x) * 4
+        if before[i] != after[i] { changed += 1 }
+    } }
+    assert changed == 0
+}
+
+test "a broken atlas falls back to the built-in one" {
+    let gs = room()
+    let broken = Atlas3D { terrain: [], entities: [1, 2, 3], items: [] }
+    assert !broken.is_valid()
+    let good = atlas3d_procedural()
+    assert good.is_valid()
+    assert render_3d_frame(gs, broken, 160, 100) == render_3d_frame(gs, good, 160, 100)
+}
+
+test "every screen draws" {
+    let a = atlas3d_procedural()
+    let gs = room()
+    add_kobold(mut gs, at(6, 9))
+    put_item(mut gs, at(7, 8), umoria_core.TV_GOLD, 1, "gold")
+    let playing = render_3d_frame(gs, a, 640, 400)
+    let screens: Vec<umoria_core.UiScreen> = [
+        .Title, .CharacterCreation, .Inventory, .Equipment, .CharacterSheet, .SpellList { book: 0 }
+        .StoreView { store_id: 0 }, .StoreView { store_id: 200 }, .Map, .Help, .Messages, .Options, .Recall
+        .QuitConfirm, .Death, .Victory
+    ]
+    for s in screens {
+        gs.screen = s
+        let px = render_3d_frame(gs, a, 640, 400)
+        assert px.len() == 640 * 400 * 4
+        assert differing(playing, px) > 2000
+        assert render_3d_frame(gs, a, 40, 30).len() == 4800
+    }
+}
+
+test "odd states do not trap" {
+    let a = atlas3d_procedural()
+    let gs = room()
+    for p in [at(0, 0), at(23, 31), at(-5, 900)] {
+        gs.player.pos = p
+        assert render_3d_frame(gs, a, 160, 100).len() == 64000
+        assert export_bloodshot_scene_code(gs).contains("Scene3D")
+        assert export_dungeon_obj(gs).contains("o dungeon")
+    }
+    let fresh = umoria_core.GameState.new(9)
+    fresh.screen = .Playing
+    assert render_3d_frame(fresh, a, 160, 100).len() == 64000
+    let bad = room()
+    bad.player.hp = -30
+    bad.player.max_hp = 0
+    bad.player.max_mana = 0
+    bad.player.facing = .None
+    assert render_3d_frame(bad, a, 160, 100).len() == 64000
+}
+
+test "the town has a sky that turns with the day" {
+    let rng = umoria_core.Rng.new(11)
+    let level = umoria_core.generate_level(mut rng, 0, .ClassicMoria)
+    let gs = umoria_core.GameState.new(3)
+    gs.screen = .Playing
+    gs.dungeon = level.dungeon.clone()
+    gs.player.pos = level.spawn
+    gs.player.facing = .N
+    gs.turn = 100
+    let a = atlas3d_procedural()
+    let day = render_3d_frame(gs, a, 320, 200)
+    gs.turn = 5100
+    let night = render_3d_frame(gs, a, 320, 200)
+    assert sky_blue(day) > sky_blue(night) * 2
+}
+
+test "a secret door looks like rock everywhere" {
+    let gs = room()
+    let plain_view = render_3d_frame(gs, atlas3d_procedural(), 320, 200)
+    let secret = room()
+    put_item(mut secret, at(4, 8), umoria_core.TV_SECRET_DOOR, 0, "secret door")
+    let t = secret.dungeon.get_tile(at(4, 8))
+    assert t.feature_id == umoria_core.TILE_BLOCKED_FLOOR
+    assert render_3d_frame(secret, atlas3d_procedural(), 320, 200) == plain_view
+    assert export_bloodshot_scene_code(secret) == export_bloodshot_scene_code(gs)
+    assert export_dungeon_obj(secret) == export_dungeon_obj(gs)
+}
+
+test "the Bloodshot scene holds the room, the camera and the lights" {
+    let gs = room()
+    add_kobold(mut gs, at(6, 9))
+    put_item(mut gs, at(7, 8), umoria_core.TV_GOLD, 1, "gold")
+    let code = export_bloodshot_scene_code(gs)
+    for part in [
+        "namespace umoria_dungeon", "bloodshot.Geometry3D {}", "bloodshot.Mesh3D", "push_box", "bloodshot.Material3D {"
+        "bloodshot.Scene3D", "s.begin(camera", "bloodshot.Transform3D", "bloodshot.Camera3D {", "s.point_light("
+        "impl bloodshot.Painter for Hall", "bloodshot.run_cli(", "metallic: 1.0", "emission: v("
+        "priv const MAGMA", "priv const QUARTZ", "priv const DOORS", ".Biped", ".Coins"
+        "V3 { x: 9.5, y: 0.55, z: 9.5 }", "AIM: bloodshot.V3 = bloodshot.V3 { x: 9.5, y: 0.52, z: 8.5 }"
+    ] { assert code.contains(part) }
+    let open: i64 = 0
+    for b in std.bytes.of_str(code) {
+        if b == 123 { open += 1 }
+        if b == 125 { open -= 1 }
+        assert open >= 0
+    }
+    assert open == 0
+    gs.player.facing = .E
+    assert export_bloodshot_scene_code(gs).contains("AIM: bloodshot.V3 = bloodshot.V3 { x: 10.5, y: 0.52, z: 9.5 }")
+}
+
+test "names from the game cannot break out of the exported comments" {
+    let gs = room()
+    gs.player.name = "Eve\npub fn evil() {}"
+    put_item(mut gs, at(7, 8), umoria_core.TV_GOLD, 1, "gold\n} evil {")
+    for line in std.text.lines(export_bloodshot_scene_code(gs)) {
+        assert !line.starts_with("pub fn evil")
+        assert !line.starts_with("} evil")
+    }
+}
+
+test "the OBJ has sound records and indices" {
+    let gs = room()
+    put_item(mut gs, at(6, 6), umoria_core.TV_UP_STAIR, 0, "up")
+    put_item(mut gs, at(6, 11), umoria_core.TV_DOWN_STAIR, 0, "down")
+    let obj = export_dungeon_obj(gs)
+    for part in ["mtllib umoria_dungeon.mtl\n", "\nv ", "\nvt ", "\nvn ", "\nf ", "g walls_granite\n", "g walls_magma\n"
+                 "g walls_quartz\n", "g doors\n", "g stairs_up\n", "g stairs_down\n", "g ceiling\n"] {
+        assert obj.contains(part)
+    }
+    let mtl = export_dungeon_mtl()
+    let v: u64 = 0
+    let vt: u64 = 0
+    let vn: u64 = 0
+    let faces: u64 = 0
+    for line in std.text.lines(obj) {
+        if line.starts_with("v ") { v += 1 }
+        if line.starts_with("vt ") { vt += 1 }
+        if line.starts_with("vn ") { vn += 1 }
+        if line.starts_with("usemtl ") { assert mtl.contains("newmtl ${line[7..line.len()]}\n") }
+        if !line.starts_with("f ") { continue }
+        faces += 1
+        // Three numbers per corner: vertex, texture and normal.
+        let n: u64 = 0
+        let k: u64 = 0
+        let bytes = std.bytes.of_str(line[2..line.len()].clone())
+        bytes.push(32)
+        for b in bytes {
+            if b >= 48 && b <= 57 { n = n * 10 + (b - 48).to_u64(); continue }
+            assert n >= 1 && n <= (match k % 3 { 0 => v, 1 => vt, _ => vn })
+            n = 0
+            k += 1
+        }
+        assert k == 12
+    }
+    // 36 wall faces around the room at the least, plus its 81 floors and ceilings.
+    assert faces > 36 + 80 + 80
+    assert v == faces * 4
+}

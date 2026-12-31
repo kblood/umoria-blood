@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Texture atlases: 256x256 RGBA8, a 4x4 grid of 64x64 cells.
+
+namespace umoria_3d
+
+/// The three raw RGBA8 atlases. Each must be exactly `ATLAS_BYTES` long; otherwise
+/// `render_3d_frame` falls back to `atlas3d_procedural`.
+pub struct Atlas3D { pub terrain: Vec<u8>, pub entities: Vec<u8>, pub items: Vec<u8> }
+
+pub const ATLAS_BYTES: u64 = 262144
+
+const CELL: u64 = 64
+const ATLAS_STRIDE: u64 = 1024
+
+// Cells of the terrain atlas.
+const T_GRANITE: u8 = 0
+const T_QUARTZ: u8 = 1
+const T_MAGMA: u8 = 2
+const T_OBSIDIAN: u8 = 3
+const T_LIT_FLOOR: u8 = 4
+const T_DARK_FLOOR: u8 = 5
+const T_CORRIDOR: u8 = 6
+const T_STREET: u8 = 7
+const T_CLOSED_DOOR: u8 = 8
+const T_OPEN_DOOR: u8 = 9
+const T_UP_STAIRS: u8 = 10
+const T_DOWN_STAIRS: u8 = 11
+const T_SHOP_DOOR: u8 = 12
+const T_SPIKE_TRAP: u8 = 13
+const T_RUBBLE: u8 = 14
+const T_RUNE: u8 = 15
+
+// Cells of the entity atlas that the code names.
+const E_HERO: u8 = 0
+const E_MERCHANT: u8 = 12
+const E_NECROMANCER: u8 = 11
+const E_IGGY: u8 = 13
+const E_BALROG: u8 = 14
+const E_CHEST: u8 = 15
+
+const I_SWORD: u8 = 3
+const I_TORCH: u8 = 14
+
+/// True when all three atlases have the expected size.
+pub fn Atlas3D.is_valid(a: Atlas3D) -> bool {
+    a.terrain.len() == ATLAS_BYTES && a.entities.len() == ATLAS_BYTES && a.items.len() == ATLAS_BYTES
+}
+
+@inline
+priv fn cell_base(cell: u8) -> u64 {
+    let c = (cell & 15).to_u64()
+    (c / 4) * CELL * ATLAS_STRIDE + (c % 4) * CELL * 4
+}
+
+// ------------------------------------------------------------- sprite choice
+
+/// The entity cell that best shows a creature.
+priv fn creature_cell(c: umoria_core.CreatureTemplate) -> u8 {
+    if c.id == umoria_core.EVIL_IGGY_CREATURE_ID { return E_IGGY }
+    if c.id == umoria_core.BALROG_CREATURE_ID { return E_BALROG }
+    match c.sprite {
+        'o' => 1
+        'H' | 'h' | 'q' | 'y' => 2
+        's' | 'M' => 3
+        'k' | 'R' | 'n' => 4
+        'r' | 'b' | 'j' | 'Z' => 5
+        'T' | 'P' | 'O' | 'Y' | 'U' | 'X' | 'g' => 6
+        'S' | 'a' | 'c' | 'K' | 't' | 'l' | 'F' | 'I' => 7
+        'd' | 'D' => 9
+        'G' | 'W' | 'E' | 'v' => 10
+        'L' | 'V' => E_NECROMANCER
+        'B' => E_BALROG
+        '$' => E_CHEST
+        'p' => if c.level > 0 && c.spells != 0 { E_NECROMANCER } else { E_MERCHANT }
+        _ => 8
+    }
+}
+
+/// Billboard height in cells for each entity cell.
+priv fn entity_height(cell: u8) -> f32 {
+    match cell {
+        4 | 5 | 7 | 8 | 15 => 0.62
+        2 => 0.72
+        6 | 13 => 1.0
+        9 | 14 => 1.08
+        _ => 0.88
+    }
+}
+
+/// The item cell for an item type.
+priv fn item_cell(tval: u8, sval: u8) -> u8 {
+    if tval == umoria_core.TV_POTION1 || tval == umoria_core.TV_POTION2 { return sval & 1 }
+    if tval == umoria_core.TV_FLASK { return 0 }
+    if tval == umoria_core.TV_SCROLL1 || tval == umoria_core.TV_SCROLL2 { return 2 }
+    if tval == umoria_core.TV_MAGIC_BOOK || tval == umoria_core.TV_PRAYER_BOOK { return 2 }
+    if tval == umoria_core.TV_SWORD || tval == umoria_core.TV_SPIKE { return 3 }
+    if tval == umoria_core.TV_HAFTED || tval == umoria_core.TV_POLEARM { return 4 }
+    if tval == umoria_core.TV_DIGGING { return 4 }
+    if tval == umoria_core.TV_BOW || tval == umoria_core.TV_ARROW { return 5 }
+    if tval == umoria_core.TV_BOLT || tval == umoria_core.TV_SLING_AMMO { return 5 }
+    if tval == umoria_core.TV_SHIELD { return 6 }
+    if tval == umoria_core.TV_HELM { return 8 }
+    if tval >= umoria_core.TV_BOOTS && tval <= umoria_core.TV_SOFT_ARMOR { return 7 }
+    if tval == umoria_core.TV_RING { return 9 }
+    if tval == umoria_core.TV_AMULET { return 10 }
+    if tval == umoria_core.TV_WAND { return 11 }
+    if tval == umoria_core.TV_STAFF { return 12 }
+    if tval == umoria_core.TV_FOOD { return 13 }
+    if tval == umoria_core.TV_LIGHT { return I_TORCH }
+    if tval == umoria_core.TV_GOLD { return 15 }
+    8
+}
+
+// ------------------------------------------------------- procedural fallback
+
+/// Cheap deterministic hash of a lattice point.
+@inline @overflow(wrap)
+priv fn hash2(x: u32, y: u32) -> u32 {
+    let h: u32 = x * 374761393 + y * 668265263
+    h = (h ^ (h >> 13)) * 1274126177
+    h ^ (h >> 16)
+}
+
+@inline
+priv fn rgb(r: u32, g: u32, b: u32) -> u32 { (r << 16) | (g << 8) | b }
+
+/// Scales a packed colour by `k`/256, saturating each channel.
+@inline
+priv fn scale_rgb(c: u32, k: u32) -> u32 {
+    let r = std.num.min(255u32, (((c >> 16) & 255) * k) >> 8)
+    let g = std.num.min(255u32, (((c >> 8) & 255) * k) >> 8)
+    let b = std.num.min(255u32, ((c & 255) * k) >> 8)
+    rgb(r, g, b)
+}
+
+priv fn put_texel(mut t: Vec<u8>, cell: u8, x: u64, y: u64, c: u32, a: u8) {
+    let i = cell_base(cell) + y * ATLAS_STRIDE + x * 4
+    t[i] = ((c >> 16) & 255).to_u8()
+    t[i + 1] = ((c >> 8) & 255).to_u8()
+    t[i + 2] = (c & 255).to_u8()
+    t[i + 3] = a
+}
+
+/// Bricks or slabs with dark joints and per-stone tone.
+priv fn stone_texel(x: u32, y: u32, bw: u32, bh: u32, base: u32) -> u32 {
+    let row = y / bh
+    let sx = x + (row & 1) * (bw / 2)
+    let joint = sx % bw == 0 || y % bh == 0
+    let tone = 190 + hash2(sx / bw % (64 / bw), row) % 60 + hash2(x, y) % 28
+    if joint { scale_rgb(base, 96) } else { scale_rgb(base, tone) }
+}
+
+priv fn door_texel(x: u32, y: u32, open: bool, wood: u32) -> u32 {
+    let wall = stone_texel(x, y, 16, 11, rgb(118, 116, 108))
+    if x < 16 || x > 47 || y < 8 { return wall }
+    if open && x < 38 { return rgb(4, 4, 6) }
+    if y % 26 < 3 { return rgb(46, 46, 52) }
+    scale_rgb(wood, 200 + hash2(x / 5, 1) % 50 + hash2(x, y) % 16)
+}
+
+priv fn terrain_texel(cell: u8, x: u32, y: u32) -> u32 {
+    let grain = 200 + hash2(x + cell.to_u32() * 97, y) % 70
+    let dx = x.to_f32() - 31.5
+    let dy = y.to_f32() - 31.5
+    let r = std.f32.sqrt(dx * dx + dy * dy)
+    match cell {
+        T_GRANITE => stone_texel(x, y, 16, 11, rgb(126, 124, 114))
+        T_QUARTZ => if (x + y / 2 + hash2(x / 6, y / 6) % 14) % 40 < 7 { rgb(200, 232, 240) }
+            else { scale_rgb(rgb(84, 82, 84), grain) }
+        T_MAGMA => if (x + 64 - y / 2 + hash2(x / 5, y / 5) % 16) % 34 < 5 { rgb(255, 122, 24) }
+            else { scale_rgb(rgb(74, 56, 52), grain) }
+        T_OBSIDIAN => stone_texel(x, y, 16, 11, rgb(50, 46, 66))
+        T_LIT_FLOOR => stone_texel(x, y, 32, 16, rgb(138, 136, 124))
+        T_DARK_FLOOR => stone_texel(x, y, 32, 16, rgb(82, 78, 72))
+        T_CORRIDOR => stone_texel(x, y, 8, 8, rgb(124, 112, 100))
+        T_STREET => stone_texel(x, y, 16, 8, rgb(150, 138, 116))
+        T_CLOSED_DOOR => door_texel(x, y, false, rgb(122, 76, 38))
+        T_OPEN_DOOR => door_texel(x, y, true, rgb(122, 76, 38))
+        T_SHOP_DOOR => if x > 23 && x < 41 && y > 28 && y < 40 { rgb(176, 122, 66) }
+            else { door_texel(x, y, false, rgb(150, 98, 52)) }
+        T_UP_STAIRS => if x < 8 || x > 55 { rgb(6, 6, 8) }
+            else { scale_rgb(rgb(140, 138, 128), 110 + (y % 9) * 17) }
+        T_DOWN_STAIRS => if x < 8 || x > 55 { scale_rgb(rgb(120, 118, 110), grain) }
+            else { scale_rgb(rgb(120, 118, 110), y * y * 256 / 4096) }
+        T_SPIKE_TRAP => if x % 14 > 5 && x % 14 < 9 && y % 16 > 5 { rgb(196, 190, 186) }
+            else { stone_texel(x, y, 32, 32, rgb(92, 88, 82)) }
+        T_RUBBLE => scale_rgb(rgb(120, 118, 108), 130 + hash2(x / 7, y / 6) % 130)
+        _ => if (r > 23.0 && r < 26.0) || (r < 14.0 && r > 11.0) || (std.f32.abs(dx) < 1.5 && r < 23.0) {
+            rgb(104, 206, 255)
+        } else { stone_texel(x, y, 32, 32, rgb(96, 94, 90)) }
+    }
+}
+
+/// A simple humanoid, beast or blob silhouette in a per-creature colour. Alpha 0 is empty.
+priv fn entity_texel(cell: u8, x: u32, y: u32) -> (u32, u8) {
+    let colors: [u32; 16] = [
+        0x4F7BD0, 0x5C8A3A, 0x74A83C, 0xD8D2BC, 0xB0562C, 0x7C7068, 0x7E8894, 0x3E3048,
+        0x6FE03A, 0xC8301E, 0x9FE8EA, 0x6A3FA0, 0xB0803E, 0x8A2FC0, 0xFF5A18, 0x9A6430,
+    ]
+    let dx = std.f32.abs(x.to_f32() - 31.5)
+    let fy = y.to_f32()
+    let head = dx * dx + (fy - 13.0) * (fy - 13.0) < 72.0
+    let humanoid = head || (fy >= 20.0 && fy < 42.0 && dx < 11.0) || (fy >= 42.0 && dx > 2.0 && dx < 10.0)
+        || (fy >= 21.0 && fy < 40.0 && dx >= 13.0 && dx < 17.0)
+    let blob = dx * dx * 0.6 + (fy - 48.0) * (fy - 48.0) < 230.0
+    let low = cell == 5 || cell == 7 || cell == 8 || cell == 15
+    let inside = if low { blob } else { humanoid }
+    if !inside { return (0, 0) }
+    let eye_y = if low { 44.0 } else { 12.0 }
+    if std.f32.abs(fy - eye_y) < 1.6 && dx > 2.0 && dx < 5.0 { return (0xFFF2A0, 255) }
+    let tone = 170 + hash2(x / 3, y / 3) % 60 + (31 - std.num.min(31u32, dx.to_u32())) * 2
+    (scale_rgb(colors[(cell & 15).to_u64()], tone), 255)
+}
+
+priv fn item_texel(cell: u8, x: u32, y: u32) -> (u32, u8) {
+    let colors: [u32; 16] = [
+        0xE02828, 0x3070F0, 0xE8D8A8, 0xC8D0DC, 0xA8B0BC, 0xA8703A, 0x6078A8, 0x98A0B0,
+        0xB0B8C4, 0xF0C040, 0x60C8F0, 0xA060F0, 0x8A5A2C, 0xC08848, 0xFF9A30, 0xFFD040,
+    ]
+    let c = colors[(cell & 15).to_u64()]
+    let dx = x.to_f32() - 31.5
+    let dy = y.to_f32() - 38.0
+    let long = cell == 3 || cell == 4 || cell == 5 || cell == 11 || cell == 12 || cell == 14
+    let inside = if long {
+        // A diagonal shaft from the lower left to the upper right.
+        let along = dx - (y.to_f32() - 31.5)
+        let across = std.f32.abs(dx + (y.to_f32() - 31.5))
+        std.f32.abs(along) < 50.0 && across < (if along > 20.0 { 7.0 } else { 3.5 })
+    } else {
+        let d = dx * dx + dy * dy * 1.3
+        d < 300.0 && !(cell == 9 && d < 120.0)
+    }
+    if !inside { return (0, 0) }
+    let shine = dx * 1.0 + 8.0 < 3.0 && dx + 8.0 > -3.0 && dy < -2.0
+    let tone: u32 = if shine { 330 } else { 190 + hash2(x / 4, y / 4) % 60 }
+    (scale_rgb(c, tone), 255)
+}
+
+/// Plain generated textures, for tests and for running without asset files.
+pub fn atlas3d_procedural() -> Atlas3D {
+    let a = Atlas3D {
+        terrain: Vec.filled<u8>(ATLAS_BYTES, 0)
+        entities: Vec.filled<u8>(ATLAS_BYTES, 0)
+        items: Vec.filled<u8>(ATLAS_BYTES, 0)
+    }
+    for c in 0..16u64 {
+        let cell = c.to_u8()
+        for y in 0..CELL {
+            for x in 0..CELL {
+                let xx = x.to_u32()
+                let yy = y.to_u32()
+                put_texel(mut a.terrain, cell, x, y, terrain_texel(cell, xx, yy), 255)
+                let e = entity_texel(cell, xx, yy)
+                put_texel(mut a.entities, cell, x, y, e.0, e.1)
+                let i = item_texel(cell, xx, yy)
+                put_texel(mut a.items, cell, x, y, i.0, i.1)
+            }
+        }
+    }
+    a
+}
+
+// -------------------------------------------------------------------- mipmaps
+
+const MIP_LEVELS: u64 = 4
+const MIP_OFFSET: [u64; 4] = [0, 262144, 327680, 344064]
+const MIP_STRIDE: [u64; 4] = [1024, 512, 256, 128]
+const MIP_SIZE: [u64; 4] = [64, 32, 16, 8]
+const MIP_BYTES: u64 = 348160
+
+/// The terrain atlas followed by three half-size levels. Cells stay grid-aligned at every
+/// level, so neighbouring textures never mix.
+priv fn terrain_mips(terrain: Vec<u8>) -> Vec<u8> requires terrain.len() == ATLAS_BYTES {
+    let out = Vec.with_capacity<u8>(MIP_BYTES)
+    out.append_copy(terrain)
+    out.resize_u8(MIP_BYTES, 0)
+    // The dark floor is painted dark already: torchlight must still pick it out.
+    let dark = cell_base(T_DARK_FLOOR)
+    for y in 0..CELL {
+        for x in 0..CELL * 4 {
+            let i = dark + y * ATLAS_STRIDE + x
+            out[i] = std.num.min(out[i].to_u32() * 3 / 2, 255u32).to_u8()
+        }
+    }
+    for level in 1..MIP_LEVELS {
+        let src = MIP_OFFSET[level - 1]
+        let ss = MIP_STRIDE[level - 1]
+        let dst = MIP_OFFSET[level]
+        let ds = MIP_STRIDE[level]
+        for y in 0..ds / 4 {
+            let a = src + y * 2 * ss
+            let d = dst + y * ds
+            for i in 0..ds {
+                // Four source texels of the same channel.
+                let s = a + (i / 4) * 8 + (i & 3)
+                let sum = out[s].to_u32() + out[s + 4].to_u32() + out[s + ss].to_u32() + out[s + ss + 4].to_u32()
+                out[d + i] = ((sum + 2) >> 2).to_u8()
+            }
+        }
+    }
+    out
+}

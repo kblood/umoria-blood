@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arkitektur · umoria-blood</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside><div class="brand"><span>@</span> umoria-blood<small>Devlog og dokumentation</small></div><nav><a href="index.html">Oversigt</a><a href="architecture.html" class="active" aria-current="page">Arkitektur</a><div class="toc"><a href="#workspace">Workspace</a><a href="#dataflow">Dataflow</a><a href="#fra-global-c-tilstand-til-gamestate">Fra global C++-tilstand til GameState</a><a href="#udskiftning-uden-dyn">Udskiftning uden dyn</a><a href="#3d-og-bloodshot">3D og Bloodshot</a><a href="#assets">Assets</a></div><a href="devlog.html">Devlog</a><a href="challenges-and-solutions.html">Udfordringer og løsninger</a><a href="gallery.html">Galleri</a></nav></aside>
+<main>
+<h1 id="arkitektur">Arkitektur</h1>
+<p>Spillet er et Blood-workspace med syv pakker omkring en kerne uden IO.</p>
+<figure class="diagram"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" font-family="monospace" font-size="15" role="img" aria-label="Arkitekturdiagram">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#d4a24c"/></marker></defs>
+<rect width="900" height="470" rx="10" fill="#14110f"/>
+<g fill="#221c18" stroke="#6b5a45" stroke-width="1.5">
+<rect x="350" y="25" width="200" height="60" rx="6"/>
+<rect x="40" y="150" width="200" height="60" rx="6"/>
+<rect x="350" y="150" width="200" height="60" rx="6" stroke="#b33a2b" stroke-width="3"/>
+<rect x="40" y="375" width="200" height="60" rx="6"/>
+<rect x="100" y="270" width="200" height="60" rx="6"/>
+<rect x="350" y="270" width="200" height="60" rx="6"/>
+<rect x="600" y="270" width="200" height="60" rx="6"/>
+</g>
+<g fill="#f0d9a8" text-anchor="middle">
+<text x="450" y="50">app</text><text x="140" y="175">input</text><text x="450" y="175">core</text><text x="140" y="400">window_linux</text><text x="200" y="295">render_ascii</text><text x="450" y="295">render_2d</text><text x="700" y="295">render_3d</text>
+</g>
+<g fill="#a8998a" text-anchor="middle" font-size="12">
+<text x="450" y="70">hovedløkke, valg</text><text x="140" y="195">tast/mus → Action</text><text x="450" y="195">GameState, caps: []</text><text x="140" y="420">X11 / GLX</text><text x="200" y="315">terminal</text><text x="450" y="315">tiles → pixels</text><text x="700" y="315">3D → pixels</text>
+</g>
+<g stroke="#d4a24c" stroke-width="1.5" fill="none" marker-end="url(#a)">
+<path d="M240 180H348"/><path d="M200 270L390 212"/><path d="M450 270V212"/><path d="M700 270L510 212"/><path d="M240 405H325V198H348"/>
+<path d="M350 55H140V148"/><path d="M450 85V148"/>
+</g>
+<text x="450" y="452" fill="#a8998a" font-size="12" text-anchor="middle">Pil = "afhænger af". app afhænger også af alle renderers og window_linux.</text>
+</svg>
+<figcaption>Pakker og dataflow</figcaption></figure>
+<h2 id="workspace">Workspace</h2>
+<div class="table"><table><tr><th>Mappe</th><th>Pakke</th><th>Ansvar</th><th>Capabilities</th><th>Tests</th></tr><tr><td><code>core</code></td><td><code>umoria_core</code></td><td>Tilstand, regler, data, RNG, verdensgenerering, LOS, kamp, monster-AI, magi, butikker, save/load</td><td><code>[]</code></td><td>119</td></tr><tr><td><code>input</code></td><td><code>umoria_input</code></td><td>Taster og mus til <code>Action</code></td><td><code>[]</code></td><td>15</td></tr><tr><td><code>render_ascii</code></td><td><code>umoria_ascii</code></td><td>80×24 UMoria-layout som ANSI-tekst og 8×8 RGBA-raster</td><td><code>[]</code></td><td>7</td></tr><tr><td><code>render_2d</code></td><td><code>umoria_2d</code></td><td>AMoria-fliser, ikoner, minimap, HUD, mus-til-flise</td><td><code>[]</code></td><td>19</td></tr><tr><td><code>render_3d</code></td><td><code>umoria_3d</code></td><td>3D-raycaster og Bloodshot-eksport</td><td><code>[]</code></td><td>15</td></tr><tr><td><code>window_linux</code></td><td><code>umoria_window</code></td><td>X11/GLX-vindue, XImage-fallback, PNG/PPM</td><td><code>.Fs</code>, <code>.Stdio</code>, <code>.Env</code>, FFI</td><td>5</td></tr><tr><td><code>app</code></td><td><code>umoria_app</code></td><td>CLI, hovedløkke, terminaltilstand, skift af delsystemer</td><td><code>.Fs</code>, <code>.Stdio</code>, <code>.Env</code>, <code>.Tty</code></td><td>10</td></tr></table></div>
+<pre data-lang="blood"><code><span class="k">Workspace</span> {
+    members: [<span class="s">&quot;core&quot;</span>, <span class="s">&quot;input&quot;</span>, <span class="s">&quot;render_ascii&quot;</span>, <span class="s">&quot;render_2d&quot;</span>,
+              <span class="s">&quot;render_3d&quot;</span>, <span class="s">&quot;window_linux&quot;</span>, <span class="s">&quot;app&quot;</span>]
+}</code></pre>
+<p><code>core</code> afhænger kun af <code>std</code>. <code>input</code> og de tre renderers afhænger kun af <code>core</code>, og kun <code>app</code> kender alle pakker.</p>
+<h2 id="dataflow">Dataflow</h2>
+<pre data-lang="text"><code>tast/mus -&gt; app -&gt; input -&gt; Action
+  -&gt; core.step(mut GameState, Action)
+  -&gt; GameState -&gt; renderer -&gt; vindue/terminal</code></pre>
+<p><code>GameState</code> ejer hele spillet, inklusive beskeder og de aktuelle valg af delsystemer. <code>step</code> returnerer <code>false</code>, når der intet er at tegne igen.</p>
+<pre data-lang="blood"><code><span class="c">// Signatur og valg fra core</span>
+<span class="k">pub</span> <span class="k">fn</span> step(<span class="k">mut</span> gs: <span class="t">GameState</span>, action: <span class="t">Action</span>) -&gt; bool
+
+<span class="k">pub</span> <span class="k">enum</span> <span class="t">WorldGenKind</span> { <span class="t">ClassicMoria</span>, <span class="t">CavernBsp</span> }
+<span class="k">pub</span> <span class="k">enum</span> <span class="t">RenderMode</span> { <span class="t">Ascii</span>, <span class="t">Tiles2D</span>, <span class="t">FirstPerson3D</span> }
+<span class="k">pub</span> <span class="k">enum</span> <span class="t">ControlScheme</span> { <span class="t">ClassicVi</span>, <span class="t">ArrowsNumpad</span>, <span class="t">Wasd3D</span> }</code></pre>
+<p><code>Action.Save</code> gør intet i kernen: værten henter teksten med <code>serialize_save</code> og skriver filen.</p>
+<h2 id="fra-global-c-tilstand-til-gamestate">Fra global C++-tilstand til GameState</h2>
+<p>UMoria deler tilstand gennem globale objekter, og spillogik kalder direkte ind i UI-koden.</p>
+<div class="table"><table><tr><th>C++ (global)</th><th>Blood</th><th>Gevinst</th></tr><tr><td><code>py</code></td><td><code>GameState.player</code></td><td>Ændringer kræver <code>mut</code> og ses i signaturen</td></tr><tr><td><code>dg</code></td><td><code>GameState.dungeon</code></td><td>Generering kan testes isoleret</td></tr><tr><td><code>monsters</code></td><td><code>GameState.monsters</code></td><td>Ingen skjult global liste</td></tr><tr><td><code>game_objects</code></td><td><code>GameState.items</code></td><td>Eksplicit ejerskab</td></tr><tr><td><code>rnd_seed</code></td><td><code>GameState.rng</code></td><td>Seed styres i tests og save</td></tr><tr><td><code>messages</code></td><td><code>GameState.messages</code></td><td>Kernen kender ikke skærmen</td></tr></table></div>
+<p>Klassisk generering bruger UMorias dimensioner: by på 22×66 og dungeon på 66×198.</p>
+<h2 id="udskiftning-uden-dyn">Udskiftning uden <code>dyn</code></h2>
+<p>Blood har ingen <code>dyn</code> trait objects, så valgene er data: <code>RenderMode</code>, <code>WorldGenKind</code> og <code>ControlScheme</code> er enums, som matches udtømmende. Alle tre kan skiftes, mens spillet kører. Værtsnære ting, som vinduet, kobles på ved roden med <code>provide { umoria_window.X11Host }</code>.</p>
+<p>Blood har heller ingen <code>import</code>: hver fil angiver sit <code>namespace</code>, og man skriver det fulde navn (<code>umoria_input.map_key</code>). Afhængigheder styres i <code>package.blood</code>.</p>
+<h2 id="3d-og-bloodshot">3D og Bloodshot</h2>
+<figure class="diagram"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 230" font-family="monospace" font-size="15" role="img" aria-label="3D-strategi">
+<defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#d4a24c"/></marker></defs>
+<rect width="900" height="230" rx="10" fill="#14110f"/>
+<g fill="#221c18" stroke="#6b5a45" stroke-width="1.5"><rect x="30" y="85" width="190" height="60" rx="6" stroke="#b33a2b" stroke-width="3"/><rect x="330" y="30" width="240" height="60" rx="6"/><rect x="330" y="140" width="240" height="60" rx="6"/><rect x="680" y="30" width="190" height="60" rx="6"/><rect x="680" y="140" width="190" height="60" rx="6" stroke-dasharray="6 4"/></g>
+<g fill="#f0d9a8" text-anchor="middle"><text x="125" y="120">GameState</text><text x="450" y="65">realtidsrenderer</text><text x="450" y="175">scene-eksport</text><text x="775" y="65">X11/GL-vindue</text><text x="775" y="175">Bloodshot (offline)</text></g>
+<g stroke="#d4a24c" stroke-width="1.5" fill="none" marker-end="url(#b)"><path d="M220 100L328 62"/><path d="M220 130L328 168"/><path d="M570 60H678"/><path d="M570 170H678"/></g>
+</svg>
+<figcaption>3D-strategi</figcaption></figure>
+<div class="table"><table><tr><th>Del</th><th>Indhold</th></tr><tr><td>Realtidsrenderer (ren Blood)</td><td>Teksturerede vægge og døre, gulv og loft, fakkellys, fog-of-war, billboards, minimap og HUD</td></tr><tr><td>Bloodshot-eksport</td><td><code>.blood</code>-scene samt Wavefront <code>.obj</code> og <code>.mtl</code></td></tr></table></div>
+<p>Målte tider for et 3D-billede:</p>
+<div class="table"><table><tr><th>Opløsning</th><th>Tid pr. billede</th></tr><tr><td>640×400</td><td>3 ms</td></tr><tr><td>960×600</td><td>6,5 ms (150+ FPS)</td></tr><tr><td>1920×1080</td><td>24 ms</td></tr></table></div>
+<p>2D-visningen bruger 4-11 ms pr. billede i release.</p>
+<h2 id="assets">Assets</h2>
+<p>Tre AI-genererede atlaser, hver 256×256 med 4×4 fliser på 64×64 pixels, findes som PNG og rå RGBA: <code>atlas_terrain</code>, <code>atlas_entities</code> og <code>atlas_items</code>. Se <a href="gallery.html">Galleri</a>.</p>
+<footer class="pager"><a href="index.html">← Oversigt</a><a class="next" href="devlog.html">Devlog →</a></footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Turns window and terminal input into engine actions.
+
+namespace umoria_app
+
+/// What a key asks the program to do.
+@derive(Copy, Eq)
+enum Command {
+    Play(umoria_core.Action)
+    ToggleWorldGen
+}
+
+/// The key behind a `WinEvent.Key` code. `.None` for codes the game has no use for.
+fn window_key(code: u32, shift: bool, ctrl: bool) -> Option<umoria_input.KeyInput> {
+    let key: umoria_input.KeyCode = if code == umoria_window.KEY_ENTER { .Enter }
+        else if code == umoria_window.KEY_ESC { .Escape }
+        else if code == umoria_window.KEY_BACKSPACE { .Backspace }
+        else if code == umoria_window.KEY_TAB { .Tab }
+        else if code == umoria_window.KEY_UP { .Up }
+        else if code == umoria_window.KEY_DOWN { .Down }
+        else if code == umoria_window.KEY_LEFT { .Left }
+        else if code == umoria_window.KEY_RIGHT { .Right }
+        else if code == umoria_window.KEY_F1 { .F1 }
+        else if code == umoria_window.KEY_F2 { .F2 }
+        else if code == umoria_window.KEY_F3 { .F3 }
+        else if code == umoria_window.KEY_F4 { .F4 }
+        else if code == umoria_window.KEY_F5 { .F5 }
+        else if code == ' ' { .Space }
+        else if code > ' ' && code < 127 { .Char(code.to_u8()) }
+        else { return .None }
+    let held = shift
+    // The window reports the character already typed. Punctuation often needs Shift to type
+    // ('#' everywhere, '/' and '=' on Danish keyboards), where Shift means nothing more.
+    if key is .Char(c) { held = shift && (is_letter(c) || is_digit(c)) }
+    .Some(umoria_input.KeyInput { key, shift: held, ctrl })
+}
+
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+fn command_for(gs: umoria_core.GameState, k: umoria_input.KeyInput) -> Command {
+    let toggle = match k.key {
+        .F5 => k.shift
+        .Char(c) => k.ctrl && (c == 'g' || c == 'G')
+        _ => false
+    }
+    if toggle { return .ToggleWorldGen }
+
+    // The key map leaves these screens to the program.
+    if gs.screen is .Title | .CharacterCreation | .Death | .Victory {
+        match k.key {
+            .Enter | .Space => { return .Play(.Confirm) }
+            .Escape => { return .Play(.Quit) }
+            .Char(c) => {
+                if c == 'q' || c == 'Q' { return .Play(.Quit) }
+                // The ASCII title promises that any key begins.
+                if gs.screen is .Title && !k.ctrl { return .Play(.Confirm) }
+            }
+            _ => {}
+        }
+    }
+    .Play(umoria_input.map_key(gs.controls, gs.screen, k))
+}
+
+/// The action for a click at a window pixel. Only the tile view has a grid to click on, and the
+/// frame is stretched to fill the window.
+fn click_action(
+    gs: umoria_core.GameState, frame: Size, window: Size, x: i32, y: i32, button: u32,
+) -> umoria_core.Action {
+    if gs.render_mode != .Tiles2D || window.w == 0 || window.h == 0 { return .NoOp }
+    // Buttons above 3 are the scroll wheel.
+    if button == 0 || button > 3 { return .NoOp }
+    let px = (x.to_i64() * frame.w.to_i64() / window.w.to_i64()).to_i32()
+    let py = (y.to_i64() * frame.h.to_i64() / window.h.to_i64()).to_i32()
+    match umoria_2d.tile_offset_at(frame.w, frame.h, px, py) {
+        .Some(at) => {
+            let which: u8 = if button == 1 { 0 } else if button == 3 { 2 } else { 1 }
+            umoria_input.map_mouse(gs.screen, umoria_input.MouseInput.new(at.x, at.y, which))
+        }
+        .None => .NoOp
+    }
+}
+
+@derive(Copy, Eq)
+struct Size { w: u32, h: u32 }
+
+/// The frame to draw for a window: the same shape, but never so large that drawing gets slow.
+fn frame_size(window: Size) -> Size {
+    let w = std.num.max(window.w, 1).to_u64()
+    let h = std.num.max(window.h, 1).to_u64()
+    if w <= MAX_LIVE_W && h <= MAX_LIVE_H { return Size { w: w.to_u32(), h: h.to_u32() } }
+    let (fw, fh) = if w * MAX_LIVE_H > h * MAX_LIVE_W {
+        (MAX_LIVE_W, h * MAX_LIVE_W / w)
+    } else {
+        (w * MAX_LIVE_H / h, MAX_LIVE_H)
+    }
+    Size { w: std.num.max(fw, 1u64).to_u32(), h: std.num.max(fh, 1u64).to_u32() }
+}
+
+priv const MAX_LIVE_W: u64 = 1600
+priv const MAX_LIVE_H: u64 = 1000
+
+// ---------------------------------------------------------------- terminal
+
+/// The keys in one chunk of terminal input. A lone ESC byte is the Escape key; ESC followed by
+/// `[` or `O` starts an arrow or function key.
+fn terminal_keys(bytes: [u8]) -> Vec<umoria_input.KeyInput> {
+    let keys: Vec<umoria_input.KeyInput> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        i += 1
+        if b == 27 && i < bytes.len() && (bytes[i] == '[' || bytes[i] == 'O') {
+            // Parameters, then one final byte: ESC [ 1 ; 2 A, ESC [ 1 5 ~, ESC [ [ A, ESC O P.
+            i += 1
+            let linux_f = i < bytes.len() && bytes[i] == '['
+            if linux_f { i += 1 }
+            let first: u32 = 0
+            let last: u32 = 0
+            let fields: u64 = 1
+            while i < bytes.len() && (is_digit(bytes[i]) || bytes[i] == ';') {
+                if bytes[i] == ';' {
+                    fields += 1
+                    last = 0
+                } else {
+                    last = std.num.min(last * 10 + (bytes[i] - '0').to_u32(), 9999)
+                    if fields == 1 { first = last }
+                }
+                i += 1
+            }
+            if i >= bytes.len() { break }
+            let end = bytes[i]
+            i += 1
+            let mods = if fields > 1 && last > 0 { last - 1 } else { 0 }
+            if escape_key(first, end, linux_f) is .Some(key) {
+                keys.push(umoria_input.KeyInput { key, shift: (mods & 1) != 0, ctrl: (mods & 4) != 0 })
+            }
+        } else if b == 27 {
+            keys.push(umoria_input.KeyInput.new(.Escape))
+        } else if b == 13 || b == 10 {
+            keys.push(umoria_input.KeyInput.new(.Enter))
+        } else if b == 9 {
+            keys.push(umoria_input.KeyInput.new(.Tab))
+        } else if b == 8 || b == 127 {
+            keys.push(umoria_input.KeyInput.new(.Backspace))
+        } else if b == ' ' {
+            keys.push(umoria_input.KeyInput.new(.Space))
+        } else if b >= 1 && b <= 26 {
+            keys.push(umoria_input.KeyInput.ctrl(.Char(b + 96)))
+        } else if b > ' ' && b < 127 {
+            keys.push(umoria_input.KeyInput.new(.Char(b)))
+        }
+    }
+    keys
+}
+
+priv fn escape_key(n: u32, end: u8, linux_f: bool) -> Option<umoria_input.KeyCode> {
+    if linux_f {
+        return match end {
+            'A' => .Some(.F1)
+            'B' => .Some(.F2)
+            'C' => .Some(.F3)
+            'D' => .Some(.F4)
+            'E' => .Some(.F5)
+            _ => .None
+        }
+    }
+    match end {
+        'A' => .Some(.Up)
+        'B' => .Some(.Down)
+        'C' => .Some(.Right)
+        'D' => .Some(.Left)
+        'P' => .Some(.F1)
+        'Q' => .Some(.F2)
+        'R' => .Some(.F3)
+        'S' => .Some(.F4)
+        '~' => match n {
+            11 => .Some(.F1)
+            12 => .Some(.F2)
+            13 => .Some(.F3)
+            14 => .Some(.F4)
+            15 => .Some(.F5)
+            _ => .None
+        }
+        _ => .None
+    }
+}

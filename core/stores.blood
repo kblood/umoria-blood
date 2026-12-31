@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+
+// The six town stores. Store ids index `GameState.stores` in UMoria door order. There is
+// no haggling: each trade settles midway between the owner's two inflation rates.
+
+namespace umoria_core
+
+const ST_MIN_AUTO_SELL: u64 = 10
+const ST_MAX_AUTO_BUY: u64 = 18
+const ST_TURN_AROUND: i32 = 9
+const ST_MAX_STACK: u16 = 99
+
+// Charges for stocked wands and staves by sub-type, as `random(spread) + base`.
+const ST_WAND_SPREAD: [i32; 24] = [10, 8, 5, 8, 4, 8, 20, 20, 10, 12, 10, 3, 8, 10, 5, 5, 5, 5, 8, 6, 4, 8, 5, 12]
+const ST_WAND_BASE: [i32; 24] = [6, 6, 6, 6, 3, 6, 12, 12, 6, 6, 12, 3, 6, 6, 3, 3, 6, 4, 4, 2, 2, 6, 2, 12]
+const ST_STAFF_SPREAD: [i32; 23] = [20, 8, 5, 20, 15, 4, 5, 3, 3, 5, 10, 5, 5, 5, 10, 3, 5, 5, 3, 10, 3, 3, 10]
+const ST_STAFF_BASE: [i32; 23] = [12, 6, 6, 12, 6, 5, 3, 1, 1, 6, 12, 6, 6, 6, 12, 4, 6, 6, 4, 12, 4, 4, 6]
+
+/// What an item is worth before the owner's markup. Cursed items are worthless.
+priv fn st_value(item: Item) -> i32 {
+    if item.cursed || item.cost <= 0 { return 0 }
+    let value = item.cost
+    if item.tval >= TV_BOW && item.tval <= TV_SWORD {
+        value += (item.to_hit.to_i32() + item.to_damage.to_i32() + item.to_ac.to_i32()) * 100
+    } else if item.tval >= TV_BOOTS && item.tval <= TV_SOFT_ARMOR {
+        value += item.to_ac.to_i32() * 100
+    } else if item.tval == TV_WAND || item.tval == TV_STAFF {
+        value += (item.cost / 20) * item.p1
+    }
+    if value < 0 { 0 } else { value }
+}
+
+/// Ammunition and spikes trade as a whole bundle; everything else one at a time.
+priv fn st_lot(item: Item) -> u16 {
+    if item.sval >= 192 { item.count } else { 1 }
+}
+
+/// The price of one lot of `item`. `buying` is from the player's side. Returns 0 only
+/// when the store would give nothing for it.
+pub fn store_item_price(store: Store, item: Item, player_race: u8, buying: bool) -> i32 {
+    let value = st_value(item).to_i64()
+    if value == 0 { return 0 }
+    let owner = get_store_owner(store.owner_id)
+    let adj = race_gold_adj(owner.race, player_race).to_i64()
+    let inflate = (owner.max_inflate.to_i64() + owner.min_inflate.to_i64()) / 2
+    let price = if buying {
+        value * adj * inflate / 10000
+    } else {
+        value * (200 - adj) * (200 - inflate) / 10000
+    }
+    if price < 1 { price = 1 }
+    price *= st_lot(item).to_i64()
+    if !buying && price > owner.max_cost.to_i64() { price = owner.max_cost.to_i64() }
+    price.to_i32()
+}
+
+priv fn st_will_buy(store_id: u8, tval: u8) -> bool {
+    match store_id {
+        0 => tval == TV_FOOD || tval == TV_LIGHT || tval == TV_FLASK || tval == TV_SPIKE ||
+            tval == TV_DIGGING || tval == TV_CLOAK
+        1 => tval == TV_BOOTS || tval == TV_GLOVES || tval == TV_HELM || tval == TV_SHIELD ||
+            tval == TV_HARD_ARMOR || tval == TV_SOFT_ARMOR
+        2 => tval == TV_SLING_AMMO || tval == TV_BOLT || tval == TV_ARROW || tval == TV_BOW ||
+            tval == TV_HAFTED || tval == TV_POLEARM || tval == TV_SWORD
+        3 => tval == TV_HAFTED || tval == TV_SCROLL1 || tval == TV_SCROLL2 || tval == TV_POTION1 ||
+            tval == TV_POTION2 || tval == TV_PRAYER_BOOK
+        4 => tval == TV_SCROLL1 || tval == TV_SCROLL2 || tval == TV_POTION1 || tval == TV_POTION2
+        5 => tval == TV_AMULET || tval == TV_RING || tval == TV_STAFF || tval == TV_WAND ||
+            tval == TV_SCROLL1 || tval == TV_SCROLL2 || tval == TV_POTION1 || tval == TV_POTION2 ||
+            tval == TV_MAGIC_BOOK
+        _ => false
+    }
+}
+
+/// Where `item` would go in stock: an existing stack, or `stock.len()` for a new entry.
+priv fn st_stock_slot(store: Store, item: Item) -> Option<u64> {
+    for i in 0..store.stock.len() {
+        if mg_stacks(store.stock[i].item, item) && store.stock[i].item.count + item.count <= ST_MAX_STACK {
+            return Option.Some(i)
+        }
+    }
+    if store.stock.len() < STORE_MAX_DISCRETE_ITEMS { return Option.Some(store.stock.len()) }
+    Option.None
+}
+
+priv fn st_stock_add(mut store: Store, item: Item) -> bool {
+    match st_stock_slot(store, item) {
+        .None => false
+        .Some(i) => {
+            if i < store.stock.len() {
+                store.stock[i].item.count += item.count
+            } else {
+                store.stock.push(StoreRecord { cost: item.cost, item: mg_copy_item(item) })
+            }
+            true
+        }
+    }
+}
+
+priv fn st_stock_remove(mut store: Store, idx: u64) {
+    for i in idx..(store.stock.len() - 1) {
+        let next = StoreRecord { cost: store.stock[i + 1].cost, item: mg_copy_item(store.stock[i + 1].item) }
+        store.stock[i] = next
+    }
+    let _ = store.stock.pop() ?? StoreRecord { cost: 0, item: Item.empty() }
+}
+
+/// Tries a few times to add one random item this store deals in and its owner can afford.
+priv fn st_create(mut rng: Rng, mut store: Store, store_id: u8) {
+    let owner = get_store_owner(store.owner_id)
+    for _ in 0..4 {
+        let choice = store_choice_item_id(store_id, rng.rand_int(26))
+        let item = Item.from_template(get_item_template(choice))
+        if item.tval == TV_WAND && item.sval.to_u64() < 24 {
+            item.p1 = rng.random_number(ST_WAND_SPREAD[item.sval.to_u64()]) + ST_WAND_BASE[item.sval.to_u64()]
+        } else if item.tval == TV_STAFF && item.sval.to_u64() < 23 {
+            item.p1 = rng.random_number(ST_STAFF_SPREAD[item.sval.to_u64()]) + ST_STAFF_BASE[item.sval.to_u64()]
+        }
+        item.identified = true
+        item.ident_flags |= 0x18
+        let value = st_value(item)
+        if value <= 0 || value >= owner.max_cost.to_i32() { continue }
+        if st_stock_add(mut store, item) { return }
+    }
+}
+
+priv fn st_restock(mut rng: Rng, mut store: Store, store_id: u8) {
+    store.insults = 0
+    if store.stock.len() >= ST_MIN_AUTO_SELL {
+        let turnover = rng.random_number(ST_TURN_AROUND)
+        if store.stock.len() >= ST_MAX_AUTO_BUY {
+            turnover += 1 + (store.stock.len() - ST_MAX_AUTO_BUY).to_i32()
+        }
+        for _ in 0..turnover {
+            if store.stock.len() == 0 { break }
+            let at = rng.rand_int(store.stock.len())
+            st_stock_remove(mut store, at)
+        }
+    }
+    if store.stock.len() <= ST_MAX_AUTO_BUY {
+        let wanted = rng.random_number(ST_TURN_AROUND)
+        if store.stock.len() < ST_MIN_AUTO_SELL {
+            wanted += (ST_MIN_AUTO_SELL - store.stock.len()).to_i32()
+        }
+        for _ in 0..wanted { st_create(mut rng, mut store, store_id) }
+    }
+}
+
+/// The six stores, each with one of its three possible owners and a first stock.
+pub fn init_stores(mut rng: Rng) -> Vec<Store> {
+    let stores: Vec<Store> = []
+    for i in 0..MAX_STORES {
+        let owner = MAX_STORES * rng.rand_int(MAX_OWNERS / MAX_STORES) + i
+        let store = Store.new(owner.to_u8())
+        st_restock(mut rng, mut store, i.to_u8())
+        stores.push(store)
+    }
+    stores
+}
+
+/// UMoria's `storeMaintenance`: turns over part of every store's stock.
+pub fn store_maintain(mut rng: Rng, mut stores: Vec<Store>) {
+    for i in 0..stores.len() {
+        st_restock(mut rng, mut stores[i], i.to_u8())
+    }
+}
+
+/// Buys one lot from stock. False, with nothing changed, if unaffordable or the pack is full.
+pub fn store_buy(mut gs: GameState, store_id: u8, stock_idx: u64) -> bool {
+    let s = store_id.to_u64()
+    if s >= gs.stores.len() || stock_idx >= gs.stores[s].stock.len() { return false }
+    let item = mg_copy_item(gs.stores[s].stock[stock_idx].item)
+    let lot = st_lot(item)
+    let price = store_item_price(gs.stores[s], item, gs.player.race_id, true)
+    item.count = lot
+    if price > gs.player.gold {
+        mg_push_msg(mut gs, "You don't have enough gold.")
+        return false
+    }
+    if !mg_pack_add(mut gs.player, item) {
+        mg_push_msg(mut gs, "You can't carry anything more.")
+        return false
+    }
+    gs.player.gold -= price
+    if gs.stores[s].stock[stock_idx].item.count > lot {
+        gs.stores[s].stock[stock_idx].item.count -= lot
+    } else {
+        st_stock_remove(mut gs.stores[s], stock_idx)
+    }
+    mg_push_msg(mut gs, "You bought ${item.name} for ${price} gold.")
+    true
+}
+
+/// Sells one lot from the pack (worn equipment must be taken off first).
+pub fn store_sell(mut gs: GameState, store_id: u8, inv_idx: u64) -> bool {
+    let s = store_id.to_u64()
+    if s >= gs.stores.len() || inv_idx >= EQUIP_WIELD || gs.player.inventory[inv_idx].is_empty() { return false }
+    let item = mg_copy_item(gs.player.inventory[inv_idx])
+    if !st_will_buy(store_id, item.tval) {
+        mg_push_msg(mut gs, "I do not buy such items.")
+        return false
+    }
+    let price = store_item_price(gs.stores[s], item, gs.player.race_id, false)
+    if price <= 0 {
+        mg_push_msg(mut gs, "I wouldn't give you anything for that.")
+        return false
+    }
+    let lot = st_lot(item)
+    item.count = lot
+    item.identified = true
+    item.ident_flags |= 0x08
+    if !st_stock_add(mut gs.stores[s], item) {
+        mg_push_msg(mut gs, "I have not the room in my store to keep it.")
+        return false
+    }
+    mg_take(mut gs.player, inv_idx, lot)
+    gs.player.gold += price
+    mg_push_msg(mut gs, "You sold ${item.name} for ${price} gold.")
+    true
+}

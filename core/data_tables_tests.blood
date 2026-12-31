@@ -1,0 +1,649 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_core
+
+// ------------------------------------------------------------------- items
+
+test "item table has all 420 templates and round-trips every id" {
+    assert item_template_count() == 420
+    assert MAX_OBJECTS_IN_GAME == 420
+    assert MAX_DUNGEON_OBJECTS == 344
+
+    for i in 0..420 {
+        let t = get_item_template(i.to_u16())
+        assert t.id == i.to_u16()
+        assert t.tval <= TV_STORE_DOOR
+        assert t.cost >= 0
+        if i < 419 {
+            assert t.name.len() > 0
+        }
+        if i < 417 && i != 378 {
+            assert t.sprite != ' '
+        }
+    }
+}
+
+test "item templates spot-check key rows" {
+    let ration = get_item_template(21)
+    assert ration.name == "& Ration~ of Food"
+    assert ration.tval == TV_FOOD
+    assert ration.sprite == ','
+    assert ration.cost == 3
+    assert ration.weight == 10
+    assert ration.count == 1
+    assert ration.level == 0
+    assert ration.damage.count == 0
+    assert ration.damage.sides == 0
+
+    let dagger = get_item_template(28)
+    assert dagger.name == "& Dagger (Main Gauche)"
+    assert dagger.tval == TV_SWORD
+    assert dagger.sprite == '|'
+    assert dagger.cost == 25
+    assert dagger.weight == 30
+    assert dagger.sval == 1
+    assert dagger.damage.count == 1
+    assert dagger.damage.sides == 5
+    assert dagger.level == 2
+
+    let broken = get_item_template(32)
+    assert broken.name == "& Broken Dagger"
+    assert broken.to_hit == -2
+    assert broken.to_damage == -2
+    assert broken.cost == 0
+
+    let bow = get_item_template(74)
+    assert bow.name == "& Short Bow"
+    assert bow.tval == TV_BOW
+    assert bow.sprite == '}'
+    assert bow.p1 == 2
+    assert bow.cost == 50
+
+    let club = get_item_template(54)
+    assert club.tval == TV_HAFTED
+    assert club.sprite == '\\'
+
+    let copper = get_item_template(399)
+    assert copper.name == "copper"
+    assert copper.tval == TV_GOLD
+    assert copper.sprite == '$'
+    assert copper.cost == 3
+    assert copper.sval == 1
+    assert copper.level == 1
+
+    let garnets = get_item_template(405)
+    assert garnets.name == "garnets"
+    assert garnets.tval == TV_GOLD
+    assert garnets.sprite == '*'
+    assert garnets.cost == 9
+
+    let mithril = get_item_template(416)
+    assert mithril.name == "mithril"
+    assert mithril.cost == 80
+    assert mithril.sval == 18
+
+    let pit = get_item_template(378)
+    assert pit.name == "an open pit"
+    assert pit.tval == TV_VIS_TRAP
+    assert pit.sprite == ' '
+    assert pit.p1 == 1
+    assert pit.damage.count == 2
+    assert pit.damage.sides == 6
+    assert pit.level == 50
+
+    let rock = get_item_template(383)
+    assert rock.name == "a loose rock"
+    assert rock.tval == TV_INVIS_TRAP
+    assert rock.sprite == ';'
+
+    let nothing = get_item_template(417)
+    assert nothing.name == "nothing"
+    assert nothing.tval == TV_NOTHING
+    assert nothing.count == 0
+
+    let chest = get_item_template(418)
+    assert chest.name == "& ruined chest"
+    assert chest.tval == TV_CHEST
+    assert chest.weight == 250
+
+    let blank = get_item_template(419)
+    assert blank.name == ""
+    assert blank.tval == TV_NOTHING
+}
+
+test "unknown item template is blank" {
+    let t = get_item_template(999)
+    assert t.id == 0
+    assert t.name == ""
+    assert t.tval == TV_NOTHING
+    assert t.flags == 0
+    assert t.cost == 0
+    assert t.count == 0
+
+    let far = get_item_template(65535)
+    assert far.tval == TV_NOTHING
+    assert far.name == ""
+}
+
+// ------------------------------------------------------- races and classes
+
+test "eight races are present and well formed" {
+    assert PLAYER_MAX_RACES == 8
+    for i in 0..8 {
+        let r = get_race(i.to_u8())
+        assert r.name.len() > 0
+        assert r.exp_factor >= 100
+        assert r.classes_bits != 0
+        assert r.hit_points > 0
+        assert r.base_age > 0
+        assert r.max_age > 0
+        assert r.male_height_base > 0
+        assert r.female_height_base > 0
+    }
+
+    let human = get_race(0)
+    assert human.name == "Human"
+    assert human.stat_adj == [0, 0, 0, 0, 0, 0]
+    assert human.base_age == 14
+    assert human.max_age == 6
+    assert human.male_height_base == 72
+    assert human.male_height_mod == 6
+    assert human.male_weight_base == 180
+    assert human.male_weight_mod == 25
+    assert human.female_height_base == 66
+    assert human.female_weight_base == 150
+    assert human.exp_factor == 100
+    assert human.classes_bits == 0x3F
+    assert human.hit_points == 10
+    assert human.infra_vision == 0
+
+    let elf = get_race(2)
+    assert elf.name == "Elf"
+    assert elf.base_to_hit == -5
+    assert elf.base_to_hit_bows == 15
+    assert elf.infra_vision == 3
+    assert elf.exp_factor == 120
+    assert elf.classes_bits == 0x1F
+
+    let troll = get_race(7)
+    assert troll.name == "Half-Troll"
+    assert troll.stat_adj == [4, -4, -2, -4, 3, -6]
+    assert troll.base_to_hit == 20
+    assert troll.exp_factor == 120
+    assert troll.classes_bits == 0x05
+
+    let blank = get_race(8)
+    assert blank.name == ""
+    assert blank.classes_bits == 0
+    assert blank.exp_factor == 0
+}
+
+test "six classes are present with their magic kinds" {
+    assert PLAYER_MAX_CLASSES == 6
+    for i in 0..6 {
+        let c = get_class(i.to_u8())
+        assert c.title.len() > 0
+        assert c.disarm > 0
+        assert c.base_to_hit > 0
+    }
+
+    let warrior = get_class(0)
+    assert warrior.title == "Warrior"
+    assert warrior.hit_points == 9
+    assert warrior.base_to_hit == 70
+    assert warrior.base_to_hit_bows == 55
+    assert warrior.saving_throw == 18
+    assert warrior.stat_adj == [5, -2, -2, 2, 2, -1]
+    assert warrior.magic == MagicKind.NoMagic
+    assert warrior.exp_factor == 0
+    assert warrior.min_spell_level == 0
+
+    let mage = get_class(1)
+    assert mage.title == "Mage"
+    assert mage.hit_points == 0
+    assert mage.base_to_hit == 34
+    assert mage.exp_factor == 30
+    assert mage.min_spell_level == 1
+    assert mage.magic == MagicKind.Mage
+
+    let priest = get_class(2)
+    assert priest.title == "Priest"
+    assert priest.exp_factor == 20
+    assert priest.magic == MagicKind.Priest
+
+    let rogue = get_class(3)
+    assert rogue.title == "Rogue"
+    assert rogue.min_spell_level == 5
+    assert rogue.magic == MagicKind.Mage
+
+    let ranger = get_class(4)
+    assert ranger.title == "Ranger"
+    assert ranger.exp_factor == 40
+    assert ranger.min_spell_level == 3
+    assert ranger.magic == MagicKind.Mage
+
+    let paladin = get_class(5)
+    assert paladin.title == "Paladin"
+    assert paladin.exp_factor == 35
+    assert paladin.min_spell_level == 1
+    assert paladin.magic == MagicKind.Priest
+
+    let blank = get_class(6)
+    assert blank.title == ""
+    assert blank.magic == MagicKind.NoMagic
+}
+
+// ------------------------------------------------------------------ spells
+
+test "mage and priest name lists hold 31 spells each" {
+    for i in 0..31 {
+        let mage_name = spell_name(false, i.to_u8())
+        let priest_name = spell_name(true, i.to_u8())
+        assert mage_name.len() > 0
+        assert priest_name.len() > 0
+        assert mage_name != priest_name
+    }
+    assert spell_name(false, 31) == ""
+    assert spell_name(true, 31) == ""
+    assert spell_name(false, 200) == ""
+
+    assert spell_name(false, 0) == "Magic Missile"
+    assert spell_name(false, 30) == "Genocide"
+    assert spell_name(true, 0) == "Detect Evil"
+    assert spell_name(true, 30) == "Holy Word"
+}
+
+test "get_spell returns class spell rows with names" {
+    let mm = get_spell(1, 0)
+    assert mm.name == "Magic Missile"
+    assert mm.level == 1
+    assert mm.mana == 1
+    assert mm.fail_chance == 22
+    assert mm.exp_gain == 1
+
+    let genocide = get_spell(1, 30)
+    assert genocide.name == "Genocide"
+    assert genocide.level == 37
+    assert genocide.mana == 25
+    assert genocide.fail_chance == 95
+    assert genocide.exp_gain == 200
+
+    let de = get_spell(2, 0)
+    assert de.name == "Detect Evil"
+    assert de.level == 1
+    assert de.mana == 1
+    assert de.fail_chance == 10
+    assert de.exp_gain == 1
+
+    let hw = get_spell(2, 30)
+    assert hw.name == "Holy Word"
+    assert hw.level == 39
+    assert hw.mana == 32
+    assert hw.fail_chance == 80
+    assert hw.exp_gain == 200
+
+    // Rogue learns mage spells but cannot learn Magic Missile.
+    let rogue0 = get_spell(3, 0)
+    assert rogue0.name == "Magic Missile"
+    assert rogue0.level == 99
+    assert rogue0.mana == 99
+    assert rogue0.exp_gain == 0
+
+    let rogue1 = get_spell(3, 1)
+    assert rogue1.name == "Detect Monsters"
+    assert rogue1.level == 5
+    assert rogue1.mana == 1
+    assert rogue1.fail_chance == 50
+    assert rogue1.exp_gain == 1
+
+    // Ranger opens with Magic Missile at level 3.
+    let ranger0 = get_spell(4, 0)
+    assert ranger0.name == "Magic Missile"
+    assert ranger0.level == 3
+    assert ranger0.mana == 1
+
+    // Paladin uses the priest list.
+    let paladin0 = get_spell(5, 0)
+    assert paladin0.name == "Detect Evil"
+    assert paladin0.level == 1
+    assert paladin0.mana == 1
+    assert paladin0.fail_chance == 30
+}
+
+test "get_spell rejects warriors and out-of-range indexes" {
+    let w = get_spell(0, 0)
+    assert w.name == ""
+    assert w.level == 99
+    assert w.mana == 99
+    assert w.exp_gain == 0
+
+    let bad_class = get_spell(6, 0)
+    assert bad_class.name == ""
+    assert bad_class.level == 99
+
+    let bad_idx = get_spell(1, 31)
+    assert bad_idx.name == ""
+    assert bad_idx.level == 99
+
+    let far = get_spell(255, 255)
+    assert far.name == ""
+    assert far.level == 99
+
+    let learnable: u64 = 0
+    for cid in 1..6 {
+        for idx in 0..31 {
+            let sp = get_spell(cid.to_u8(), idx.to_u8())
+            let want_name = spell_name(cid == 2 || cid == 5, idx.to_u8())
+            assert sp.name == want_name
+            assert sp.level <= 99
+            assert sp.mana <= 99
+            if sp.level < 99 {
+                assert sp.mana >= 1
+                assert sp.exp_gain >= 1
+                learnable += 1
+            } else {
+                assert sp.mana == 99
+                assert sp.exp_gain == 0
+            }
+        }
+    }
+    assert learnable > 62
+}
+
+// ----------------------------------------------------- starting provisions
+
+test "each class starts with five real templates" {
+    let warrior = class_starting_provisions(0)
+    assert warrior.len() == 5
+    assert warrior[0] == 344
+    assert warrior[1] == 365
+    assert warrior[2] == 123
+    assert warrior[3] == 30
+    assert warrior[4] == 103
+
+    let mage = class_starting_provisions(1)
+    assert mage.len() == 5
+    assert mage[4] == 318
+
+    let priest = class_starting_provisions(2)
+    assert priest.len() == 5
+    assert priest[4] == 322
+
+    assert class_starting_provisions(3)[4] == 318
+    assert class_starting_provisions(4)[4] == 318
+    assert class_starting_provisions(5)[4] == 322
+
+    for cid in 0..6 {
+        let items = class_starting_provisions(cid.to_u8())
+        assert items.len() == 5
+        for i in 0..5 {
+            let id = items[i]
+            assert id < 420
+            assert get_item_template(id).tval != TV_NOTHING
+        }
+    }
+
+    let invalid = class_starting_provisions(6)
+    assert invalid.len() == 0
+    let far = class_starting_provisions(255)
+    assert far.len() == 0
+}
+
+// ------------------------------------------------------------------- blows
+
+test "blows_for_stats follows UMoria's blows table" {
+    // Too weak for the weight: always one blow.
+    assert blows_for_stats(3, 10, 100) == 1
+    assert blows_for_stats(10, 10, 200) == 1
+
+    // Strong and quick gets more blows.
+    assert blows_for_stats(5, 5, 1) == 2
+    assert blows_for_stats(10, 10, 50) == 1
+    assert blows_for_stats(18, 18, 10) == 2
+    assert blows_for_stats(18, 100, 20) == 3
+    assert blows_for_stats(18, 118, 30) == 4
+    assert blows_for_stats(18, 200, 1) == 4
+    assert blows_for_stats(255, 255, 1) == 4
+
+    // Zero weight does not divide by zero.
+    assert blows_for_stats(0, 0, 0) == 1
+    assert blows_for_stats(18, 200, 0) == 4
+}
+
+// ------------------------------------------------------------ store tables
+
+test "store owners cover all 18 rows" {
+    assert MAX_OWNERS == 18
+    for i in 0..18 {
+        let o = get_store_owner(i.to_u8())
+        assert o.name.len() > 0
+        assert o.max_cost > 0
+        assert o.min_inflate < o.max_inflate
+        assert o.haggles_per >= 4
+        assert o.race <= 7
+        assert o.max_insults >= 5
+    }
+
+    let erick = get_store_owner(0)
+    assert erick.name == "Erick the Honest       (Human)      General Store"
+    assert erick.max_cost == 250
+    assert erick.max_inflate == 175
+    assert erick.min_inflate == 108
+    assert erick.haggles_per == 4
+    assert erick.race == 0
+    assert erick.max_insults == 12
+
+    let mauglin = get_store_owner(1)
+    assert mauglin.max_cost == 32000
+    assert mauglin.race == 5
+    assert mauglin.max_insults == 5
+
+    let inglorian = get_store_owner(17)
+    assert inglorian.max_cost == 32000
+    assert inglorian.haggles_per == 7
+    assert inglorian.max_insults == 10
+
+    let blank = get_store_owner(18)
+    assert blank.name == ""
+    assert blank.max_cost == 0
+}
+
+test "store names and choices match data_stores" {
+    assert MAX_STORES == 6
+    assert store_name(0) == "General Store"
+    assert store_name(1) == "Armory"
+    assert store_name(2) == "Weapon Smiths"
+    assert store_name(3) == "Temple"
+    assert store_name(4) == "Alchemy Shop"
+    assert store_name(5) == "Magic Shop"
+    assert store_name(6) == ""
+
+    assert store_choice_item_id(0, 0) == 366
+    assert store_choice_item_id(1, 0) == 94
+    assert store_choice_item_id(2, 0) == 29
+    assert store_choice_item_id(3, 0) == 322
+    assert store_choice_item_id(4, 0) == 173
+    assert store_choice_item_id(5, 0) == 318
+
+    for s in 0..6 {
+        for j in 0..26 {
+            let id = store_choice_item_id(s.to_u8(), j)
+            assert id < 420
+            assert get_item_template(id).tval != TV_NOTHING
+        }
+    }
+
+    assert store_choice_item_id(6, 0) == 0
+    assert store_choice_item_id(0, 26) == 0
+    assert store_choice_item_id(255, 255) == 0
+}
+
+test "race gold adjustments are the 8x8 matrix" {
+    assert race_gold_adj(0, 0) == 100
+    assert race_gold_adj(0, 7) == 125
+    assert race_gold_adj(1, 0) == 110
+    assert race_gold_adj(3, 3) == 95
+    assert race_gold_adj(5, 5) == 95
+    assert race_gold_adj(5, 7) == 135
+    assert race_gold_adj(7, 7) == 110
+
+    for or in 0..8 {
+        for pr in 0..8 {
+            let adj = race_gold_adj(or.to_u8(), pr.to_u8())
+            assert adj >= 95 && adj <= 135
+        }
+    }
+
+    assert race_gold_adj(8, 0) == 100
+    assert race_gold_adj(0, 8) == 100
+    assert race_gold_adj(255, 255) == 100
+}
+
+// --------------------------------------------------------- random items
+
+test "random_item_for_level is deterministic for a seed" {
+    let a = Rng.new(12345)
+    let b = Rng.new(12345)
+    for i in 0..64 {
+        let lvl = (i % 51).to_i32()
+        let x = random_item_for_level(mut a, lvl)
+        let y = random_item_for_level(mut b, lvl)
+        assert x.template_id == y.template_id
+        assert x.name == y.name
+        assert x.tval == y.tval
+        assert x.sval == y.sval
+        assert x.flags == y.flags
+        assert x.p1 == y.p1
+        assert x.cost == y.cost
+        assert x.count == y.count
+        assert x.to_hit == y.to_hit
+        assert x.to_damage == y.to_damage
+        assert x.to_ac == y.to_ac
+        assert x.special_name_id == y.special_name_id
+        assert x.ident_flags == y.ident_flags
+        assert x.level == y.level
+    }
+}
+
+test "random_item_for_level produces generable items for every depth" {
+    let rng = Rng.new(777)
+    for level in 0..51 {
+        for _ in 0..20 {
+            let item = random_item_for_level(mut rng, level.to_i32())
+            assert item.template_id < 344
+            assert item.tval != TV_NOTHING
+            assert item.name.len() > 0
+            assert item.count >= 1
+            assert item.special_name_id <= 55
+        }
+    }
+
+    // Negative levels behave like level 0.
+    let n1 = Rng.new(5)
+    let n2 = Rng.new(5)
+    let neg = random_item_for_level(mut n1, -5)
+    let zero = random_item_for_level(mut n2, 0)
+    assert neg.template_id == zero.template_id
+    assert neg.cost == zero.cost
+    assert neg.flags == zero.flags
+
+    // Levels above 50 behave like level 50.
+    let h1 = Rng.new(6)
+    let h2 = Rng.new(6)
+    let deep = random_item_for_level(mut h1, 200)
+    let max = random_item_for_level(mut h2, 50)
+    assert deep.template_id == max.template_id
+    assert deep.cost == max.cost
+    assert deep.flags == max.flags
+}
+
+test "random items eventually produce magic, ego and cursed gear" {
+    let rng = Rng.new(2024)
+    let cursed: u64 = 0
+    let enchanted: u64 = 0
+    let named: u64 = 0
+    let stacks: u64 = 0
+    for _ in 0..600 {
+        let item = random_item_for_level(mut rng, 25)
+        if item.cursed { cursed += 1 }
+        if item.to_hit > 0 || item.to_damage > 0 || item.to_ac > 0 { enchanted += 1 }
+        if item.special_name_id > 0 { named += 1 }
+        if item.count > 1 { stacks += 1 }
+        if item.cursed { assert (item.flags & 0x80000000) != 0 }
+    }
+    assert cursed > 0
+    assert enchanted > 0
+    assert stacks > 0
+    assert named <= 600
+}
+
+// ---------------------------------------------------------------- gold
+
+test "make_gold_item draws from the 18 gold rows" {
+    assert DT_MAX_GOLD_TYPES == 18
+    assert DT_OBJ_GOLD_LIST == 399
+
+    let rng = Rng.new(99)
+    for level in 0..51 {
+        for _ in 0..10 {
+            let gold = make_gold_item(mut rng, level.to_i32())
+            assert gold.tval == TV_GOLD
+            assert gold.template_id >= 399
+            assert gold.template_id <= 416
+            assert gold.name.len() > 0
+            assert gold.count == 1
+            let base = get_item_template(gold.template_id)
+            assert gold.cost > base.cost
+            assert gold.sprite == '$' || gold.sprite == '*'
+        }
+    }
+
+    let a = Rng.new(31)
+    let b = Rng.new(31)
+    let x = make_gold_item(mut a, 10)
+    let y = make_gold_item(mut b, 10)
+    assert x.template_id == y.template_id
+    assert x.cost == y.cost
+
+    let neg_rng = Rng.new(2)
+    let neg = make_gold_item(mut neg_rng, -3)
+    assert neg.tval == TV_GOLD
+    assert neg.template_id >= 399 && neg.template_id <= 416
+}
+
+// --------------------------------------------------------------- traps
+
+test "make_trap_item draws from the 18 trap rows" {
+    assert DT_MAX_TRAPS == 18
+    assert DT_OBJ_TRAP_LIST == 378
+
+    let rng = Rng.new(1234)
+    let hidden: u64 = 0
+    let open_pits: u64 = 0
+    for _ in 0..400 {
+        let trap = make_trap_item(mut rng, false)
+        assert trap.template_id >= 378
+        assert trap.template_id <= 395
+        assert trap.name.len() > 0
+        let base = get_item_template(trap.template_id)
+        assert trap.tval == base.tval
+        if trap.tval == TV_INVIS_TRAP { hidden += 1 }
+        if trap.template_id == 378 { open_pits += 1 }
+    }
+    assert hidden > 0
+    assert open_pits > 0
+
+    let visible_rng = Rng.new(1234)
+    for _ in 0..400 {
+        let trap = make_trap_item(mut visible_rng, true)
+        assert trap.template_id >= 378 && trap.template_id <= 395
+        assert trap.tval == TV_VIS_TRAP
+    }
+
+    let a = Rng.new(55)
+    let b = Rng.new(55)
+    let x = make_trap_item(mut a, false)
+    let y = make_trap_item(mut b, false)
+    assert x.template_id == y.template_id
+    assert x.tval == y.tval
+}

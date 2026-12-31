@@ -1,0 +1,1809 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+
+// Item, treasure and store tables, translated from UMoria's data_treasure.cpp,
+// data_stores.cpp and data_store_owners.cpp, plus the magic item generator
+// from game_objects.cpp, game_run.cpp, dungeon.cpp and treasure.cpp.
+
+namespace umoria_core
+
+// Item flags (`config::treasure::flags::TR_*`). Kept file-private with an `ITF_`
+// prefix so they cannot collide with equipment code that names the same bits.
+priv const ITF_STATS: u32 = 0x0000003F
+priv const ITF_STR: u32 = 0x00000001
+priv const ITF_INT: u32 = 0x00000002
+priv const ITF_WIS: u32 = 0x00000004
+priv const ITF_DEX: u32 = 0x00000008
+priv const ITF_CON: u32 = 0x00000010
+priv const ITF_CHR: u32 = 0x00000020
+priv const ITF_SEARCH: u32 = 0x00000040
+priv const ITF_SLOW_DIGEST: u32 = 0x00000080
+priv const ITF_STEALTH: u32 = 0x00000100
+priv const ITF_AGGRAVATE: u32 = 0x00000200
+priv const ITF_TELEPORT: u32 = 0x00000400
+priv const ITF_REGEN: u32 = 0x00000800
+priv const ITF_SPEED: u32 = 0x00001000
+priv const ITF_EGO_WEAPON: u32 = 0x0007E000
+priv const ITF_SLAY_DRAGON: u32 = 0x00002000
+priv const ITF_SLAY_ANIMAL: u32 = 0x00004000
+priv const ITF_SLAY_EVIL: u32 = 0x00008000
+priv const ITF_SLAY_UNDEAD: u32 = 0x00010000
+priv const ITF_FROST_BRAND: u32 = 0x00020000
+priv const ITF_FLAME_TONGUE: u32 = 0x00040000
+priv const ITF_RES_FIRE: u32 = 0x00080000
+priv const ITF_RES_ACID: u32 = 0x00100000
+priv const ITF_RES_COLD: u32 = 0x00200000
+priv const ITF_SUST_STAT: u32 = 0x00400000
+priv const ITF_FREE_ACT: u32 = 0x00800000
+priv const ITF_SEE_INVIS: u32 = 0x01000000
+priv const ITF_RES_LIGHT: u32 = 0x02000000
+priv const ITF_FFALL: u32 = 0x04000000
+priv const ITF_BLIND: u32 = 0x08000000
+priv const ITF_TIMID: u32 = 0x10000000
+priv const ITF_TUNNEL: u32 = 0x20000000
+priv const ITF_INFRA: u32 = 0x40000000
+priv const ITF_CURSED: u32 = 0x80000000
+
+// Identification flags (`config::identification::ID_*`), raw bits of `Item.ident_flags`.
+priv const ITID_MAGIK: u8 = 0x01
+priv const ITID_DAMD: u8 = 0x02
+priv const ITID_EMPTY: u8 = 0x04
+priv const ITID_KNOWN2: u8 = 0x08
+priv const ITID_STORE_BOUGHT: u8 = 0x10
+priv const ITID_SHOW_HIT_DAM: u8 = 0x20
+priv const ITID_NO_SHOW_P1: u8 = 0x40
+priv const ITID_SHOW_P1: u8 = 0x80
+
+// Chest flags (`config::treasure::chests::CH_*`), stored in `Item.flags` for chests.
+priv const ITCH_LOCKED: u32 = 0x00000001
+priv const ITCH_TRAPPED: u32 = 0x000001F0
+priv const ITCH_LOSE_STR: u32 = 0x00000010
+priv const ITCH_POISON: u32 = 0x00000020
+priv const ITCH_PARALYSED: u32 = 0x00000040
+priv const ITCH_EXPLODE: u32 = 0x00000080
+priv const ITCH_SUMMON: u32 = 0x00000100
+
+// Special (ego) item name indexes (`SpecialNameIds` in identification.h).
+priv const ITSN_NULL: u8 = 0
+priv const ITSN_R: u8 = 1
+priv const ITSN_RA: u8 = 2
+priv const ITSN_RF: u8 = 3
+priv const ITSN_RC: u8 = 4
+priv const ITSN_RL: u8 = 5
+priv const ITSN_HA: u8 = 6
+priv const ITSN_DF: u8 = 7
+priv const ITSN_SA: u8 = 8
+priv const ITSN_SD: u8 = 9
+priv const ITSN_SE: u8 = 10
+priv const ITSN_SU: u8 = 11
+priv const ITSN_FT: u8 = 12
+priv const ITSN_FB: u8 = 13
+priv const ITSN_FREE_ACTION: u8 = 14
+priv const ITSN_SLAYING: u8 = 15
+priv const ITSN_CLUMSINESS: u8 = 16
+priv const ITSN_WEAKNESS: u8 = 17
+priv const ITSN_SLOW_DESCENT: u8 = 18
+priv const ITSN_SPEED: u8 = 19
+priv const ITSN_STEALTH: u8 = 20
+priv const ITSN_SLOWNESS: u8 = 21
+priv const ITSN_NOISE: u8 = 22
+priv const ITSN_GREAT_MASS: u8 = 23
+priv const ITSN_INTELLIGENCE: u8 = 24
+priv const ITSN_WISDOM: u8 = 25
+priv const ITSN_INFRAVISION: u8 = 26
+priv const ITSN_MIGHT: u8 = 27
+priv const ITSN_LORDLINESS: u8 = 28
+priv const ITSN_MAGI: u8 = 29
+priv const ITSN_BEAUTY: u8 = 30
+priv const ITSN_SEEING: u8 = 31
+priv const ITSN_REGENERATION: u8 = 32
+priv const ITSN_STUPIDITY: u8 = 33
+priv const ITSN_DULLNESS: u8 = 34
+priv const ITSN_BLINDNESS: u8 = 35
+priv const ITSN_TIMIDNESS: u8 = 36
+priv const ITSN_TELEPORTATION: u8 = 37
+priv const ITSN_UGLINESS: u8 = 38
+priv const ITSN_PROTECTION: u8 = 39
+priv const ITSN_IRRITATION: u8 = 40
+priv const ITSN_VULNERABILITY: u8 = 41
+priv const ITSN_ENVELOPING: u8 = 42
+priv const ITSN_FIRE: u8 = 43
+priv const ITSN_SLAY_EVIL: u8 = 44
+priv const ITSN_DRAGON_SLAYING: u8 = 45
+priv const ITSN_EMPTY: u8 = 46
+priv const ITSN_LOCKED: u8 = 47
+priv const ITSN_POISON_NEEDLE: u8 = 48
+priv const ITSN_GAS_TRAP: u8 = 49
+priv const ITSN_EXPLOSION_DEVICE: u8 = 50
+priv const ITSN_SUMMONING_RUNES: u8 = 51
+priv const ITSN_MULTIPLE_TRAPS: u8 = 52
+priv const ITSN_DISARMED: u8 = 53
+priv const ITSN_UNLOCKED: u8 = 54
+priv const ITSN_SLAY_ANIMAL: u8 = 55
+
+// ---------------------------------------------------- treasure distribution
+//
+// UMoria's `initializeTreasureLevels()` (game_run.cpp): the dungeon objects `0..344`
+// are bucketed by their `depth_first_found`, and `DT_SORTED_OBJECTS` lists object
+// ids sorted by that level. Within one level the ids run in reverse, as in UMoria.
+
+priv const DT_TREASURE_MAX_LEVELS: i32 = 50
+priv const DT_TREASURE_CHANCE_OF_GREAT_ITEM: i32 = 12
+priv const DT_LEVEL_STD_OBJECT_ADJUST: i32 = 125
+priv const DT_LEVEL_MIN_OBJECT_STD: i32 = 7
+priv const DT_OBJECT_BASE_MAGIC: i32 = 15
+priv const DT_OBJECT_MAX_BASE_MAGIC: i32 = 70
+priv const DT_OBJECT_CHANCE_SPECIAL: i32 = 6
+priv const DT_OBJECT_CHANCE_CURSED: i32 = 13
+priv const DT_MAX_GOLD_TYPES: i32 = 18
+priv const DT_MAX_TRAPS: i32 = 18
+priv const DT_OBJ_GOLD_LIST: u16 = 399
+priv const DT_OBJ_TRAP_LIST: u16 = 378
+
+/// Number of dungeon objects with `depth_first_found <= index` (UMoria `treasure_levels`).
+priv const DT_TREASURE_LEVELS: [u16; 51] = [
+    24, 55, 69, 81, 86, 111, 116, 138, 142, 145, 163, 164, 181, 183, 190, 203,
+    205, 207, 209, 210, 230, 230, 231, 231, 234, 248, 250, 250, 252, 252, 265, 265,
+    265, 265, 266, 270, 271, 271, 272, 272, 300, 300, 301, 301, 309, 313, 314, 316,
+    318, 319, 344,
+]
+
+/// `depth_first_found` of each dungeon object `0..344` (UMoria `game_objects[i].depth_first_found`).
+priv const DT_OBJECT_LEVELS: [u8; 344] = [
+    7, 9, 9, 7, 13, 8, 10, 12, 6, 7, 15, 20, 6, 7, 10, 30, 15, 18, 19, 28, 16, 0, 5, 10,
+    1, 6, 12, 20, 2, 0, 0, 1, 0, 7, 14, 4, 5, 9, 30, 7, 35, 40, 45, 2, 18, 12, 45, 4,
+    5, 5, 50, 0, 20, 3, 0, 12, 45, 10, 6, 5, 15, 8, 15, 17, 20, 22, 11, 15, 5, 10, 4, 30,
+    13, 17, 3, 10, 40, 15, 30, 1, 2, 2, 0, 3, 1, 1, 1, 20, 50, 20, 40, 1, 4, 6, 2, 4,
+    7, 20, 40, 44, 47, 50, 1, 2, 3, 5, 7, 7, 10, 12, 14, 24, 26, 26, 28, 30, 34, 36, 38, 42,
+    44, 48, 50, 1, 1, 12, 3, 8, 15, 10, 20, 30, 30, 30, 30, 30, 50, 7, 7, 7, 14, 14, 7, 7,
+    15, 7, 50, 50, 50, 50, 7, 20, 20, 7, 7, 40, 44, 44, 44, 44, 44, 44, 50, 20, 20, 14, 14, 14,
+    24, 16, 25, 50, 50, 12, 12, 12, 1, 5, 10, 30, 7, 0, 3, 7, 1, 1, 10, 20, 5, 5, 5, 50,
+    0, 0, 5, 8, 12, 5, 10, 15, 50, 1, 5, 12, 12, 12, 40, 35, 1, 30, 5, 40, 50, 50, 50, 50,
+    15, 1, 12, 24, 5, 40, 0, 0, 0, 25, 3, 40, 25, 25, 40, 25, 25, 40, 25, 25, 40, 0, 1, 2,
+    3, 5, 12, 25, 50, 0, 0, 0, 3, 1, 1, 25, 40, 40, 10, 0, 40, 1, 3, 1, 40, 1, 1, 3,
+    1, 5, 25, 3, 1, 2, 15, 20, 30, 12, 20, 2, 2, 2, 2, 7, 50, 12, 2, 25, 15, 20, 20, 35,
+    40, 50, 5, 48, 2, 5, 10, 10, 5, 5, 20, 40, 10, 50, 50, 20, 10, 10, 10, 5, 5, 40, 40, 46,
+    47, 20, 25, 49, 50, 5, 40, 40, 40, 40, 40, 40, 40, 40, 7, 15, 25, 35, 45, 50, 1, 1, 0, 0,
+    0, 1, 1, 1, 1, 0, 0, 0,
+]
+
+/// Dungeon object ids sorted by level (UMoria `sorted_objects`).
+priv const DT_SORTED_OBJECTS: [u16; 344] = [
+    343, 342, 341, 336, 335, 334, 255, 247, 246, 245, 237, 224, 223, 222, 193, 192,
+    181, 82, 54, 51, 32, 30, 29, 21, 340, 339, 338, 337, 333, 332, 268, 264,
+    262, 261, 259, 257, 250, 249, 238, 217, 208, 201, 185, 184, 176, 124, 123, 102,
+    91, 86, 85, 84, 79, 31, 24, 292, 282, 278, 277, 276, 275, 269, 239, 103,
+    94, 81, 80, 43, 28, 267, 263, 258, 248, 240, 226, 182, 126, 104, 83, 74,
+    53, 95, 92, 70, 47, 35, 317, 308, 307, 297, 296, 293, 290, 265, 241, 220,
+    210, 202, 197, 194, 190, 189, 188, 177, 105, 68, 59, 49, 48, 36, 22, 93,
+    58, 25, 12, 8, 326, 279, 183, 180, 154, 153, 150, 145, 143, 142, 139, 138,
+    137, 107, 106, 96, 39, 33, 13, 9, 3, 0, 195, 127, 61, 5, 37, 2,
+    1, 306, 305, 304, 300, 295, 294, 254, 198, 186, 178, 129, 108, 75, 69, 57,
+    23, 14, 6, 66, 281, 273, 242, 218, 205, 204, 203, 196, 175, 174, 173, 125,
+    109, 55, 45, 26, 7, 72, 4, 167, 166, 165, 141, 140, 110, 34, 327, 284,
+    270, 216, 199, 144, 128, 77, 67, 62, 60, 16, 10, 169, 20, 73, 63, 44,
+    17, 18, 313, 303, 298, 286, 285, 274, 271, 187, 164, 163, 152, 151, 130, 97,
+    89, 87, 64, 52, 27, 11, 65, 219, 168, 111, 328, 314, 283, 266, 251, 243,
+    235, 234, 232, 231, 229, 228, 225, 170, 113, 112, 114, 19, 272, 209, 179, 135,
+    134, 133, 132, 131, 115, 78, 71, 38, 15, 116, 329, 287, 207, 40, 117, 118,
+    325, 324, 323, 322, 321, 320, 319, 318, 310, 309, 299, 288, 260, 256, 253, 252,
+    236, 233, 230, 227, 221, 211, 206, 155, 98, 90, 76, 41, 119, 161, 160, 159,
+    158, 157, 156, 120, 99, 330, 56, 46, 42, 311, 312, 100, 291, 121, 315, 331,
+    316, 302, 301, 289, 280, 244, 215, 214, 213, 212, 200, 191, 172, 171, 162, 149,
+    148, 147, 146, 136, 122, 101, 88, 50,
+]
+
+// ------------------------------------------------------------- item table
+
+/// One row of UMoria's `game_objects[]` (`data_treasure.cpp`). Ids `0..344` are the
+/// dungeon objects, `344..367` store-only goods, `367..372` doors and stairs,
+/// `372..378` store doors, `378..396` traps, `396..420` rubble, food, gold and blanks.
+pub fn get_item_template(id: u16) -> ItemTemplate {
+    match id {
+        0 => ItemTemplate { id: 0, name: "Poison", flags: 0x00000001, tval: TV_FOOD, sprite: ',', p1: 500, cost: 0, sval: 64, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        1 => ItemTemplate { id: 1, name: "Blindness", flags: 0x00000002, tval: TV_FOOD, sprite: ',', p1: 500, cost: 0, sval: 65, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 9 },
+        2 => ItemTemplate { id: 2, name: "Paranoia", flags: 0x00000004, tval: TV_FOOD, sprite: ',', p1: 500, cost: 0, sval: 66, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 9 },
+        3 => ItemTemplate { id: 3, name: "Confusion", flags: 0x00000008, tval: TV_FOOD, sprite: ',', p1: 500, cost: 0, sval: 67, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        4 => ItemTemplate { id: 4, name: "Hallucination", flags: 0x00000010, tval: TV_FOOD, sprite: ',', p1: 500, cost: 0, sval: 68, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 13 },
+        5 => ItemTemplate { id: 5, name: "Cure Poison", flags: 0x00000020, tval: TV_FOOD, sprite: ',', p1: 500, cost: 60, sval: 69, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 8 },
+        6 => ItemTemplate { id: 6, name: "Cure Blindness", flags: 0x00000040, tval: TV_FOOD, sprite: ',', p1: 500, cost: 50, sval: 70, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 10 },
+        7 => ItemTemplate { id: 7, name: "Cure Paranoia", flags: 0x00000080, tval: TV_FOOD, sprite: ',', p1: 500, cost: 25, sval: 71, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 12 },
+        8 => ItemTemplate { id: 8, name: "Cure Confusion", flags: 0x00000100, tval: TV_FOOD, sprite: ',', p1: 500, cost: 50, sval: 72, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 6 },
+        9 => ItemTemplate { id: 9, name: "Weakness", flags: 0x04000200, tval: TV_FOOD, sprite: ',', p1: 500, cost: 0, sval: 73, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        10 => ItemTemplate { id: 10, name: "Unhealth", flags: 0x04000400, tval: TV_FOOD, sprite: ',', p1: 500, cost: 50, sval: 74, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 10, sides: 10 }, level: 15 },
+        11 => ItemTemplate { id: 11, name: "Restore Constitution", flags: 0x00010000, tval: TV_FOOD, sprite: ',', p1: 500, cost: 350, sval: 75, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 20 },
+        12 => ItemTemplate { id: 12, name: "First-Aid", flags: 0x00200000, tval: TV_FOOD, sprite: ',', p1: 500, cost: 5, sval: 76, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 6 },
+        13 => ItemTemplate { id: 13, name: "Minor Cures", flags: 0x00400000, tval: TV_FOOD, sprite: ',', p1: 500, cost: 20, sval: 77, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        14 => ItemTemplate { id: 14, name: "Light Cures", flags: 0x00800000, tval: TV_FOOD, sprite: ',', p1: 500, cost: 30, sval: 78, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 10 },
+        15 => ItemTemplate { id: 15, name: "Restoration", flags: 0x001F8000, tval: TV_FOOD, sprite: ',', p1: 500, cost: 1000, sval: 79, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 30 },
+        16 => ItemTemplate { id: 16, name: "Poison", flags: 0x00000001, tval: TV_FOOD, sprite: ',', p1: 1200, cost: 0, sval: 80, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 15 },
+        17 => ItemTemplate { id: 17, name: "Hallucination", flags: 0x00000010, tval: TV_FOOD, sprite: ',', p1: 1200, cost: 0, sval: 81, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 18 },
+        18 => ItemTemplate { id: 18, name: "Cure Poison", flags: 0x00000020, tval: TV_FOOD, sprite: ',', p1: 1200, cost: 75, sval: 82, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 19 },
+        19 => ItemTemplate { id: 19, name: "Unhealth", flags: 0x04000400, tval: TV_FOOD, sprite: ',', p1: 1200, cost: 75, sval: 83, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 10, sides: 12 }, level: 28 },
+        20 => ItemTemplate { id: 20, name: "Major Cures", flags: 0x02000000, tval: TV_FOOD, sprite: ',', p1: 1200, cost: 75, sval: 84, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 16 },
+        21 => ItemTemplate { id: 21, name: "& Ration~ of Food", flags: 0x00000000, tval: TV_FOOD, sprite: ',', p1: 5000, cost: 3, sval: 90, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        22 => ItemTemplate { id: 22, name: "& Ration~ of Food", flags: 0x00000000, tval: TV_FOOD, sprite: ',', p1: 5000, cost: 3, sval: 90, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 5 },
+        23 => ItemTemplate { id: 23, name: "& Ration~ of Food", flags: 0x00000000, tval: TV_FOOD, sprite: ',', p1: 5000, cost: 3, sval: 90, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 10 },
+        24 => ItemTemplate { id: 24, name: "& Slime Mold~", flags: 0x00000000, tval: TV_FOOD, sprite: ',', p1: 3000, cost: 2, sval: 91, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        25 => ItemTemplate { id: 25, name: "& Piece~ of Elvish Waybread", flags: 0x02000020, tval: TV_FOOD, sprite: ',', p1: 7500, cost: 25, sval: 92, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 6 },
+        26 => ItemTemplate { id: 26, name: "& Piece~ of Elvish Waybread", flags: 0x02000020, tval: TV_FOOD, sprite: ',', p1: 7500, cost: 25, sval: 92, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 12 },
+        27 => ItemTemplate { id: 27, name: "& Piece~ of Elvish Waybread", flags: 0x02000020, tval: TV_FOOD, sprite: ',', p1: 7500, cost: 25, sval: 92, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 20 },
+        28 => ItemTemplate { id: 28, name: "& Dagger (Main Gauche)", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 25, sval: 1, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 5 }, level: 2 },
+        29 => ItemTemplate { id: 29, name: "& Dagger (Misericorde)", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 10, sval: 2, count: 1, weight: 15, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 0 },
+        30 => ItemTemplate { id: 30, name: "& Dagger (Stiletto)", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 10, sval: 3, count: 1, weight: 12, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 0 },
+        31 => ItemTemplate { id: 31, name: "& Dagger (Bodkin)", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 10, sval: 4, count: 1, weight: 20, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 1 },
+        32 => ItemTemplate { id: 32, name: "& Broken Dagger", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 0, sval: 5, count: 1, weight: 15, to_hit: -2, to_damage: -2, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        33 => ItemTemplate { id: 33, name: "& Backsword", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 150, sval: 6, count: 1, weight: 95, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 9 }, level: 7 },
+        34 => ItemTemplate { id: 34, name: "& Bastard Sword", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 350, sval: 7, count: 1, weight: 140, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 3, sides: 4 }, level: 14 },
+        35 => ItemTemplate { id: 35, name: "& Thrusting Sword (Bilbo)", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 60, sval: 8, count: 1, weight: 80, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 6 }, level: 4 },
+        36 => ItemTemplate { id: 36, name: "& Thrusting Sword (Baselard)", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 80, sval: 9, count: 1, weight: 100, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 7 }, level: 5 },
+        37 => ItemTemplate { id: 37, name: "& Broadsword", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 255, sval: 10, count: 1, weight: 150, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 5 }, level: 9 },
+        38 => ItemTemplate { id: 38, name: "& Two-Handed Sword (Claymore)", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 775, sval: 11, count: 1, weight: 200, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 3, sides: 6 }, level: 30 },
+        39 => ItemTemplate { id: 39, name: "& Cutlass", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 85, sval: 12, count: 1, weight: 110, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 7 }, level: 7 },
+        40 => ItemTemplate { id: 40, name: "& Two-Handed Sword (Espadon)", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 655, sval: 13, count: 1, weight: 180, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 3, sides: 6 }, level: 35 },
+        41 => ItemTemplate { id: 41, name: "& Executioner's Sword", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 850, sval: 14, count: 1, weight: 260, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 4, sides: 5 }, level: 40 },
+        42 => ItemTemplate { id: 42, name: "& Two-Handed Sword (Flamberge)", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 1000, sval: 15, count: 1, weight: 240, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 4, sides: 5 }, level: 45 },
+        43 => ItemTemplate { id: 43, name: "& Foil", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 35, sval: 16, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 5 }, level: 2 },
+        44 => ItemTemplate { id: 44, name: "& Katana", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 400, sval: 17, count: 1, weight: 120, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 3, sides: 4 }, level: 18 },
+        45 => ItemTemplate { id: 45, name: "& Longsword", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 200, sval: 18, count: 1, weight: 130, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 10 }, level: 12 },
+        46 => ItemTemplate { id: 46, name: "& Two-Handed Sword (No-Dachi)", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 675, sval: 19, count: 1, weight: 200, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 4, sides: 4 }, level: 45 },
+        47 => ItemTemplate { id: 47, name: "& Rapier", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 42, sval: 20, count: 1, weight: 40, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 6 }, level: 4 },
+        48 => ItemTemplate { id: 48, name: "& Sabre", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 50, sval: 21, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 7 }, level: 5 },
+        49 => ItemTemplate { id: 49, name: "& Small Sword", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 48, sval: 22, count: 1, weight: 75, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 6 }, level: 5 },
+        50 => ItemTemplate { id: 50, name: "& Two-Handed Sword (Zweihander)", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 1500, sval: 23, count: 1, weight: 280, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 4, sides: 6 }, level: 50 },
+        51 => ItemTemplate { id: 51, name: "& Broken Sword", flags: 0x00000000, tval: TV_SWORD, sprite: '|', p1: 0, cost: 0, sval: 24, count: 1, weight: 75, to_hit: -2, to_damage: -2, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        52 => ItemTemplate { id: 52, name: "& Ball and Chain", flags: 0x00000000, tval: TV_HAFTED, sprite: '\\', p1: 0, cost: 200, sval: 1, count: 1, weight: 150, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 4 }, level: 20 },
+        53 => ItemTemplate { id: 53, name: "& Cat-o'-Nine-Tails", flags: 0x00000000, tval: TV_HAFTED, sprite: '\\', p1: 0, cost: 14, sval: 2, count: 1, weight: 40, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 3 },
+        54 => ItemTemplate { id: 54, name: "& Wooden Club", flags: 0x00000000, tval: TV_HAFTED, sprite: '\\', p1: 0, cost: 10, sval: 3, count: 1, weight: 100, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 3 }, level: 0 },
+        55 => ItemTemplate { id: 55, name: "& Flail", flags: 0x00000000, tval: TV_HAFTED, sprite: '\\', p1: 0, cost: 353, sval: 4, count: 1, weight: 150, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 6 }, level: 12 },
+        56 => ItemTemplate { id: 56, name: "& Two-Handed Great Flail", flags: 0x00000000, tval: TV_HAFTED, sprite: '\\', p1: 0, cost: 590, sval: 5, count: 1, weight: 280, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 3, sides: 6 }, level: 45 },
+        57 => ItemTemplate { id: 57, name: "& Morningstar", flags: 0x00000000, tval: TV_HAFTED, sprite: '\\', p1: 0, cost: 396, sval: 6, count: 1, weight: 150, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 6 }, level: 10 },
+        58 => ItemTemplate { id: 58, name: "& Mace", flags: 0x00000000, tval: TV_HAFTED, sprite: '\\', p1: 0, cost: 130, sval: 7, count: 1, weight: 120, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 4 }, level: 6 },
+        59 => ItemTemplate { id: 59, name: "& War Hammer", flags: 0x00000000, tval: TV_HAFTED, sprite: '\\', p1: 0, cost: 225, sval: 8, count: 1, weight: 120, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 3, sides: 3 }, level: 5 },
+        60 => ItemTemplate { id: 60, name: "& Lead-Filled Mace", flags: 0x00000000, tval: TV_HAFTED, sprite: '\\', p1: 0, cost: 502, sval: 9, count: 1, weight: 180, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 3, sides: 4 }, level: 15 },
+        61 => ItemTemplate { id: 61, name: "& Awl-Pike", flags: 0x00000000, tval: TV_POLEARM, sprite: '/', p1: 0, cost: 200, sval: 1, count: 1, weight: 160, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 8 }, level: 8 },
+        62 => ItemTemplate { id: 62, name: "& Beaked Axe", flags: 0x00000000, tval: TV_POLEARM, sprite: '/', p1: 0, cost: 408, sval: 2, count: 1, weight: 180, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 6 }, level: 15 },
+        63 => ItemTemplate { id: 63, name: "& Fauchard", flags: 0x00000000, tval: TV_POLEARM, sprite: '/', p1: 0, cost: 326, sval: 3, count: 1, weight: 170, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 10 }, level: 17 },
+        64 => ItemTemplate { id: 64, name: "& Glaive", flags: 0x00000000, tval: TV_POLEARM, sprite: '/', p1: 0, cost: 363, sval: 4, count: 1, weight: 190, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 6 }, level: 20 },
+        65 => ItemTemplate { id: 65, name: "& Halberd", flags: 0x00000000, tval: TV_POLEARM, sprite: '/', p1: 0, cost: 430, sval: 5, count: 1, weight: 190, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 3, sides: 4 }, level: 22 },
+        66 => ItemTemplate { id: 66, name: "& Lucerne Hammer", flags: 0x00000000, tval: TV_POLEARM, sprite: '/', p1: 0, cost: 376, sval: 6, count: 1, weight: 120, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 5 }, level: 11 },
+        67 => ItemTemplate { id: 67, name: "& Pike", flags: 0x00000000, tval: TV_POLEARM, sprite: '/', p1: 0, cost: 358, sval: 7, count: 1, weight: 160, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 5 }, level: 15 },
+        68 => ItemTemplate { id: 68, name: "& Spear", flags: 0x00000000, tval: TV_POLEARM, sprite: '/', p1: 0, cost: 36, sval: 8, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 6 }, level: 5 },
+        69 => ItemTemplate { id: 69, name: "& Lance", flags: 0x00000000, tval: TV_POLEARM, sprite: '/', p1: 0, cost: 230, sval: 9, count: 1, weight: 300, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 8 }, level: 10 },
+        70 => ItemTemplate { id: 70, name: "& Javelin", flags: 0x00000000, tval: TV_POLEARM, sprite: '/', p1: 0, cost: 18, sval: 10, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 4 },
+        71 => ItemTemplate { id: 71, name: "& Battle Axe (Balestarius)", flags: 0x00000000, tval: TV_POLEARM, sprite: '/', p1: 0, cost: 500, sval: 11, count: 1, weight: 180, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 8 }, level: 30 },
+        72 => ItemTemplate { id: 72, name: "& Battle Axe (European)", flags: 0x00000000, tval: TV_POLEARM, sprite: '/', p1: 0, cost: 334, sval: 12, count: 1, weight: 170, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 3, sides: 4 }, level: 13 },
+        73 => ItemTemplate { id: 73, name: "& Broad Axe", flags: 0x00000000, tval: TV_POLEARM, sprite: '/', p1: 0, cost: 304, sval: 13, count: 1, weight: 160, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 6 }, level: 17 },
+        74 => ItemTemplate { id: 74, name: "& Short Bow", flags: 0x00000000, tval: TV_BOW, sprite: '}', p1: 2, cost: 50, sval: 1, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 3 },
+        75 => ItemTemplate { id: 75, name: "& Long Bow", flags: 0x00000000, tval: TV_BOW, sprite: '}', p1: 3, cost: 120, sval: 2, count: 1, weight: 40, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 10 },
+        76 => ItemTemplate { id: 76, name: "& Composite Bow", flags: 0x00000000, tval: TV_BOW, sprite: '}', p1: 4, cost: 240, sval: 3, count: 1, weight: 40, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 40 },
+        77 => ItemTemplate { id: 77, name: "& Light Crossbow", flags: 0x00000000, tval: TV_BOW, sprite: '}', p1: 5, cost: 140, sval: 10, count: 1, weight: 110, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 15 },
+        78 => ItemTemplate { id: 78, name: "& Heavy Crossbow", flags: 0x00000000, tval: TV_BOW, sprite: '}', p1: 6, cost: 300, sval: 11, count: 1, weight: 200, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 30 },
+        79 => ItemTemplate { id: 79, name: "& Sling", flags: 0x00000000, tval: TV_BOW, sprite: '}', p1: 1, cost: 5, sval: 20, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        80 => ItemTemplate { id: 80, name: "& Arrow~", flags: 0x00000000, tval: TV_ARROW, sprite: '{', p1: 0, cost: 1, sval: 193, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 2 },
+        81 => ItemTemplate { id: 81, name: "& Bolt~", flags: 0x00000000, tval: TV_BOLT, sprite: '{', p1: 0, cost: 2, sval: 193, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 5 }, level: 2 },
+        82 => ItemTemplate { id: 82, name: "& Rounded Pebble~", flags: 0x00000000, tval: TV_SLING_AMMO, sprite: '{', p1: 0, cost: 1, sval: 193, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 0 },
+        83 => ItemTemplate { id: 83, name: "& Iron Shot~", flags: 0x00000000, tval: TV_SLING_AMMO, sprite: '{', p1: 0, cost: 2, sval: 194, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 3 }, level: 3 },
+        84 => ItemTemplate { id: 84, name: "& Iron Spike~", flags: 0x00000000, tval: TV_SPIKE, sprite: '~', p1: 0, cost: 1, sval: 193, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        85 => ItemTemplate { id: 85, name: "& Brass Lantern~", flags: 0x00000000, tval: TV_LIGHT, sprite: '~', p1: 7500, cost: 35, sval: 1, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        86 => ItemTemplate { id: 86, name: "& Wooden Torch~", flags: 0x00000000, tval: TV_LIGHT, sprite: '~', p1: 4000, cost: 2, sval: 193, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        87 => ItemTemplate { id: 87, name: "& Orcish Pick", flags: 0x20000000, tval: TV_DIGGING, sprite: '\\', p1: 2, cost: 500, sval: 2, count: 1, weight: 180, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 3 }, level: 20 },
+        88 => ItemTemplate { id: 88, name: "& Dwarven Pick", flags: 0x20000000, tval: TV_DIGGING, sprite: '\\', p1: 3, cost: 1200, sval: 3, count: 1, weight: 200, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 50 },
+        89 => ItemTemplate { id: 89, name: "& Gnomish Shovel", flags: 0x20000000, tval: TV_DIGGING, sprite: '\\', p1: 1, cost: 100, sval: 5, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 20 },
+        90 => ItemTemplate { id: 90, name: "& Dwarven Shovel", flags: 0x20000000, tval: TV_DIGGING, sprite: '\\', p1: 2, cost: 250, sval: 6, count: 1, weight: 120, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 3 }, level: 40 },
+        91 => ItemTemplate { id: 91, name: "& Pair of Soft Leather Shoes", flags: 0x00000000, tval: TV_BOOTS, sprite: ']', p1: 0, cost: 4, sval: 1, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 1, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        92 => ItemTemplate { id: 92, name: "& Pair of Soft Leather Boots", flags: 0x00000000, tval: TV_BOOTS, sprite: ']', p1: 0, cost: 7, sval: 2, count: 1, weight: 20, to_hit: 0, to_damage: 0, ac: 2, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 4 },
+        93 => ItemTemplate { id: 93, name: "& Pair of Hard Leather Boots", flags: 0x00000000, tval: TV_BOOTS, sprite: ']', p1: 0, cost: 12, sval: 3, count: 1, weight: 40, to_hit: 0, to_damage: 0, ac: 3, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 6 },
+        94 => ItemTemplate { id: 94, name: "& Soft Leather Cap", flags: 0x00000000, tval: TV_HELM, sprite: ']', p1: 0, cost: 4, sval: 1, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 1, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 2 },
+        95 => ItemTemplate { id: 95, name: "& Hard Leather Cap", flags: 0x00000000, tval: TV_HELM, sprite: ']', p1: 0, cost: 12, sval: 2, count: 1, weight: 15, to_hit: 0, to_damage: 0, ac: 2, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 4 },
+        96 => ItemTemplate { id: 96, name: "& Metal Cap", flags: 0x00000000, tval: TV_HELM, sprite: ']', p1: 0, cost: 30, sval: 3, count: 1, weight: 20, to_hit: 0, to_damage: 0, ac: 3, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 7 },
+        97 => ItemTemplate { id: 97, name: "& Iron Helm", flags: 0x00000000, tval: TV_HELM, sprite: ']', p1: 0, cost: 75, sval: 4, count: 1, weight: 75, to_hit: 0, to_damage: 0, ac: 5, to_ac: 0, damage: Dice { count: 1, sides: 3 }, level: 20 },
+        98 => ItemTemplate { id: 98, name: "& Steel Helm", flags: 0x00000000, tval: TV_HELM, sprite: ']', p1: 0, cost: 200, sval: 5, count: 1, weight: 60, to_hit: 0, to_damage: 0, ac: 6, to_ac: 0, damage: Dice { count: 1, sides: 3 }, level: 40 },
+        99 => ItemTemplate { id: 99, name: "& Silver Crown", flags: 0x00000000, tval: TV_HELM, sprite: ']', p1: 0, cost: 500, sval: 6, count: 1, weight: 20, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 44 },
+        100 => ItemTemplate { id: 100, name: "& Golden Crown", flags: 0x00000000, tval: TV_HELM, sprite: ']', p1: 0, cost: 1000, sval: 7, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 47 },
+        101 => ItemTemplate { id: 101, name: "& Jewel-Encrusted Crown", flags: 0x00000000, tval: TV_HELM, sprite: ']', p1: 0, cost: 2000, sval: 8, count: 1, weight: 40, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 3 }, level: 50 },
+        102 => ItemTemplate { id: 102, name: "& Robe", flags: 0x00000000, tval: TV_SOFT_ARMOR, sprite: '(', p1: 0, cost: 4, sval: 1, count: 1, weight: 20, to_hit: 0, to_damage: 0, ac: 2, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        103 => ItemTemplate { id: 103, name: "Soft Leather Armor", flags: 0x00000000, tval: TV_SOFT_ARMOR, sprite: '(', p1: 0, cost: 18, sval: 2, count: 1, weight: 80, to_hit: 0, to_damage: 0, ac: 4, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 2 },
+        104 => ItemTemplate { id: 104, name: "Soft Studded Leather", flags: 0x00000000, tval: TV_SOFT_ARMOR, sprite: '(', p1: 0, cost: 35, sval: 3, count: 1, weight: 90, to_hit: 0, to_damage: 0, ac: 5, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 3 },
+        105 => ItemTemplate { id: 105, name: "Hard Leather Armor", flags: 0x00000000, tval: TV_SOFT_ARMOR, sprite: '(', p1: 0, cost: 55, sval: 4, count: 1, weight: 100, to_hit: -1, to_damage: 0, ac: 6, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 5 },
+        106 => ItemTemplate { id: 106, name: "Hard Studded Leather", flags: 0x00000000, tval: TV_SOFT_ARMOR, sprite: '(', p1: 0, cost: 100, sval: 5, count: 1, weight: 110, to_hit: -1, to_damage: 0, ac: 7, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 7 },
+        107 => ItemTemplate { id: 107, name: "Woven Cord Armor", flags: 0x00000000, tval: TV_SOFT_ARMOR, sprite: '(', p1: 0, cost: 45, sval: 6, count: 1, weight: 150, to_hit: -1, to_damage: 0, ac: 6, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        108 => ItemTemplate { id: 108, name: "Soft Leather Ring Mail", flags: 0x00000000, tval: TV_SOFT_ARMOR, sprite: '(', p1: 0, cost: 160, sval: 7, count: 1, weight: 130, to_hit: -1, to_damage: 0, ac: 6, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 10 },
+        109 => ItemTemplate { id: 109, name: "Hard Leather Ring Mail", flags: 0x00000000, tval: TV_SOFT_ARMOR, sprite: '(', p1: 0, cost: 230, sval: 8, count: 1, weight: 150, to_hit: -2, to_damage: 0, ac: 8, to_ac: 0, damage: Dice { count: 1, sides: 3 }, level: 12 },
+        110 => ItemTemplate { id: 110, name: "Leather Scale Mail", flags: 0x00000000, tval: TV_SOFT_ARMOR, sprite: '(', p1: 0, cost: 330, sval: 9, count: 1, weight: 140, to_hit: -1, to_damage: 0, ac: 11, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 14 },
+        111 => ItemTemplate { id: 111, name: "Metal Scale Mail", flags: 0x00000000, tval: TV_HARD_ARMOR, sprite: '[', p1: 0, cost: 430, sval: 1, count: 1, weight: 250, to_hit: -2, to_damage: 0, ac: 13, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 24 },
+        112 => ItemTemplate { id: 112, name: "Chain Mail", flags: 0x00000000, tval: TV_HARD_ARMOR, sprite: '[', p1: 0, cost: 530, sval: 2, count: 1, weight: 220, to_hit: -2, to_damage: 0, ac: 14, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 26 },
+        113 => ItemTemplate { id: 113, name: "Rusty Chain Mail", flags: 0x00000000, tval: TV_HARD_ARMOR, sprite: '[', p1: 0, cost: 0, sval: 3, count: 1, weight: 220, to_hit: -5, to_damage: 0, ac: 14, to_ac: -8, damage: Dice { count: 1, sides: 4 }, level: 26 },
+        114 => ItemTemplate { id: 114, name: "Double Chain Mail", flags: 0x00000000, tval: TV_HARD_ARMOR, sprite: '[', p1: 0, cost: 630, sval: 4, count: 1, weight: 260, to_hit: -2, to_damage: 0, ac: 15, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 28 },
+        115 => ItemTemplate { id: 115, name: "Augmented Chain Mail", flags: 0x00000000, tval: TV_HARD_ARMOR, sprite: '[', p1: 0, cost: 675, sval: 5, count: 1, weight: 270, to_hit: -2, to_damage: 0, ac: 16, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 30 },
+        116 => ItemTemplate { id: 116, name: "Bar Chain Mail", flags: 0x00000000, tval: TV_HARD_ARMOR, sprite: '[', p1: 0, cost: 720, sval: 6, count: 1, weight: 280, to_hit: -2, to_damage: 0, ac: 18, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 34 },
+        117 => ItemTemplate { id: 117, name: "Metal Brigandine Armor", flags: 0x00000000, tval: TV_HARD_ARMOR, sprite: '[', p1: 0, cost: 775, sval: 7, count: 1, weight: 290, to_hit: -3, to_damage: 0, ac: 19, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 36 },
+        118 => ItemTemplate { id: 118, name: "Laminated Armor", flags: 0x00000000, tval: TV_HARD_ARMOR, sprite: '[', p1: 0, cost: 825, sval: 8, count: 1, weight: 300, to_hit: -3, to_damage: 0, ac: 20, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 38 },
+        119 => ItemTemplate { id: 119, name: "Partial Plate Armor", flags: 0x00000000, tval: TV_HARD_ARMOR, sprite: '[', p1: 0, cost: 900, sval: 9, count: 1, weight: 320, to_hit: -3, to_damage: 0, ac: 22, to_ac: 0, damage: Dice { count: 1, sides: 6 }, level: 42 },
+        120 => ItemTemplate { id: 120, name: "Metal Lamellar Armor", flags: 0x00000000, tval: TV_HARD_ARMOR, sprite: '[', p1: 0, cost: 950, sval: 10, count: 1, weight: 340, to_hit: -3, to_damage: 0, ac: 23, to_ac: 0, damage: Dice { count: 1, sides: 6 }, level: 44 },
+        121 => ItemTemplate { id: 121, name: "Full Plate Armor", flags: 0x00000000, tval: TV_HARD_ARMOR, sprite: '[', p1: 0, cost: 1050, sval: 11, count: 1, weight: 380, to_hit: -3, to_damage: 0, ac: 25, to_ac: 0, damage: Dice { count: 2, sides: 4 }, level: 48 },
+        122 => ItemTemplate { id: 122, name: "Ribbed Plate Armor", flags: 0x00000000, tval: TV_HARD_ARMOR, sprite: '[', p1: 0, cost: 1200, sval: 12, count: 1, weight: 380, to_hit: -3, to_damage: 0, ac: 28, to_ac: 0, damage: Dice { count: 2, sides: 4 }, level: 50 },
+        123 => ItemTemplate { id: 123, name: "& Cloak", flags: 0x00000000, tval: TV_CLOAK, sprite: '(', p1: 0, cost: 3, sval: 1, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 1, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        124 => ItemTemplate { id: 124, name: "& Set of Leather Gloves", flags: 0x00000000, tval: TV_GLOVES, sprite: ']', p1: 0, cost: 3, sval: 1, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 1, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        125 => ItemTemplate { id: 125, name: "& Set of Gauntlets", flags: 0x00000000, tval: TV_GLOVES, sprite: ']', p1: 0, cost: 35, sval: 2, count: 1, weight: 25, to_hit: 0, to_damage: 0, ac: 2, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 12 },
+        126 => ItemTemplate { id: 126, name: "& Small Leather Shield", flags: 0x00000000, tval: TV_SHIELD, sprite: ')', p1: 0, cost: 30, sval: 1, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 2, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 3 },
+        127 => ItemTemplate { id: 127, name: "& Medium Leather Shield", flags: 0x00000000, tval: TV_SHIELD, sprite: ')', p1: 0, cost: 60, sval: 2, count: 1, weight: 75, to_hit: 0, to_damage: 0, ac: 3, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 8 },
+        128 => ItemTemplate { id: 128, name: "& Large Leather Shield", flags: 0x00000000, tval: TV_SHIELD, sprite: ')', p1: 0, cost: 120, sval: 3, count: 1, weight: 100, to_hit: 0, to_damage: 0, ac: 4, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 15 },
+        129 => ItemTemplate { id: 129, name: "& Small Metal Shield", flags: 0x00000000, tval: TV_SHIELD, sprite: ')', p1: 0, cost: 50, sval: 4, count: 1, weight: 65, to_hit: 0, to_damage: 0, ac: 3, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 10 },
+        130 => ItemTemplate { id: 130, name: "& Medium Metal Shield", flags: 0x00000000, tval: TV_SHIELD, sprite: ')', p1: 0, cost: 125, sval: 5, count: 1, weight: 90, to_hit: 0, to_damage: 0, ac: 4, to_ac: 0, damage: Dice { count: 1, sides: 3 }, level: 20 },
+        131 => ItemTemplate { id: 131, name: "& Large Metal Shield", flags: 0x00000000, tval: TV_SHIELD, sprite: ')', p1: 0, cost: 200, sval: 6, count: 1, weight: 120, to_hit: 0, to_damage: 0, ac: 5, to_ac: 0, damage: Dice { count: 1, sides: 3 }, level: 30 },
+        132 => ItemTemplate { id: 132, name: "Strength", flags: 0x00000001, tval: TV_RING, sprite: '=', p1: 0, cost: 400, sval: 0, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 30 },
+        133 => ItemTemplate { id: 133, name: "Dexterity", flags: 0x00000008, tval: TV_RING, sprite: '=', p1: 0, cost: 400, sval: 1, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 30 },
+        134 => ItemTemplate { id: 134, name: "Constitution", flags: 0x00000010, tval: TV_RING, sprite: '=', p1: 0, cost: 400, sval: 2, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 30 },
+        135 => ItemTemplate { id: 135, name: "Intelligence", flags: 0x00000002, tval: TV_RING, sprite: '=', p1: 0, cost: 400, sval: 3, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 30 },
+        136 => ItemTemplate { id: 136, name: "Speed", flags: 0x00001000, tval: TV_RING, sprite: '=', p1: 0, cost: 3000, sval: 4, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        137 => ItemTemplate { id: 137, name: "Searching", flags: 0x00000040, tval: TV_RING, sprite: '=', p1: 0, cost: 250, sval: 5, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        138 => ItemTemplate { id: 138, name: "Teleportation", flags: 0x80000400, tval: TV_RING, sprite: '=', p1: 0, cost: 0, sval: 6, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        139 => ItemTemplate { id: 139, name: "Slow Digestion", flags: 0x00000080, tval: TV_RING, sprite: '=', p1: 0, cost: 200, sval: 7, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        140 => ItemTemplate { id: 140, name: "Resist Fire", flags: 0x00080000, tval: TV_RING, sprite: '=', p1: 0, cost: 250, sval: 8, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 14 },
+        141 => ItemTemplate { id: 141, name: "Resist Cold", flags: 0x00200000, tval: TV_RING, sprite: '=', p1: 0, cost: 250, sval: 9, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 14 },
+        142 => ItemTemplate { id: 142, name: "Feather Falling", flags: 0x04000000, tval: TV_RING, sprite: '=', p1: 0, cost: 200, sval: 10, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        143 => ItemTemplate { id: 143, name: "Adornment", flags: 0x00000000, tval: TV_RING, sprite: '=', p1: 0, cost: 20, sval: 11, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        144 => ItemTemplate { id: 144, name: "& Arrow~", flags: 0x00000000, tval: TV_ARROW, sprite: '{', p1: 0, cost: 1, sval: 193, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 15 },
+        145 => ItemTemplate { id: 145, name: "Weakness", flags: 0x80000001, tval: TV_RING, sprite: '=', p1: -5, cost: 0, sval: 13, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        146 => ItemTemplate { id: 146, name: "Lordly Protection (FIRE)", flags: 0x00080000, tval: TV_RING, sprite: '=', p1: 0, cost: 1200, sval: 14, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 5, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        147 => ItemTemplate { id: 147, name: "Lordly Protection (ACID)", flags: 0x00100000, tval: TV_RING, sprite: '=', p1: 0, cost: 1200, sval: 15, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 5, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        148 => ItemTemplate { id: 148, name: "Lordly Protection (COLD)", flags: 0x00200000, tval: TV_RING, sprite: '=', p1: 0, cost: 1200, sval: 16, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 5, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        149 => ItemTemplate { id: 149, name: "WOE", flags: 0x80000644, tval: TV_RING, sprite: '=', p1: -5, cost: 0, sval: 17, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: -3, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        150 => ItemTemplate { id: 150, name: "Stupidity", flags: 0x80000002, tval: TV_RING, sprite: '=', p1: -5, cost: 0, sval: 18, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        151 => ItemTemplate { id: 151, name: "Increase Damage", flags: 0x00000000, tval: TV_RING, sprite: '=', p1: 0, cost: 100, sval: 19, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 20 },
+        152 => ItemTemplate { id: 152, name: "Increase To-Hit", flags: 0x00000000, tval: TV_RING, sprite: '=', p1: 0, cost: 100, sval: 20, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 20 },
+        153 => ItemTemplate { id: 153, name: "Protection", flags: 0x00000000, tval: TV_RING, sprite: '=', p1: 0, cost: 100, sval: 21, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        154 => ItemTemplate { id: 154, name: "Aggravate Monster", flags: 0x80000200, tval: TV_RING, sprite: '=', p1: 0, cost: 0, sval: 22, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        155 => ItemTemplate { id: 155, name: "See Invisible", flags: 0x01000000, tval: TV_RING, sprite: '=', p1: 0, cost: 500, sval: 23, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 40 },
+        156 => ItemTemplate { id: 156, name: "Sustain Strength", flags: 0x00400000, tval: TV_RING, sprite: '=', p1: 1, cost: 750, sval: 24, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 44 },
+        157 => ItemTemplate { id: 157, name: "Sustain Intelligence", flags: 0x00400000, tval: TV_RING, sprite: '=', p1: 2, cost: 600, sval: 25, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 44 },
+        158 => ItemTemplate { id: 158, name: "Sustain Wisdom", flags: 0x00400000, tval: TV_RING, sprite: '=', p1: 3, cost: 600, sval: 26, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 44 },
+        159 => ItemTemplate { id: 159, name: "Sustain Constitution", flags: 0x00400000, tval: TV_RING, sprite: '=', p1: 4, cost: 750, sval: 27, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 44 },
+        160 => ItemTemplate { id: 160, name: "Sustain Dexterity", flags: 0x00400000, tval: TV_RING, sprite: '=', p1: 5, cost: 750, sval: 28, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 44 },
+        161 => ItemTemplate { id: 161, name: "Sustain Charisma", flags: 0x00400000, tval: TV_RING, sprite: '=', p1: 6, cost: 500, sval: 29, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 44 },
+        162 => ItemTemplate { id: 162, name: "Slaying", flags: 0x00000000, tval: TV_RING, sprite: '=', p1: 0, cost: 1000, sval: 30, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        163 => ItemTemplate { id: 163, name: "Wisdom", flags: 0x00000004, tval: TV_AMULET, sprite: '"', p1: 0, cost: 300, sval: 0, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 20 },
+        164 => ItemTemplate { id: 164, name: "Charisma", flags: 0x00000020, tval: TV_AMULET, sprite: '"', p1: 0, cost: 250, sval: 1, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 20 },
+        165 => ItemTemplate { id: 165, name: "Searching", flags: 0x00000040, tval: TV_AMULET, sprite: '"', p1: 0, cost: 250, sval: 2, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 14 },
+        166 => ItemTemplate { id: 166, name: "Teleportation", flags: 0x80000400, tval: TV_AMULET, sprite: '"', p1: 0, cost: 0, sval: 3, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 14 },
+        167 => ItemTemplate { id: 167, name: "Slow Digestion", flags: 0x00000080, tval: TV_AMULET, sprite: '"', p1: 0, cost: 200, sval: 4, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 14 },
+        168 => ItemTemplate { id: 168, name: "Resist Acid", flags: 0x00100000, tval: TV_AMULET, sprite: '"', p1: 0, cost: 250, sval: 5, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 24 },
+        169 => ItemTemplate { id: 169, name: "Adornment", flags: 0x00000000, tval: TV_AMULET, sprite: '"', p1: 0, cost: 20, sval: 6, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 16 },
+        170 => ItemTemplate { id: 170, name: "& Bolt~", flags: 0x00000000, tval: TV_BOLT, sprite: '{', p1: 0, cost: 2, sval: 193, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 5 }, level: 25 },
+        171 => ItemTemplate { id: 171, name: "the Magi", flags: 0x01800040, tval: TV_AMULET, sprite: '"', p1: 0, cost: 5000, sval: 8, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 3, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        172 => ItemTemplate { id: 172, name: "DOOM", flags: 0x8000007F, tval: TV_AMULET, sprite: '"', p1: -5, cost: 0, sval: 9, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        173 => ItemTemplate { id: 173, name: "Enchant Weapon To-Hit", flags: 0x00000001, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 125, sval: 64, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 12 },
+        174 => ItemTemplate { id: 174, name: "Enchant Weapon To-Dam", flags: 0x00000002, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 125, sval: 65, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 12 },
+        175 => ItemTemplate { id: 175, name: "Enchant Armor", flags: 0x00000004, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 125, sval: 66, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 12 },
+        176 => ItemTemplate { id: 176, name: "Identify", flags: 0x00000008, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 50, sval: 67, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        177 => ItemTemplate { id: 177, name: "Identify", flags: 0x00000008, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 50, sval: 67, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 5 },
+        178 => ItemTemplate { id: 178, name: "Identify", flags: 0x00000008, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 50, sval: 67, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 10 },
+        179 => ItemTemplate { id: 179, name: "Identify", flags: 0x00000008, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 50, sval: 67, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 30 },
+        180 => ItemTemplate { id: 180, name: "Remove Curse", flags: 0x00000010, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 100, sval: 68, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        181 => ItemTemplate { id: 181, name: "Light", flags: 0x00000020, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 15, sval: 69, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        182 => ItemTemplate { id: 182, name: "Light", flags: 0x00000020, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 15, sval: 69, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 3 },
+        183 => ItemTemplate { id: 183, name: "Light", flags: 0x00000020, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 15, sval: 69, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 7 },
+        184 => ItemTemplate { id: 184, name: "Summon Monster", flags: 0x00000040, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 0, sval: 70, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        185 => ItemTemplate { id: 185, name: "Phase Door", flags: 0x00000080, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 15, sval: 71, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        186 => ItemTemplate { id: 186, name: "Teleport", flags: 0x00000100, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 40, sval: 72, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 10 },
+        187 => ItemTemplate { id: 187, name: "Teleport Level", flags: 0x00000200, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 50, sval: 73, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 20 },
+        188 => ItemTemplate { id: 188, name: "Monster Confusion", flags: 0x00000400, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 30, sval: 74, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 5 },
+        189 => ItemTemplate { id: 189, name: "Magic Mapping", flags: 0x00000800, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 40, sval: 75, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 5 },
+        190 => ItemTemplate { id: 190, name: "Sleep Monster", flags: 0x00001000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 35, sval: 76, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 5 },
+        191 => ItemTemplate { id: 191, name: "Rune of Protection", flags: 0x00002000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 500, sval: 77, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        192 => ItemTemplate { id: 192, name: "Treasure Detection", flags: 0x00004000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 15, sval: 78, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        193 => ItemTemplate { id: 193, name: "Object Detection", flags: 0x00008000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 15, sval: 79, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        194 => ItemTemplate { id: 194, name: "Trap Detection", flags: 0x00010000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 35, sval: 80, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 5 },
+        195 => ItemTemplate { id: 195, name: "Trap Detection", flags: 0x00010000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 35, sval: 80, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 8 },
+        196 => ItemTemplate { id: 196, name: "Trap Detection", flags: 0x00010000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 35, sval: 80, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 12 },
+        197 => ItemTemplate { id: 197, name: "Door/Stair Location", flags: 0x00020000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 35, sval: 81, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 5 },
+        198 => ItemTemplate { id: 198, name: "Door/Stair Location", flags: 0x00020000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 35, sval: 81, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 10 },
+        199 => ItemTemplate { id: 199, name: "Door/Stair Location", flags: 0x00020000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 35, sval: 81, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 15 },
+        200 => ItemTemplate { id: 200, name: "Mass Genocide", flags: 0x00040000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 1000, sval: 82, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        201 => ItemTemplate { id: 201, name: "Detect Invisible", flags: 0x00080000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 15, sval: 83, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        202 => ItemTemplate { id: 202, name: "Aggravate Monster", flags: 0x00100000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 0, sval: 84, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 5 },
+        203 => ItemTemplate { id: 203, name: "Trap Creation", flags: 0x00200000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 0, sval: 85, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 12 },
+        204 => ItemTemplate { id: 204, name: "Trap/Door Destruction", flags: 0x00400000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 50, sval: 86, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 12 },
+        205 => ItemTemplate { id: 205, name: "Door Creation", flags: 0x00800000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 100, sval: 87, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 12 },
+        206 => ItemTemplate { id: 206, name: "Recharging", flags: 0x01000000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 200, sval: 88, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 40 },
+        207 => ItemTemplate { id: 207, name: "Genocide", flags: 0x02000000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 750, sval: 89, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 35 },
+        208 => ItemTemplate { id: 208, name: "Darkness", flags: 0x04000000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 0, sval: 90, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        209 => ItemTemplate { id: 209, name: "Protection from Evil", flags: 0x08000000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 100, sval: 91, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 30 },
+        210 => ItemTemplate { id: 210, name: "Create Food", flags: 0x10000000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 10, sval: 92, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 5 },
+        211 => ItemTemplate { id: 211, name: "Dispel Undead", flags: 0x20000000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 200, sval: 93, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 40 },
+        212 => ItemTemplate { id: 212, name: "*Enchant Weapon*", flags: 0x00000001, tval: TV_SCROLL2, sprite: '?', p1: 0, cost: 500, sval: 94, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        213 => ItemTemplate { id: 213, name: "Curse Weapon", flags: 0x00000002, tval: TV_SCROLL2, sprite: '?', p1: 0, cost: 0, sval: 95, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        214 => ItemTemplate { id: 214, name: "*Enchant Armor*", flags: 0x00000004, tval: TV_SCROLL2, sprite: '?', p1: 0, cost: 500, sval: 96, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        215 => ItemTemplate { id: 215, name: "Curse Armor", flags: 0x00000008, tval: TV_SCROLL2, sprite: '?', p1: 0, cost: 0, sval: 97, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 50 },
+        216 => ItemTemplate { id: 216, name: "Summon Undead", flags: 0x00000010, tval: TV_SCROLL2, sprite: '?', p1: 0, cost: 0, sval: 98, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 15 },
+        217 => ItemTemplate { id: 217, name: "Blessing", flags: 0x00000020, tval: TV_SCROLL2, sprite: '?', p1: 0, cost: 15, sval: 99, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        218 => ItemTemplate { id: 218, name: "Holy Chant", flags: 0x00000040, tval: TV_SCROLL2, sprite: '?', p1: 0, cost: 40, sval: 100, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 12 },
+        219 => ItemTemplate { id: 219, name: "Holy Prayer", flags: 0x00000080, tval: TV_SCROLL2, sprite: '?', p1: 0, cost: 80, sval: 101, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 24 },
+        220 => ItemTemplate { id: 220, name: "Word-of-Recall", flags: 0x00000100, tval: TV_SCROLL2, sprite: '?', p1: 0, cost: 150, sval: 102, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 5 },
+        221 => ItemTemplate { id: 221, name: "*Destruction*", flags: 0x00000200, tval: TV_SCROLL2, sprite: '?', p1: 0, cost: 750, sval: 103, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 40 },
+        222 => ItemTemplate { id: 222, name: "Slime Mold Juice", flags: 0x30000000, tval: TV_POTION1, sprite: '!', p1: 400, cost: 2, sval: 64, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        223 => ItemTemplate { id: 223, name: "Apple Juice", flags: 0x00000000, tval: TV_POTION1, sprite: '!', p1: 250, cost: 1, sval: 65, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        224 => ItemTemplate { id: 224, name: "Water", flags: 0x00000000, tval: TV_POTION1, sprite: '!', p1: 200, cost: 0, sval: 66, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        225 => ItemTemplate { id: 225, name: "Strength", flags: 0x00000001, tval: TV_POTION1, sprite: '!', p1: 50, cost: 300, sval: 67, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 25 },
+        226 => ItemTemplate { id: 226, name: "Weakness", flags: 0x00000002, tval: TV_POTION1, sprite: '!', p1: 0, cost: 0, sval: 68, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 3 },
+        227 => ItemTemplate { id: 227, name: "Restore Strength", flags: 0x00000004, tval: TV_POTION1, sprite: '!', p1: 0, cost: 300, sval: 69, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        228 => ItemTemplate { id: 228, name: "Intelligence", flags: 0x00000008, tval: TV_POTION1, sprite: '!', p1: 0, cost: 300, sval: 70, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 25 },
+        229 => ItemTemplate { id: 229, name: "Lose Intelligence", flags: 0x00000010, tval: TV_POTION1, sprite: '!', p1: 0, cost: 0, sval: 71, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 25 },
+        230 => ItemTemplate { id: 230, name: "Restore Intelligence", flags: 0x00000020, tval: TV_POTION1, sprite: '!', p1: 0, cost: 300, sval: 72, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        231 => ItemTemplate { id: 231, name: "Wisdom", flags: 0x00000040, tval: TV_POTION1, sprite: '!', p1: 0, cost: 300, sval: 73, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 25 },
+        232 => ItemTemplate { id: 232, name: "Lose Wisdom", flags: 0x00000080, tval: TV_POTION1, sprite: '!', p1: 0, cost: 0, sval: 74, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 25 },
+        233 => ItemTemplate { id: 233, name: "Restore Wisdom", flags: 0x00000100, tval: TV_POTION1, sprite: '!', p1: 0, cost: 300, sval: 75, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        234 => ItemTemplate { id: 234, name: "Charisma", flags: 0x00000200, tval: TV_POTION1, sprite: '!', p1: 0, cost: 300, sval: 76, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 25 },
+        235 => ItemTemplate { id: 235, name: "Ugliness", flags: 0x00000400, tval: TV_POTION1, sprite: '!', p1: 0, cost: 0, sval: 77, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 25 },
+        236 => ItemTemplate { id: 236, name: "Restore Charisma", flags: 0x00000800, tval: TV_POTION1, sprite: '!', p1: 0, cost: 300, sval: 78, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        237 => ItemTemplate { id: 237, name: "Cure Light Wounds", flags: 0x10001000, tval: TV_POTION1, sprite: '!', p1: 50, cost: 15, sval: 79, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        238 => ItemTemplate { id: 238, name: "Cure Light Wounds", flags: 0x10001000, tval: TV_POTION1, sprite: '!', p1: 50, cost: 15, sval: 79, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        239 => ItemTemplate { id: 239, name: "Cure Light Wounds", flags: 0x10001000, tval: TV_POTION1, sprite: '!', p1: 50, cost: 15, sval: 79, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 2 },
+        240 => ItemTemplate { id: 240, name: "Cure Serious Wounds", flags: 0x30002000, tval: TV_POTION1, sprite: '!', p1: 100, cost: 40, sval: 80, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 3 },
+        241 => ItemTemplate { id: 241, name: "Cure Critical Wounds", flags: 0x70004000, tval: TV_POTION1, sprite: '!', p1: 100, cost: 100, sval: 81, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 5 },
+        242 => ItemTemplate { id: 242, name: "Healing", flags: 0x70008000, tval: TV_POTION1, sprite: '!', p1: 200, cost: 200, sval: 82, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 12 },
+        243 => ItemTemplate { id: 243, name: "Constitution", flags: 0x00010000, tval: TV_POTION1, sprite: '!', p1: 50, cost: 300, sval: 83, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 25 },
+        244 => ItemTemplate { id: 244, name: "Gain Experience", flags: 0x00020000, tval: TV_POTION1, sprite: '!', p1: 0, cost: 2500, sval: 84, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 50 },
+        245 => ItemTemplate { id: 245, name: "Sleep", flags: 0x00040000, tval: TV_POTION1, sprite: '!', p1: 100, cost: 0, sval: 85, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        246 => ItemTemplate { id: 246, name: "Blindness", flags: 0x00080000, tval: TV_POTION1, sprite: '!', p1: 0, cost: 0, sval: 86, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        247 => ItemTemplate { id: 247, name: "Confusion", flags: 0x00100000, tval: TV_POTION1, sprite: '!', p1: 50, cost: 0, sval: 87, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        248 => ItemTemplate { id: 248, name: "Poison", flags: 0x00200000, tval: TV_POTION1, sprite: '!', p1: 0, cost: 0, sval: 88, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 3 },
+        249 => ItemTemplate { id: 249, name: "Haste Self", flags: 0x00400000, tval: TV_POTION1, sprite: '!', p1: 0, cost: 75, sval: 89, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        250 => ItemTemplate { id: 250, name: "Slowness", flags: 0x00800000, tval: TV_POTION1, sprite: '!', p1: 50, cost: 0, sval: 90, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        251 => ItemTemplate { id: 251, name: "Dexterity", flags: 0x02000000, tval: TV_POTION1, sprite: '!', p1: 0, cost: 300, sval: 91, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 25 },
+        252 => ItemTemplate { id: 252, name: "Restore Dexterity", flags: 0x04000000, tval: TV_POTION1, sprite: '!', p1: 0, cost: 300, sval: 92, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        253 => ItemTemplate { id: 253, name: "Restore Constitution", flags: 0x68000000, tval: TV_POTION1, sprite: '!', p1: 0, cost: 300, sval: 93, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        254 => ItemTemplate { id: 254, name: "Lose Experience", flags: 0x00000002, tval: TV_POTION2, sprite: '!', p1: 0, cost: 0, sval: 95, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 10 },
+        255 => ItemTemplate { id: 255, name: "Salt Water", flags: 0x00000004, tval: TV_POTION2, sprite: '!', p1: 0, cost: 0, sval: 96, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        256 => ItemTemplate { id: 256, name: "Invulnerability", flags: 0x00000008, tval: TV_POTION2, sprite: '!', p1: 0, cost: 1000, sval: 97, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        257 => ItemTemplate { id: 257, name: "Heroism", flags: 0x00000010, tval: TV_POTION2, sprite: '!', p1: 0, cost: 35, sval: 98, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        258 => ItemTemplate { id: 258, name: "Super Heroism", flags: 0x00000020, tval: TV_POTION2, sprite: '!', p1: 0, cost: 100, sval: 99, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 3 },
+        259 => ItemTemplate { id: 259, name: "Boldness", flags: 0x00000040, tval: TV_POTION2, sprite: '!', p1: 0, cost: 10, sval: 100, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        260 => ItemTemplate { id: 260, name: "Restore Life Levels", flags: 0x00000080, tval: TV_POTION2, sprite: '!', p1: 0, cost: 400, sval: 101, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        261 => ItemTemplate { id: 261, name: "Resist Heat", flags: 0x00000100, tval: TV_POTION2, sprite: '!', p1: 0, cost: 30, sval: 102, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        262 => ItemTemplate { id: 262, name: "Resist Cold", flags: 0x00000200, tval: TV_POTION2, sprite: '!', p1: 0, cost: 30, sval: 103, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        263 => ItemTemplate { id: 263, name: "Detect Invisible", flags: 0x00000400, tval: TV_POTION2, sprite: '!', p1: 0, cost: 50, sval: 104, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 3 },
+        264 => ItemTemplate { id: 264, name: "Slow Poison", flags: 0x00000800, tval: TV_POTION2, sprite: '!', p1: 0, cost: 25, sval: 105, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        265 => ItemTemplate { id: 265, name: "Neutralize Poison", flags: 0x00001000, tval: TV_POTION2, sprite: '!', p1: 0, cost: 75, sval: 106, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 5 },
+        266 => ItemTemplate { id: 266, name: "Restore Mana", flags: 0x00002000, tval: TV_POTION2, sprite: '!', p1: 0, cost: 350, sval: 107, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 25 },
+        267 => ItemTemplate { id: 267, name: "Infra-Vision", flags: 0x00004000, tval: TV_POTION2, sprite: '!', p1: 0, cost: 20, sval: 108, count: 1, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 3 },
+        268 => ItemTemplate { id: 268, name: "& Flask~ of Oil", flags: 0x00040000, tval: TV_FLASK, sprite: '!', p1: 7500, cost: 3, sval: 64, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 6 }, level: 1 },
+        269 => ItemTemplate { id: 269, name: "Light", flags: 0x00000001, tval: TV_WAND, sprite: '-', p1: 0, cost: 200, sval: 0, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 2 },
+        270 => ItemTemplate { id: 270, name: "Lightning Bolts", flags: 0x00000002, tval: TV_WAND, sprite: '-', p1: 0, cost: 600, sval: 1, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 15 },
+        271 => ItemTemplate { id: 271, name: "Frost Bolts", flags: 0x00000004, tval: TV_WAND, sprite: '-', p1: 0, cost: 800, sval: 2, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 20 },
+        272 => ItemTemplate { id: 272, name: "Fire Bolts", flags: 0x00000008, tval: TV_WAND, sprite: '-', p1: 0, cost: 1000, sval: 3, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 30 },
+        273 => ItemTemplate { id: 273, name: "Stone-to-Mud", flags: 0x00000010, tval: TV_WAND, sprite: '-', p1: 0, cost: 300, sval: 4, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 12 },
+        274 => ItemTemplate { id: 274, name: "Polymorph", flags: 0x00000020, tval: TV_WAND, sprite: '-', p1: 0, cost: 400, sval: 5, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 20 },
+        275 => ItemTemplate { id: 275, name: "Heal Monster", flags: 0x00000040, tval: TV_WAND, sprite: '-', p1: 0, cost: 0, sval: 6, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 2 },
+        276 => ItemTemplate { id: 276, name: "Haste Monster", flags: 0x00000080, tval: TV_WAND, sprite: '-', p1: 0, cost: 0, sval: 7, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 2 },
+        277 => ItemTemplate { id: 277, name: "Slow Monster", flags: 0x00000100, tval: TV_WAND, sprite: '-', p1: 0, cost: 500, sval: 8, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 2 },
+        278 => ItemTemplate { id: 278, name: "Confuse Monster", flags: 0x00000200, tval: TV_WAND, sprite: '-', p1: 0, cost: 400, sval: 9, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 2 },
+        279 => ItemTemplate { id: 279, name: "Sleep Monster", flags: 0x00000400, tval: TV_WAND, sprite: '-', p1: 0, cost: 500, sval: 10, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 7 },
+        280 => ItemTemplate { id: 280, name: "Drain Life", flags: 0x00000800, tval: TV_WAND, sprite: '-', p1: 0, cost: 1200, sval: 11, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 50 },
+        281 => ItemTemplate { id: 281, name: "Trap/Door Destruction", flags: 0x00001000, tval: TV_WAND, sprite: '-', p1: 0, cost: 500, sval: 12, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 12 },
+        282 => ItemTemplate { id: 282, name: "Magic Missile", flags: 0x00002000, tval: TV_WAND, sprite: '-', p1: 0, cost: 200, sval: 13, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 2 },
+        283 => ItemTemplate { id: 283, name: "Wall Building", flags: 0x00004000, tval: TV_WAND, sprite: '-', p1: 0, cost: 400, sval: 14, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 25 },
+        284 => ItemTemplate { id: 284, name: "Clone Monster", flags: 0x00008000, tval: TV_WAND, sprite: '-', p1: 0, cost: 0, sval: 15, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 15 },
+        285 => ItemTemplate { id: 285, name: "Teleport Away", flags: 0x00010000, tval: TV_WAND, sprite: '-', p1: 0, cost: 350, sval: 16, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 20 },
+        286 => ItemTemplate { id: 286, name: "Disarming", flags: 0x00020000, tval: TV_WAND, sprite: '-', p1: 0, cost: 500, sval: 17, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 20 },
+        287 => ItemTemplate { id: 287, name: "Lightning Balls", flags: 0x00040000, tval: TV_WAND, sprite: '-', p1: 0, cost: 1200, sval: 18, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 35 },
+        288 => ItemTemplate { id: 288, name: "Cold Balls", flags: 0x00080000, tval: TV_WAND, sprite: '-', p1: 0, cost: 1500, sval: 19, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        289 => ItemTemplate { id: 289, name: "Fire Balls", flags: 0x00100000, tval: TV_WAND, sprite: '-', p1: 0, cost: 1800, sval: 20, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 50 },
+        290 => ItemTemplate { id: 290, name: "Stinking Cloud", flags: 0x00200000, tval: TV_WAND, sprite: '-', p1: 0, cost: 400, sval: 21, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 5 },
+        291 => ItemTemplate { id: 291, name: "Acid Balls", flags: 0x00400000, tval: TV_WAND, sprite: '-', p1: 0, cost: 1650, sval: 22, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 48 },
+        292 => ItemTemplate { id: 292, name: "Wonder", flags: 0x00800000, tval: TV_WAND, sprite: '-', p1: 0, cost: 250, sval: 23, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 2 },
+        293 => ItemTemplate { id: 293, name: "Light", flags: 0x00000001, tval: TV_STAFF, sprite: '_', p1: 0, cost: 250, sval: 0, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 5 },
+        294 => ItemTemplate { id: 294, name: "Door/Stair Location", flags: 0x00000002, tval: TV_STAFF, sprite: '_', p1: 0, cost: 350, sval: 1, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 10 },
+        295 => ItemTemplate { id: 295, name: "Trap Location", flags: 0x00000004, tval: TV_STAFF, sprite: '_', p1: 0, cost: 350, sval: 2, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 10 },
+        296 => ItemTemplate { id: 296, name: "Treasure Location", flags: 0x00000008, tval: TV_STAFF, sprite: '_', p1: 0, cost: 200, sval: 3, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 5 },
+        297 => ItemTemplate { id: 297, name: "Object Location", flags: 0x00000010, tval: TV_STAFF, sprite: '_', p1: 0, cost: 200, sval: 4, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 5 },
+        298 => ItemTemplate { id: 298, name: "Teleportation", flags: 0x00000020, tval: TV_STAFF, sprite: '_', p1: 0, cost: 800, sval: 5, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 20 },
+        299 => ItemTemplate { id: 299, name: "Earthquakes", flags: 0x00000040, tval: TV_STAFF, sprite: '_', p1: 0, cost: 350, sval: 6, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 40 },
+        300 => ItemTemplate { id: 300, name: "Summoning", flags: 0x00000080, tval: TV_STAFF, sprite: '_', p1: 0, cost: 0, sval: 7, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 10 },
+        301 => ItemTemplate { id: 301, name: "Summoning", flags: 0x00000080, tval: TV_STAFF, sprite: '_', p1: 0, cost: 0, sval: 7, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 50 },
+        302 => ItemTemplate { id: 302, name: "*Destruction*", flags: 0x00000200, tval: TV_STAFF, sprite: '_', p1: 0, cost: 2500, sval: 8, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 50 },
+        303 => ItemTemplate { id: 303, name: "Starlight", flags: 0x00000400, tval: TV_STAFF, sprite: '_', p1: 0, cost: 400, sval: 9, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 20 },
+        304 => ItemTemplate { id: 304, name: "Haste Monsters", flags: 0x00000800, tval: TV_STAFF, sprite: '_', p1: 0, cost: 0, sval: 10, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 10 },
+        305 => ItemTemplate { id: 305, name: "Slow Monsters", flags: 0x00001000, tval: TV_STAFF, sprite: '_', p1: 0, cost: 800, sval: 11, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 10 },
+        306 => ItemTemplate { id: 306, name: "Sleep Monsters", flags: 0x00002000, tval: TV_STAFF, sprite: '_', p1: 0, cost: 700, sval: 12, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 10 },
+        307 => ItemTemplate { id: 307, name: "Cure Light Wounds", flags: 0x00004000, tval: TV_STAFF, sprite: '_', p1: 0, cost: 200, sval: 13, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 5 },
+        308 => ItemTemplate { id: 308, name: "Detect Invisible", flags: 0x00008000, tval: TV_STAFF, sprite: '_', p1: 0, cost: 200, sval: 14, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 5 },
+        309 => ItemTemplate { id: 309, name: "Speed", flags: 0x00010000, tval: TV_STAFF, sprite: '_', p1: 0, cost: 1000, sval: 15, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 40 },
+        310 => ItemTemplate { id: 310, name: "Slowness", flags: 0x00020000, tval: TV_STAFF, sprite: '_', p1: 0, cost: 0, sval: 16, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 40 },
+        311 => ItemTemplate { id: 311, name: "Mass Polymorph", flags: 0x00040000, tval: TV_STAFF, sprite: '_', p1: 0, cost: 750, sval: 17, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 46 },
+        312 => ItemTemplate { id: 312, name: "Remove Curse", flags: 0x00080000, tval: TV_STAFF, sprite: '_', p1: 0, cost: 500, sval: 18, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 47 },
+        313 => ItemTemplate { id: 313, name: "Detect Evil", flags: 0x00100000, tval: TV_STAFF, sprite: '_', p1: 0, cost: 350, sval: 19, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 20 },
+        314 => ItemTemplate { id: 314, name: "Curing", flags: 0x00200000, tval: TV_STAFF, sprite: '_', p1: 0, cost: 1000, sval: 20, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 25 },
+        315 => ItemTemplate { id: 315, name: "Dispel Evil", flags: 0x00400000, tval: TV_STAFF, sprite: '_', p1: 0, cost: 1200, sval: 21, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 49 },
+        316 => ItemTemplate { id: 316, name: "Darkness", flags: 0x01000000, tval: TV_STAFF, sprite: '_', p1: 0, cost: 0, sval: 22, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 50 },
+        317 => ItemTemplate { id: 317, name: "Darkness", flags: 0x01000000, tval: TV_STAFF, sprite: '_', p1: 0, cost: 0, sval: 22, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 5 },
+        318 => ItemTemplate { id: 318, name: "[Beginners-Magick]", flags: 0x0000007F, tval: TV_MAGIC_BOOK, sprite: '?', p1: 0, cost: 25, sval: 64, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        319 => ItemTemplate { id: 319, name: "[Magick I]", flags: 0x0000FF80, tval: TV_MAGIC_BOOK, sprite: '?', p1: 0, cost: 100, sval: 65, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        320 => ItemTemplate { id: 320, name: "[Magick II]", flags: 0x00FF0000, tval: TV_MAGIC_BOOK, sprite: '?', p1: 0, cost: 400, sval: 66, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        321 => ItemTemplate { id: 321, name: "[The Mages' Guide to Power]", flags: 0x7F000000, tval: TV_MAGIC_BOOK, sprite: '?', p1: 0, cost: 800, sval: 67, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        322 => ItemTemplate { id: 322, name: "[Beginners Handbook]", flags: 0x000000FF, tval: TV_PRAYER_BOOK, sprite: '?', p1: 0, cost: 25, sval: 64, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        323 => ItemTemplate { id: 323, name: "[Words of Wisdom]", flags: 0x0000FF00, tval: TV_PRAYER_BOOK, sprite: '?', p1: 0, cost: 100, sval: 65, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        324 => ItemTemplate { id: 324, name: "[Chants and Blessings]", flags: 0x01FF0000, tval: TV_PRAYER_BOOK, sprite: '?', p1: 0, cost: 400, sval: 66, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        325 => ItemTemplate { id: 325, name: "[Exorcisms and Dispellings]", flags: 0x7E000000, tval: TV_PRAYER_BOOK, sprite: '?', p1: 0, cost: 800, sval: 67, count: 1, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 40 },
+        326 => ItemTemplate { id: 326, name: "& Small Wooden Chest", flags: 0x13800000, tval: TV_CHEST, sprite: '&', p1: 0, cost: 20, sval: 1, count: 1, weight: 250, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 3 }, level: 7 },
+        327 => ItemTemplate { id: 327, name: "& Large Wooden Chest", flags: 0x17800000, tval: TV_CHEST, sprite: '&', p1: 0, cost: 60, sval: 4, count: 1, weight: 500, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 5 }, level: 15 },
+        328 => ItemTemplate { id: 328, name: "& Small Iron Chest", flags: 0x17800000, tval: TV_CHEST, sprite: '&', p1: 0, cost: 100, sval: 7, count: 1, weight: 500, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 4 }, level: 25 },
+        329 => ItemTemplate { id: 329, name: "& Large Iron Chest", flags: 0x23800000, tval: TV_CHEST, sprite: '&', p1: 0, cost: 150, sval: 10, count: 1, weight: 1000, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 6 }, level: 35 },
+        330 => ItemTemplate { id: 330, name: "& Small Steel Chest", flags: 0x1B800000, tval: TV_CHEST, sprite: '&', p1: 0, cost: 200, sval: 13, count: 1, weight: 500, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 4 }, level: 45 },
+        331 => ItemTemplate { id: 331, name: "& Large Steel Chest", flags: 0x33800000, tval: TV_CHEST, sprite: '&', p1: 0, cost: 250, sval: 16, count: 1, weight: 1000, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 6 }, level: 50 },
+        332 => ItemTemplate { id: 332, name: "& Rat Skeleton", flags: 0x00000000, tval: TV_MISC, sprite: 's', p1: 0, cost: 0, sval: 1, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        333 => ItemTemplate { id: 333, name: "& Giant Centipede Skeleton", flags: 0x00000000, tval: TV_MISC, sprite: 's', p1: 0, cost: 0, sval: 2, count: 1, weight: 25, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        334 => ItemTemplate { id: 334, name: "some Filthy Rags", flags: 0x00000000, tval: TV_SOFT_ARMOR, sprite: '~', p1: 0, cost: 0, sval: 63, count: 1, weight: 20, to_hit: 0, to_damage: 0, ac: 1, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        335 => ItemTemplate { id: 335, name: "& empty bottle", flags: 0x00000000, tval: TV_MISC, sprite: '!', p1: 0, cost: 0, sval: 4, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        336 => ItemTemplate { id: 336, name: "some shards of pottery", flags: 0x00000000, tval: TV_MISC, sprite: '~', p1: 0, cost: 0, sval: 5, count: 1, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        337 => ItemTemplate { id: 337, name: "& Human Skeleton", flags: 0x00000000, tval: TV_MISC, sprite: 's', p1: 0, cost: 0, sval: 7, count: 1, weight: 60, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        338 => ItemTemplate { id: 338, name: "& Dwarf Skeleton", flags: 0x00000000, tval: TV_MISC, sprite: 's', p1: 0, cost: 0, sval: 8, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        339 => ItemTemplate { id: 339, name: "& Elf Skeleton", flags: 0x00000000, tval: TV_MISC, sprite: 's', p1: 0, cost: 0, sval: 9, count: 1, weight: 40, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        340 => ItemTemplate { id: 340, name: "& Gnome Skeleton", flags: 0x00000000, tval: TV_MISC, sprite: 's', p1: 0, cost: 0, sval: 10, count: 1, weight: 25, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        341 => ItemTemplate { id: 341, name: "& broken set of teeth", flags: 0x00000000, tval: TV_MISC, sprite: 's', p1: 0, cost: 0, sval: 11, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        342 => ItemTemplate { id: 342, name: "& large broken bone", flags: 0x00000000, tval: TV_MISC, sprite: 's', p1: 0, cost: 0, sval: 12, count: 1, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        343 => ItemTemplate { id: 343, name: "& broken stick", flags: 0x00000000, tval: TV_MISC, sprite: '~', p1: 0, cost: 0, sval: 13, count: 1, weight: 3, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        344 => ItemTemplate { id: 344, name: "& Ration~ of Food", flags: 0x00000000, tval: TV_FOOD, sprite: ',', p1: 5000, cost: 3, sval: 90, count: 5, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        345 => ItemTemplate { id: 345, name: "& Hard Biscuit~", flags: 0x00000000, tval: TV_FOOD, sprite: ',', p1: 500, cost: 1, sval: 93, count: 5, weight: 2, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        346 => ItemTemplate { id: 346, name: "& Strip~ of Beef Jerky", flags: 0x00000000, tval: TV_FOOD, sprite: ',', p1: 1750, cost: 2, sval: 94, count: 5, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        347 => ItemTemplate { id: 347, name: "& Pint~ of Fine Ale", flags: 0x00000000, tval: TV_FOOD, sprite: ',', p1: 500, cost: 1, sval: 95, count: 3, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        348 => ItemTemplate { id: 348, name: "& Pint~ of Fine Wine", flags: 0x00000000, tval: TV_FOOD, sprite: ',', p1: 400, cost: 2, sval: 96, count: 1, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        349 => ItemTemplate { id: 349, name: "& Pick", flags: 0x20000000, tval: TV_DIGGING, sprite: '\\', p1: 1, cost: 50, sval: 1, count: 1, weight: 150, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 3 }, level: 0 },
+        350 => ItemTemplate { id: 350, name: "& Shovel", flags: 0x20000000, tval: TV_DIGGING, sprite: '\\', p1: 0, cost: 15, sval: 4, count: 1, weight: 60, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 2 }, level: 0 },
+        351 => ItemTemplate { id: 351, name: "Identify", flags: 0x00000008, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 50, sval: 67, count: 2, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        352 => ItemTemplate { id: 352, name: "Light", flags: 0x00000020, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 15, sval: 69, count: 3, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        353 => ItemTemplate { id: 353, name: "Phase Door", flags: 0x00000080, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 15, sval: 71, count: 2, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        354 => ItemTemplate { id: 354, name: "Magic Mapping", flags: 0x00000800, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 40, sval: 75, count: 2, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        355 => ItemTemplate { id: 355, name: "Treasure Detection", flags: 0x00004000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 15, sval: 78, count: 2, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        356 => ItemTemplate { id: 356, name: "Object Detection", flags: 0x00008000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 15, sval: 79, count: 2, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        357 => ItemTemplate { id: 357, name: "Detect Invisible", flags: 0x00080000, tval: TV_SCROLL1, sprite: '?', p1: 0, cost: 15, sval: 83, count: 2, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        358 => ItemTemplate { id: 358, name: "Blessing", flags: 0x00000020, tval: TV_SCROLL2, sprite: '?', p1: 0, cost: 15, sval: 99, count: 2, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        359 => ItemTemplate { id: 359, name: "Word-of-Recall", flags: 0x00000100, tval: TV_SCROLL2, sprite: '?', p1: 0, cost: 150, sval: 102, count: 3, weight: 5, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        360 => ItemTemplate { id: 360, name: "Cure Light Wounds", flags: 0x10001000, tval: TV_POTION1, sprite: '!', p1: 50, cost: 15, sval: 79, count: 2, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        361 => ItemTemplate { id: 361, name: "Heroism", flags: 0x00000010, tval: TV_POTION2, sprite: '!', p1: 0, cost: 35, sval: 98, count: 2, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        362 => ItemTemplate { id: 362, name: "Boldness", flags: 0x00000040, tval: TV_POTION2, sprite: '!', p1: 0, cost: 10, sval: 100, count: 2, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        363 => ItemTemplate { id: 363, name: "Slow Poison", flags: 0x00000800, tval: TV_POTION2, sprite: '!', p1: 0, cost: 25, sval: 105, count: 2, weight: 4, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        364 => ItemTemplate { id: 364, name: "& Brass Lantern~", flags: 0x00000000, tval: TV_LIGHT, sprite: '~', p1: 7500, cost: 35, sval: 0, count: 1, weight: 50, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        365 => ItemTemplate { id: 365, name: "& Wooden Torch~", flags: 0x00000000, tval: TV_LIGHT, sprite: '~', p1: 4000, cost: 2, sval: 192, count: 5, weight: 30, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        366 => ItemTemplate { id: 366, name: "& Flask~ of Oil", flags: 0x00040000, tval: TV_FLASK, sprite: '!', p1: 7500, cost: 3, sval: 64, count: 5, weight: 10, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 6 }, level: 1 },
+        367 => ItemTemplate { id: 367, name: "& open door", flags: 0x00000000, tval: TV_OPEN_DOOR, sprite: '\'', p1: 0, cost: 0, sval: 1, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        368 => ItemTemplate { id: 368, name: "& closed door", flags: 0x00000000, tval: TV_CLOSED_DOOR, sprite: '+', p1: 0, cost: 0, sval: 19, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        369 => ItemTemplate { id: 369, name: "& secret door", flags: 0x00000000, tval: TV_SECRET_DOOR, sprite: '#', p1: 0, cost: 0, sval: 19, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        370 => ItemTemplate { id: 370, name: "an up staircase", flags: 0x00000000, tval: TV_UP_STAIR, sprite: '<', p1: 0, cost: 0, sval: 1, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        371 => ItemTemplate { id: 371, name: "a down staircase", flags: 0x00000000, tval: TV_DOWN_STAIR, sprite: '>', p1: 0, cost: 0, sval: 1, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 0 },
+        372 => ItemTemplate { id: 372, name: "General Store", flags: 0x00000000, tval: TV_STORE_DOOR, sprite: '1', p1: 0, cost: 0, sval: 101, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        373 => ItemTemplate { id: 373, name: "Armory", flags: 0x00000000, tval: TV_STORE_DOOR, sprite: '2', p1: 0, cost: 0, sval: 102, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        374 => ItemTemplate { id: 374, name: "Weapon Smiths", flags: 0x00000000, tval: TV_STORE_DOOR, sprite: '3', p1: 0, cost: 0, sval: 103, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        375 => ItemTemplate { id: 375, name: "Temple", flags: 0x00000000, tval: TV_STORE_DOOR, sprite: '4', p1: 0, cost: 0, sval: 104, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        376 => ItemTemplate { id: 376, name: "Alchemy Shop", flags: 0x00000000, tval: TV_STORE_DOOR, sprite: '5', p1: 0, cost: 0, sval: 105, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        377 => ItemTemplate { id: 377, name: "Magic Shop", flags: 0x00000000, tval: TV_STORE_DOOR, sprite: '6', p1: 0, cost: 0, sval: 106, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        378 => ItemTemplate { id: 378, name: "an open pit", flags: 0x00000000, tval: TV_VIS_TRAP, sprite: ' ', p1: 1, cost: 0, sval: 1, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 6 }, level: 50 },
+        379 => ItemTemplate { id: 379, name: "an arrow trap", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 3, cost: 0, sval: 2, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 8 }, level: 90 },
+        380 => ItemTemplate { id: 380, name: "a covered pit", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 2, cost: 0, sval: 3, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 6 }, level: 60 },
+        381 => ItemTemplate { id: 381, name: "a trap door", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 5, cost: 0, sval: 4, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 8 }, level: 75 },
+        382 => ItemTemplate { id: 382, name: "a gas trap", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 3, cost: 0, sval: 5, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 95 },
+        383 => ItemTemplate { id: 383, name: "a loose rock", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: ';', p1: 0, cost: 0, sval: 6, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 10 },
+        384 => ItemTemplate { id: 384, name: "a dart trap", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 5, cost: 0, sval: 7, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 110 },
+        385 => ItemTemplate { id: 385, name: "a strange rune", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 5, cost: 0, sval: 8, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 90 },
+        386 => ItemTemplate { id: 386, name: "some loose rock", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 5, cost: 0, sval: 9, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 6 }, level: 90 },
+        387 => ItemTemplate { id: 387, name: "a gas trap", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 10, cost: 0, sval: 10, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 105 },
+        388 => ItemTemplate { id: 388, name: "a strange rune", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 5, cost: 0, sval: 11, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 90 },
+        389 => ItemTemplate { id: 389, name: "a blackened spot", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 10, cost: 0, sval: 12, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 4, sides: 6 }, level: 110 },
+        390 => ItemTemplate { id: 390, name: "some corroded rock", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 10, cost: 0, sval: 13, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 4, sides: 6 }, level: 110 },
+        391 => ItemTemplate { id: 391, name: "a gas trap", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 5, cost: 0, sval: 14, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 2, sides: 6 }, level: 105 },
+        392 => ItemTemplate { id: 392, name: "a gas trap", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 5, cost: 0, sval: 15, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 4 }, level: 110 },
+        393 => ItemTemplate { id: 393, name: "a gas trap", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 5, cost: 0, sval: 16, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 8 }, level: 105 },
+        394 => ItemTemplate { id: 394, name: "a dart trap", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 5, cost: 0, sval: 17, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 8 }, level: 110 },
+        395 => ItemTemplate { id: 395, name: "a dart trap", flags: 0x00000000, tval: TV_INVIS_TRAP, sprite: '^', p1: 5, cost: 0, sval: 18, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 8 }, level: 110 },
+        396 => ItemTemplate { id: 396, name: "some rubble", flags: 0x00000000, tval: TV_RUBBLE, sprite: ':', p1: 0, cost: 0, sval: 1, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        397 => ItemTemplate { id: 397, name: "& Pint~ of Fine Grade Mush", flags: 0x00000000, tval: TV_FOOD, sprite: ',', p1: 1500, cost: 1, sval: 97, count: 1, weight: 1, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 1, sides: 1 }, level: 1 },
+        398 => ItemTemplate { id: 398, name: "a strange rune", flags: 0x00000000, tval: TV_VIS_TRAP, sprite: '^', p1: 0, cost: 0, sval: 99, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 10 },
+        399 => ItemTemplate { id: 399, name: "copper", flags: 0x00000000, tval: TV_GOLD, sprite: '$', p1: 0, cost: 3, sval: 1, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        400 => ItemTemplate { id: 400, name: "copper", flags: 0x00000000, tval: TV_GOLD, sprite: '$', p1: 0, cost: 4, sval: 2, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        401 => ItemTemplate { id: 401, name: "copper", flags: 0x00000000, tval: TV_GOLD, sprite: '$', p1: 0, cost: 5, sval: 3, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        402 => ItemTemplate { id: 402, name: "silver", flags: 0x00000000, tval: TV_GOLD, sprite: '$', p1: 0, cost: 6, sval: 4, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        403 => ItemTemplate { id: 403, name: "silver", flags: 0x00000000, tval: TV_GOLD, sprite: '$', p1: 0, cost: 7, sval: 5, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        404 => ItemTemplate { id: 404, name: "silver", flags: 0x00000000, tval: TV_GOLD, sprite: '$', p1: 0, cost: 8, sval: 6, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        405 => ItemTemplate { id: 405, name: "garnets", flags: 0x00000000, tval: TV_GOLD, sprite: '*', p1: 0, cost: 9, sval: 7, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        406 => ItemTemplate { id: 406, name: "garnets", flags: 0x00000000, tval: TV_GOLD, sprite: '*', p1: 0, cost: 10, sval: 8, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        407 => ItemTemplate { id: 407, name: "gold", flags: 0x00000000, tval: TV_GOLD, sprite: '$', p1: 0, cost: 12, sval: 9, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        408 => ItemTemplate { id: 408, name: "gold", flags: 0x00000000, tval: TV_GOLD, sprite: '$', p1: 0, cost: 14, sval: 10, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        409 => ItemTemplate { id: 409, name: "gold", flags: 0x00000000, tval: TV_GOLD, sprite: '$', p1: 0, cost: 16, sval: 11, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        410 => ItemTemplate { id: 410, name: "opals", flags: 0x00000000, tval: TV_GOLD, sprite: '*', p1: 0, cost: 18, sval: 12, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        411 => ItemTemplate { id: 411, name: "sapphires", flags: 0x00000000, tval: TV_GOLD, sprite: '*', p1: 0, cost: 20, sval: 13, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        412 => ItemTemplate { id: 412, name: "gold", flags: 0x00000000, tval: TV_GOLD, sprite: '$', p1: 0, cost: 24, sval: 14, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        413 => ItemTemplate { id: 413, name: "rubies", flags: 0x00000000, tval: TV_GOLD, sprite: '*', p1: 0, cost: 28, sval: 15, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        414 => ItemTemplate { id: 414, name: "diamonds", flags: 0x00000000, tval: TV_GOLD, sprite: '*', p1: 0, cost: 32, sval: 16, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        415 => ItemTemplate { id: 415, name: "emeralds", flags: 0x00000000, tval: TV_GOLD, sprite: '*', p1: 0, cost: 40, sval: 17, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        416 => ItemTemplate { id: 416, name: "mithril", flags: 0x00000000, tval: TV_GOLD, sprite: '$', p1: 0, cost: 80, sval: 18, count: 1, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 1 },
+        417 => ItemTemplate { id: 417, name: "nothing", flags: 0x00000000, tval: TV_NOTHING, sprite: ' ', p1: 0, cost: 0, sval: 64, count: 0, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        418 => ItemTemplate { id: 418, name: "& ruined chest", flags: 0x00000000, tval: TV_CHEST, sprite: '&', p1: 0, cost: 0, sval: 0, count: 1, weight: 250, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        419 => ItemTemplate { id: 419, name: "", flags: 0x00000000, tval: TV_NOTHING, sprite: ' ', p1: 0, cost: 0, sval: 0, count: 0, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+        _ => ItemTemplate { id: 0, name: "", flags: 0x00000000, tval: TV_NOTHING, sprite: ' ', p1: 0, cost: 0, sval: 0, count: 0, weight: 0, to_hit: 0, to_damage: 0, ac: 0, to_ac: 0, damage: Dice { count: 0, sides: 0 }, level: 0 },
+    }
+}
+
+/// Number of rows in UMoria's `game_objects[]` (`MAX_OBJECTS_IN_GAME`).
+pub fn item_template_count() -> u64 { MAX_OBJECTS_IN_GAME }
+
+// ------------------------------------------------------------------ stores
+
+/// Buying and selling adjustments by owner race (rows) and player race (columns).
+priv const DT_RACE_GOLD_ADJUSTMENTS: [[u8; 8]; 8] = [
+    [100, 105, 105, 110, 113, 115, 120, 125],
+    [110, 100, 100, 105, 110, 120, 125, 130],
+    [110, 105, 100, 105, 110, 120, 125, 130],
+    [115, 110, 105,  95, 105, 110, 115, 130],
+    [115, 115, 110, 105,  95, 110, 115, 130],
+    [115, 120, 120, 110, 110,  95, 125, 135],
+    [115, 120, 125, 115, 115, 130, 110, 115],
+    [110, 115, 115, 110, 110, 130, 110, 110],
+]
+
+/// `game_objects[]` indexes of objects each store may stock (`store_choices`).
+priv const DT_STORE_CHOICES: [[u16; 26]; 6] = [
+    // General Store
+    [
+        366, 365, 364,  84,  84, 365, 123, 366, 365, 350, 349, 348, 347,
+        346, 346, 345, 345, 345, 344, 344, 344, 344, 344, 344, 344, 344,
+    ],
+    // Armory
+    [
+         94,  95,  96, 109, 103, 104, 105, 106, 110, 111, 112, 114, 116,
+        124, 125, 126, 127, 129, 103, 104, 124, 125,  91,  92,  95,  96,
+    ],
+    // Weapon Smiths
+    [
+         29,  30,  34,  37,  45,  49,  57,  58,  59,  65,  67,  68,  73,
+         74,  75,  77,  79,  80,  81,  83,  29,  30,  80,  83,  80,  83,
+    ],
+    // Temple
+    [
+        322, 323, 324, 325, 180, 180, 233, 237, 240, 241, 361, 362,  57,
+         58,  59, 260, 358, 359, 265, 237, 237, 240, 240, 241, 323, 359,
+    ],
+    // Alchemy Shop
+    [
+        173, 174, 175, 351, 351, 352, 353, 354, 355, 356, 357, 206, 227,
+        230, 236, 252, 253, 352, 353, 354, 355, 356, 359, 363, 359, 359,
+    ],
+    // Magic Shop
+    [
+        318, 141, 142, 153, 164, 167, 168, 140, 319, 320, 320, 321, 269,
+        270, 282, 286, 287, 292, 293, 294, 295, 308, 269, 290, 319, 282,
+    ],
+]
+
+/// One of UMoria's 18 store owners (`store_owners[]`, data_store_owners.cpp).
+pub fn get_store_owner(id: u8) -> StoreOwnerDef {
+    match id {
+        0 => StoreOwnerDef { name: "Erick the Honest       (Human)      General Store", max_cost: 250, max_inflate: 175, min_inflate: 108, haggles_per: 4, race: 0, max_insults: 12 },
+        1 => StoreOwnerDef { name: "Mauglin the Grumpy     (Dwarf)      Armory", max_cost: 32000, max_inflate: 200, min_inflate: 112, haggles_per: 4, race: 5, max_insults: 5 },
+        2 => StoreOwnerDef { name: "Arndal Beast-Slayer    (Half-Elf)   Weaponsmith", max_cost: 10000, max_inflate: 185, min_inflate: 110, haggles_per: 5, race: 1, max_insults: 8 },
+        3 => StoreOwnerDef { name: "Hardblow the Humble    (Human)      Temple", max_cost: 3500, max_inflate: 175, min_inflate: 109, haggles_per: 6, race: 0, max_insults: 15 },
+        4 => StoreOwnerDef { name: "Ga-nat the Greedy      (Gnome)      Alchemist", max_cost: 12000, max_inflate: 220, min_inflate: 115, haggles_per: 4, race: 4, max_insults: 9 },
+        5 => StoreOwnerDef { name: "Valeria Starshine      (Elf)        Magic Shop", max_cost: 32000, max_inflate: 175, min_inflate: 110, haggles_per: 5, race: 2, max_insults: 11 },
+        6 => StoreOwnerDef { name: "Andy the Friendly      (Halfling)   General Store", max_cost: 200, max_inflate: 170, min_inflate: 108, haggles_per: 5, race: 3, max_insults: 15 },
+        7 => StoreOwnerDef { name: "Darg-Low the Grim      (Human)      Armory", max_cost: 10000, max_inflate: 190, min_inflate: 111, haggles_per: 4, race: 0, max_insults: 9 },
+        8 => StoreOwnerDef { name: "Oglign Dragon-Slayer   (Dwarf)      Weaponsmith", max_cost: 32000, max_inflate: 195, min_inflate: 112, haggles_per: 4, race: 5, max_insults: 8 },
+        9 => StoreOwnerDef { name: "Gunnar the Paladin     (Human)      Temple", max_cost: 5000, max_inflate: 185, min_inflate: 110, haggles_per: 5, race: 0, max_insults: 23 },
+        10 => StoreOwnerDef { name: "Mauser the Chemist     (Half-Elf)   Alchemist", max_cost: 10000, max_inflate: 190, min_inflate: 111, haggles_per: 5, race: 1, max_insults: 8 },
+        11 => StoreOwnerDef { name: "Gopher the Great!      (Gnome)      Magic Shop", max_cost: 20000, max_inflate: 215, min_inflate: 113, haggles_per: 6, race: 4, max_insults: 10 },
+        12 => StoreOwnerDef { name: "Lyar-el the Comely     (Elf)        General Store", max_cost: 300, max_inflate: 165, min_inflate: 107, haggles_per: 6, race: 2, max_insults: 18 },
+        13 => StoreOwnerDef { name: "Mauglim the Horrible   (Half-Orc)   Armory", max_cost: 3000, max_inflate: 200, min_inflate: 113, haggles_per: 5, race: 6, max_insults: 9 },
+        14 => StoreOwnerDef { name: "Ithyl-Mak the Beastly  (Half-Troll) Weaponsmith", max_cost: 3000, max_inflate: 210, min_inflate: 115, haggles_per: 6, race: 7, max_insults: 8 },
+        15 => StoreOwnerDef { name: "Delilah the Pure       (Half-Elf)   Temple", max_cost: 25000, max_inflate: 180, min_inflate: 107, haggles_per: 6, race: 1, max_insults: 20 },
+        16 => StoreOwnerDef { name: "Wizzle the Chaotic     (Halfling)   Alchemist", max_cost: 10000, max_inflate: 190, min_inflate: 110, haggles_per: 6, race: 3, max_insults: 8 },
+        17 => StoreOwnerDef { name: "Inglorian the Mage     (Human?)     Magic Shop", max_cost: 32000, max_inflate: 200, min_inflate: 110, haggles_per: 7, race: 0, max_insults: 10 },
+        _ => StoreOwnerDef { name: "", max_cost: 0, max_inflate: 0, min_inflate: 0, haggles_per: 0, race: 0, max_insults: 0 },
+    }
+}
+
+/// Display name of store `store_id`, from its store-door row (`game_objects[372..378]`).
+pub fn store_name(store_id: u8) -> str {
+    match store_id {
+        0 => "General Store",
+        1 => "Armory",
+        2 => "Weapon Smiths",
+        3 => "Temple",
+        4 => "Alchemy Shop",
+        5 => "Magic Shop",
+        _ => "",
+    }
+}
+
+/// `store_choices[store_id][idx]`: template id of the `idx`-th item a store may stock.
+pub fn store_choice_item_id(store_id: u8, idx: u64) -> u16 {
+    if store_id.to_u64() >= MAX_STORES || idx >= 26 { return 0 }
+    DT_STORE_CHOICES[store_id.to_u64()][idx]
+}
+
+/// `race_gold_adjustments[owner_race][player_race]`, a percentage price multiplier.
+pub fn race_gold_adj(owner_race: u8, player_race: u8) -> i32 {
+    if owner_race >= 8 || player_race >= 8 { return 100 }
+    DT_RACE_GOLD_ADJUSTMENTS[owner_race.to_u64()][player_race.to_u64()].to_i32()
+}
+
+
+// ------------------------------------------------------- magic item creation
+//
+// Everything below ports UMoria's random item generation: itemGetRandomObjectId()
+// (game_objects.cpp), magicTreasureMagicalAbility() and its helpers (treasure.cpp),
+// dungeonPlaceGold() (dungeon.cpp) and dungeonSetTrap() (dungeon.cpp).
+
+priv fn dt_add_to_hit(mut item: Item, delta: i32) {
+    item.to_hit = (item.to_hit.to_i32() + delta).to_i16()
+}
+
+priv fn dt_add_to_damage(mut item: Item, delta: i32) {
+    item.to_damage = (item.to_damage.to_i32() + delta).to_i16()
+}
+
+priv fn dt_add_to_ac(mut item: Item, delta: i32) {
+    item.to_ac = (item.to_ac.to_i32() + delta).to_i16()
+}
+
+/// A cursed item is flagged `TR_CURSED` and carries `Item.cursed`.
+priv fn dt_mark_cursed(mut item: Item) {
+    item.flags |= ITF_CURSED
+    item.cursed = true
+}
+
+/// UMoria's `magicShouldBeEnchanted()`: 1-in-100 roll against `chance`.
+priv fn magic_should_be_enchanted(mut rng: Rng, chance: i32) -> bool {
+    rng.random_number(100) <= chance
+}
+
+/// UMoria's `magicEnchantmentBonus()`: an enchantment whose spread grows with depth.
+priv fn magic_enchantment_bonus(mut rng: Rng, base: i32, max_standard: i32, level: i32) -> i32 {
+    let stand_deviation = (DT_LEVEL_STD_OBJECT_ADJUST * level / 100) + DT_LEVEL_MIN_OBJECT_STD
+    if stand_deviation > max_standard || level > max_standard {
+        stand_deviation = max_standard
+    }
+    let roll = rng.normal_dist(0, stand_deviation)
+    let abs_distribution = if roll < 0 { -roll } else { roll }
+    let bonus = (abs_distribution / 10) + base
+    if bonus < base { base } else { bonus }
+}
+
+/// UMoria's `itemGetRandomObjectId(level, false)`: index into `DT_SORTED_OBJECTS`.
+priv fn dt_item_get_random_object_id(mut rng: Rng, level: i32) -> u16 {
+    let lvl = level
+    if lvl < 0 { lvl = 0 }
+    if lvl == 0 {
+        return (rng.random_number(DT_TREASURE_LEVELS[0].to_i32()) - 1).to_u16()
+    }
+    if lvl >= DT_TREASURE_MAX_LEVELS {
+        lvl = DT_TREASURE_MAX_LEVELS
+    } else if rng.random_number(DT_TREASURE_CHANCE_OF_GREAT_ITEM) == 1 {
+        // A great item may be drawn from a deeper level.
+        let divisor = rng.random_number(DT_TREASURE_MAX_LEVELS)
+        lvl = (lvl * DT_TREASURE_MAX_LEVELS) / divisor + 1
+        if lvl > DT_TREASURE_MAX_LEVELS { lvl = DT_TREASURE_MAX_LEVELS }
+    }
+
+    let count = DT_TREASURE_LEVELS[lvl.to_u64()].to_i32()
+    if rng.random_number(2) == 1 {
+        return (rng.random_number(count) - 1).to_u16()
+    }
+
+    // Choose three objects, pick the deepest one, then redraw within its level.
+    let object_id = rng.random_number(count) - 1
+    let j = rng.random_number(count) - 1
+    if object_id < j { object_id = j }
+    let j = rng.random_number(count) - 1
+    if object_id < j { object_id = j }
+
+    let found_level = DT_OBJECT_LEVELS[DT_SORTED_OBJECTS[object_id.to_u64()].to_u64()].to_i32()
+    if found_level == 0 {
+        (rng.random_number(DT_TREASURE_LEVELS[0].to_i32()) - 1).to_u16()
+    } else {
+        let lo = DT_TREASURE_LEVELS[(found_level - 1).to_u64()].to_i32()
+        let hi = DT_TREASURE_LEVELS[found_level.to_u64()].to_i32()
+        (rng.random_number(hi - lo) - 1 + lo).to_u16()
+    }
+}
+
+priv fn magical_armor(mut rng: Rng, mut item: Item, special: i32, level: i32) {
+    dt_add_to_ac(mut item, magic_enchantment_bonus(mut rng, 1, 30, level))
+    if !magic_should_be_enchanted(mut rng, special) { return }
+    let roll = rng.random_number(9)
+    match roll {
+        1 => {
+            item.flags |= ITF_RES_LIGHT | ITF_RES_COLD | ITF_RES_ACID | ITF_RES_FIRE
+            item.special_name_id = ITSN_R
+            dt_add_to_ac(mut item, 5)
+            item.cost += 2500
+        }
+        2 => {
+            item.flags |= ITF_RES_ACID
+            item.special_name_id = ITSN_RA
+            item.cost += 1000
+        }
+        3 => {
+            item.flags |= ITF_RES_FIRE
+            item.special_name_id = ITSN_RF
+            item.cost += 600
+        }
+        4 => {
+            item.flags |= ITF_RES_FIRE
+            item.special_name_id = ITSN_RF
+            item.cost += 600
+        }
+        5 => {
+            item.flags |= ITF_RES_COLD
+            item.special_name_id = ITSN_RC
+            item.cost += 600
+        }
+        6 => {
+            item.flags |= ITF_RES_COLD
+            item.special_name_id = ITSN_RC
+            item.cost += 600
+        }
+        7 => {
+            item.flags |= ITF_RES_LIGHT
+            item.special_name_id = ITSN_RL
+            item.cost += 500
+        }
+        8 => {
+            item.flags |= ITF_RES_LIGHT
+            item.special_name_id = ITSN_RL
+            item.cost += 500
+        }
+        9 => {
+            item.flags |= ITF_RES_LIGHT
+            item.special_name_id = ITSN_RL
+            item.cost += 500
+        }
+        _ => {}
+    }
+}
+
+priv fn cursed_armor(mut rng: Rng, mut item: Item, level: i32) {
+    dt_add_to_ac(mut item, -magic_enchantment_bonus(mut rng, 1, 40, level))
+    item.cost = 0
+    dt_mark_cursed(mut item)
+}
+
+priv fn magical_sword(mut rng: Rng, mut item: Item, special: i32, level: i32) {
+    dt_add_to_hit(mut item, magic_enchantment_bonus(mut rng, 0, 40, level))
+
+    // Magical damage bonus is proportional to the weapon's base damage.
+    let damage_bonus = item.damage.count.to_i32() * item.damage.sides.to_i32()
+    dt_add_to_damage(mut item, magic_enchantment_bonus(mut rng, 0, 4 * damage_bonus, damage_bonus * level / 10))
+
+    // Weapons are less common than before treasure distribution changed, so
+    // the ego chance is boosted by 3/2.
+    if !magic_should_be_enchanted(mut rng, 3 * special / 2) { return }
+    let roll = rng.random_number(16)
+    match roll {
+        1 => {
+            // Holy Avenger
+            item.flags |= ITF_SEE_INVIS | ITF_SUST_STAT | ITF_SLAY_UNDEAD | ITF_SLAY_EVIL | ITF_STR
+            dt_add_to_hit(mut item, 5)
+            dt_add_to_damage(mut item, 5)
+            dt_add_to_ac(mut item, rng.random_number(4))
+            // p1 holds the strength increase and the sustain-stat mask.
+            item.p1 = rng.random_number(4)
+            item.special_name_id = ITSN_HA
+            item.cost += item.p1 * 500
+            item.cost += 10000
+        }
+        2 => {
+            // Defender
+            item.flags |= ITF_FFALL | ITF_RES_LIGHT | ITF_SEE_INVIS | ITF_FREE_ACT | ITF_RES_COLD | ITF_RES_ACID | ITF_RES_FIRE | ITF_REGEN | ITF_STEALTH
+            dt_add_to_hit(mut item, 3)
+            dt_add_to_damage(mut item, 3)
+            dt_add_to_ac(mut item, 5 + rng.random_number(5))
+            item.special_name_id = ITSN_DF
+            // p1 holds the stealth bonus.
+            item.p1 = rng.random_number(3)
+            item.cost += item.p1 * 500
+            item.cost += 7500
+        }
+        3 => {
+            item.flags |= ITF_SLAY_ANIMAL
+            dt_add_to_hit(mut item, 2)
+            dt_add_to_damage(mut item, 2)
+            item.special_name_id = ITSN_SA
+            item.cost += 3000
+        }
+        4 => {
+            item.flags |= ITF_SLAY_ANIMAL
+            dt_add_to_hit(mut item, 2)
+            dt_add_to_damage(mut item, 2)
+            item.special_name_id = ITSN_SA
+            item.cost += 3000
+        }
+        5 => {
+            item.flags |= ITF_SLAY_DRAGON
+            dt_add_to_hit(mut item, 3)
+            dt_add_to_damage(mut item, 3)
+            item.special_name_id = ITSN_SD
+            item.cost += 4000
+        }
+        6 => {
+            item.flags |= ITF_SLAY_DRAGON
+            dt_add_to_hit(mut item, 3)
+            dt_add_to_damage(mut item, 3)
+            item.special_name_id = ITSN_SD
+            item.cost += 4000
+        }
+        7 => {
+            item.flags |= ITF_SLAY_EVIL
+            dt_add_to_hit(mut item, 3)
+            dt_add_to_damage(mut item, 3)
+            item.special_name_id = ITSN_SE
+            item.cost += 4000
+        }
+        8 => {
+            item.flags |= ITF_SLAY_EVIL
+            dt_add_to_hit(mut item, 3)
+            dt_add_to_damage(mut item, 3)
+            item.special_name_id = ITSN_SE
+            item.cost += 4000
+        }
+        9 => {
+            item.flags |= ITF_SEE_INVIS | ITF_SLAY_UNDEAD
+            dt_add_to_hit(mut item, 3)
+            dt_add_to_damage(mut item, 3)
+            item.special_name_id = ITSN_SU
+            item.cost += 5000
+        }
+        10 => {
+            item.flags |= ITF_SEE_INVIS | ITF_SLAY_UNDEAD
+            dt_add_to_hit(mut item, 3)
+            dt_add_to_damage(mut item, 3)
+            item.special_name_id = ITSN_SU
+            item.cost += 5000
+        }
+        11 => {
+            item.flags |= ITF_FLAME_TONGUE
+            dt_add_to_hit(mut item, 1)
+            dt_add_to_damage(mut item, 3)
+            item.special_name_id = ITSN_FT
+            item.cost += 2000
+        }
+        12 => {
+            item.flags |= ITF_FLAME_TONGUE
+            dt_add_to_hit(mut item, 1)
+            dt_add_to_damage(mut item, 3)
+            item.special_name_id = ITSN_FT
+            item.cost += 2000
+        }
+        13 => {
+            item.flags |= ITF_FLAME_TONGUE
+            dt_add_to_hit(mut item, 1)
+            dt_add_to_damage(mut item, 3)
+            item.special_name_id = ITSN_FT
+            item.cost += 2000
+        }
+        14 => {
+            item.flags |= ITF_FROST_BRAND
+            dt_add_to_hit(mut item, 1)
+            dt_add_to_damage(mut item, 1)
+            item.special_name_id = ITSN_FB
+            item.cost += 1200
+        }
+        15 => {
+            item.flags |= ITF_FROST_BRAND
+            dt_add_to_hit(mut item, 1)
+            dt_add_to_damage(mut item, 1)
+            item.special_name_id = ITSN_FB
+            item.cost += 1200
+        }
+        16 => {
+            item.flags |= ITF_FROST_BRAND
+            dt_add_to_hit(mut item, 1)
+            dt_add_to_damage(mut item, 1)
+            item.special_name_id = ITSN_FB
+            item.cost += 1200
+        }
+        _ => {}
+    }
+}
+
+priv fn cursed_sword(mut rng: Rng, mut item: Item, level: i32) {
+    dt_add_to_hit(mut item, -magic_enchantment_bonus(mut rng, 1, 55, level))
+    let damage_bonus = item.damage.count.to_i32() * item.damage.sides.to_i32()
+    dt_add_to_damage(mut item, -magic_enchantment_bonus(mut rng, 1, 11 * damage_bonus / 2, damage_bonus * level / 10))
+    dt_mark_cursed(mut item)
+    item.cost = 0
+}
+
+priv fn magical_bow(mut rng: Rng, mut item: Item, level: i32) {
+    dt_add_to_hit(mut item, magic_enchantment_bonus(mut rng, 1, 30, level))
+    dt_add_to_damage(mut item, magic_enchantment_bonus(mut rng, 1, 20, level))
+}
+
+priv fn cursed_bow(mut rng: Rng, mut item: Item, level: i32) {
+    dt_add_to_hit(mut item, -magic_enchantment_bonus(mut rng, 1, 50, level))
+    dt_add_to_damage(mut item, -magic_enchantment_bonus(mut rng, 1, 30, level))
+    dt_mark_cursed(mut item)
+    item.cost = 0
+}
+
+priv fn magical_digging_tool(mut rng: Rng, mut item: Item, level: i32) {
+    item.p1 += magic_enchantment_bonus(mut rng, 0, 25, level)
+}
+
+priv fn cursed_digging_tool(mut rng: Rng, mut item: Item, level: i32) {
+    item.p1 = -magic_enchantment_bonus(mut rng, 1, 30, level)
+    item.cost = 0
+    dt_mark_cursed(mut item)
+}
+
+priv fn magical_gloves(mut rng: Rng, mut item: Item, special: i32, level: i32) {
+    dt_add_to_ac(mut item, magic_enchantment_bonus(mut rng, 1, 20, level))
+    if !magic_should_be_enchanted(mut rng, special) { return }
+    if rng.random_number(2) == 1 {
+        item.flags |= ITF_FREE_ACT
+        item.special_name_id = ITSN_FREE_ACTION
+        item.cost += 1000
+    } else {
+        item.ident_flags |= ITID_SHOW_HIT_DAM
+        dt_add_to_hit(mut item, 1 + rng.random_number(3))
+        dt_add_to_damage(mut item, 1 + rng.random_number(3))
+        item.special_name_id = ITSN_SLAYING
+        item.cost += (item.to_hit.to_i32() + item.to_damage.to_i32()) * 250
+    }
+}
+
+priv fn cursed_gloves(mut rng: Rng, mut item: Item, special: i32, level: i32) {
+    if magic_should_be_enchanted(mut rng, special) {
+        if rng.random_number(2) == 1 {
+            item.flags |= ITF_DEX
+            item.special_name_id = ITSN_CLUMSINESS
+        } else {
+            item.flags |= ITF_STR
+            item.special_name_id = ITSN_WEAKNESS
+        }
+        item.ident_flags |= ITID_SHOW_P1
+        item.p1 = -magic_enchantment_bonus(mut rng, 1, 10, level)
+    }
+    dt_add_to_ac(mut item, -magic_enchantment_bonus(mut rng, 1, 40, level))
+    dt_mark_cursed(mut item)
+    item.cost = 0
+}
+
+priv fn magical_boots(mut rng: Rng, mut item: Item, special: i32, level: i32) {
+    dt_add_to_ac(mut item, magic_enchantment_bonus(mut rng, 1, 20, level))
+    if !magic_should_be_enchanted(mut rng, special) { return }
+    let magic_type = rng.random_number(12)
+    if magic_type > 5 {
+        item.flags |= ITF_FFALL
+        item.special_name_id = ITSN_SLOW_DESCENT
+        item.cost += 250
+    } else if magic_type == 1 {
+        item.flags |= ITF_SPEED
+        item.special_name_id = ITSN_SPEED
+        item.ident_flags |= ITID_SHOW_P1
+        item.p1 = 1
+        item.cost += 5000
+    } else {
+        // 2..5
+        item.flags |= ITF_STEALTH
+        item.ident_flags |= ITID_SHOW_P1
+        item.p1 = rng.random_number(3)
+        item.special_name_id = ITSN_STEALTH
+        item.cost += 500
+    }
+}
+
+priv fn cursed_boots(mut rng: Rng, mut item: Item, level: i32) {
+    let magic_type = rng.random_number(3)
+    match magic_type {
+        1 => {
+            item.flags |= ITF_SPEED
+            item.special_name_id = ITSN_SLOWNESS
+            item.ident_flags |= ITID_SHOW_P1
+            item.p1 = -1
+        }
+        2 => {
+            item.flags |= ITF_AGGRAVATE
+            item.special_name_id = ITSN_NOISE
+        }
+        _ => {
+            item.special_name_id = ITSN_GREAT_MASS
+            item.weight = (item.weight.to_i32() * 5).to_u16()
+        }
+    }
+    item.cost = 0
+    dt_add_to_ac(mut item, -magic_enchantment_bonus(mut rng, 2, 45, level))
+    dt_mark_cursed(mut item)
+}
+
+priv fn magical_helms(mut rng: Rng, mut item: Item, special: i32, level: i32) {
+    dt_add_to_ac(mut item, magic_enchantment_bonus(mut rng, 1, 20, level))
+    if !magic_should_be_enchanted(mut rng, special) { return }
+
+    if item.sval < 6 {
+        item.ident_flags |= ITID_SHOW_P1
+        let magic_type = rng.random_number(3)
+        match magic_type {
+            1 => {
+                item.p1 = rng.random_number(2)
+                item.flags |= ITF_INT
+                item.special_name_id = ITSN_INTELLIGENCE
+                item.cost += item.p1 * 500
+            }
+            2 => {
+                item.p1 = rng.random_number(2)
+                item.flags |= ITF_WIS
+                item.special_name_id = ITSN_WISDOM
+                item.cost += item.p1 * 500
+            }
+            _ => {
+                item.p1 = 1 + rng.random_number(4)
+                item.flags |= ITF_INFRA
+                item.special_name_id = ITSN_INFRAVISION
+                item.cost += item.p1 * 250
+            }
+        }
+        return
+    }
+
+    let roll = rng.random_number(6)
+    match roll {
+        1 => {
+            item.ident_flags |= ITID_SHOW_P1
+            item.p1 = rng.random_number(3)
+            item.flags |= ITF_FREE_ACT | ITF_CON | ITF_DEX | ITF_STR
+            item.special_name_id = ITSN_MIGHT
+            item.cost += 1000 + item.p1 * 500
+        }
+        2 => {
+            item.ident_flags |= ITID_SHOW_P1
+            item.p1 = rng.random_number(3)
+            item.flags |= ITF_CHR | ITF_WIS
+            item.special_name_id = ITSN_LORDLINESS
+            item.cost += 1000 + item.p1 * 500
+        }
+        3 => {
+            item.ident_flags |= ITID_SHOW_P1
+            item.p1 = rng.random_number(3)
+            item.flags |= ITF_RES_LIGHT | ITF_RES_COLD | ITF_RES_ACID | ITF_RES_FIRE | ITF_INT
+            item.special_name_id = ITSN_MAGI
+            item.cost += 3000 + item.p1 * 500
+        }
+        4 => {
+            item.ident_flags |= ITID_SHOW_P1
+            item.p1 = rng.random_number(3)
+            item.flags |= ITF_CHR
+            item.special_name_id = ITSN_BEAUTY
+            item.cost += 750
+        }
+        5 => {
+            item.ident_flags |= ITID_SHOW_P1
+            item.p1 = 5 * (1 + rng.random_number(4))
+            item.flags |= ITF_SEE_INVIS | ITF_SEARCH
+            item.special_name_id = ITSN_SEEING
+            item.cost += 1000 + item.p1 * 100
+        }
+        6 => {
+            item.flags |= ITF_REGEN
+            item.special_name_id = ITSN_REGENERATION
+            item.cost += 1500
+        }
+        _ => {}
+    }
+}
+
+priv fn cursed_helms(mut rng: Rng, mut item: Item, special: i32, level: i32) {
+    dt_add_to_ac(mut item, -magic_enchantment_bonus(mut rng, 1, 45, level))
+    dt_mark_cursed(mut item)
+    item.cost = 0
+    if !magic_should_be_enchanted(mut rng, special) { return }
+    let roll = rng.random_number(7)
+    match roll {
+        1 => {
+            item.ident_flags |= ITID_SHOW_P1
+            item.p1 = -rng.random_number(5)
+            item.flags |= ITF_INT
+            item.special_name_id = ITSN_STUPIDITY
+        }
+        2 => {
+            item.ident_flags |= ITID_SHOW_P1
+            item.p1 = -rng.random_number(5)
+            item.flags |= ITF_WIS
+            item.special_name_id = ITSN_DULLNESS
+        }
+        3 => {
+            item.flags |= ITF_BLIND
+            item.special_name_id = ITSN_BLINDNESS
+        }
+        4 => {
+            item.flags |= ITF_TIMID
+            item.special_name_id = ITSN_TIMIDNESS
+        }
+        5 => {
+            item.ident_flags |= ITID_SHOW_P1
+            item.p1 = -rng.random_number(5)
+            item.flags |= ITF_STR
+            item.special_name_id = ITSN_WEAKNESS
+        }
+        6 => {
+            item.flags |= ITF_TELEPORT
+            item.special_name_id = ITSN_TELEPORTATION
+        }
+        7 => {
+            item.ident_flags |= ITID_SHOW_P1
+            item.p1 = -rng.random_number(5)
+            item.flags |= ITF_CHR
+            item.special_name_id = ITSN_UGLINESS
+        }
+        _ => {}
+    }
+}
+
+/// The stat-bonus roll shared by rings (svals 0..3) and amulets (svals 0..1).
+priv fn process_stat_bonus(mut rng: Rng, mut item: Item, level: i32, cursed: i32) {
+    if magic_should_be_enchanted(mut rng, cursed) {
+        item.p1 = -magic_enchantment_bonus(mut rng, 1, 20, level)
+        dt_mark_cursed(mut item)
+        item.cost = -item.cost
+    } else {
+        item.p1 = magic_enchantment_bonus(mut rng, 1, 10, level)
+        item.cost += item.p1 * 100
+    }
+}
+
+priv fn process_rings(mut rng: Rng, mut item: Item, level: i32, cursed: i32) {
+    match item.sval {
+        0 => process_stat_bonus(mut rng, mut item, level, cursed),
+        1 => process_stat_bonus(mut rng, mut item, level, cursed),
+        2 => process_stat_bonus(mut rng, mut item, level, cursed),
+        3 => process_stat_bonus(mut rng, mut item, level, cursed),
+        4 => {
+            // Speed
+            if magic_should_be_enchanted(mut rng, cursed) {
+                item.p1 = -rng.random_number(3)
+                dt_mark_cursed(mut item)
+                item.cost = -item.cost
+            } else {
+                item.p1 = 1
+            }
+        }
+        5 => {
+            // Searching
+            item.p1 = 5 * magic_enchantment_bonus(mut rng, 1, 20, level)
+            item.cost += item.p1 * 50
+            if magic_should_be_enchanted(mut rng, cursed) {
+                item.p1 = -item.p1
+                dt_mark_cursed(mut item)
+                item.cost = -item.cost
+            }
+        }
+        19 => {
+            // Increase damage
+            dt_add_to_damage(mut item, magic_enchantment_bonus(mut rng, 1, 20, level))
+            item.cost += item.to_damage.to_i32() * 100
+            if magic_should_be_enchanted(mut rng, cursed) {
+                item.to_damage = -item.to_damage
+                dt_mark_cursed(mut item)
+                item.cost = -item.cost
+            }
+        }
+        20 => {
+            // Increase to-hit
+            dt_add_to_hit(mut item, magic_enchantment_bonus(mut rng, 1, 20, level))
+            item.cost += item.to_hit.to_i32() * 100
+            if magic_should_be_enchanted(mut rng, cursed) {
+                item.to_hit = -item.to_hit
+                dt_mark_cursed(mut item)
+                item.cost = -item.cost
+            }
+        }
+        21 => {
+            // Protection
+            dt_add_to_ac(mut item, magic_enchantment_bonus(mut rng, 1, 20, level))
+            item.cost += item.to_ac.to_i32() * 100
+            if magic_should_be_enchanted(mut rng, cursed) {
+                item.to_ac = -item.to_ac
+                dt_mark_cursed(mut item)
+                item.cost = -item.cost
+            }
+        }
+        24 => { item.ident_flags |= ITID_NO_SHOW_P1 }
+        25 => { item.ident_flags |= ITID_NO_SHOW_P1 }
+        26 => { item.ident_flags |= ITID_NO_SHOW_P1 }
+        27 => { item.ident_flags |= ITID_NO_SHOW_P1 }
+        28 => { item.ident_flags |= ITID_NO_SHOW_P1 }
+        29 => { item.ident_flags |= ITID_NO_SHOW_P1 }
+        30 => {
+            // Slaying
+            item.ident_flags |= ITID_SHOW_HIT_DAM
+            dt_add_to_damage(mut item, magic_enchantment_bonus(mut rng, 1, 25, level))
+            dt_add_to_hit(mut item, magic_enchantment_bonus(mut rng, 1, 25, level))
+            item.cost += (item.to_hit.to_i32() + item.to_damage.to_i32()) * 100
+            if magic_should_be_enchanted(mut rng, cursed) {
+                item.to_hit = -item.to_hit
+                item.to_damage = -item.to_damage
+                dt_mark_cursed(mut item)
+                item.cost = -item.cost
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn process_amulets(mut rng: Rng, mut item: Item, level: i32, cursed: i32) {
+    if item.sval < 2 {
+        process_stat_bonus(mut rng, mut item, level, cursed)
+    } else if item.sval == 2 {
+        item.p1 = 5 * magic_enchantment_bonus(mut rng, 1, 25, level)
+        if magic_should_be_enchanted(mut rng, cursed) {
+            item.p1 = -item.p1
+            item.cost = -item.cost
+            dt_mark_cursed(mut item)
+        } else {
+            item.cost += 50 * item.p1
+        }
+    } else if item.sval == 8 {
+        // The Amulet of the Magi is never cursed.
+        item.p1 = 5 * magic_enchantment_bonus(mut rng, 1, 25, level)
+        item.cost += 20 * item.p1
+    }
+}
+
+priv fn wand_magic(mut rng: Rng, id: u8) -> i32 {
+    match id {
+        0 => rng.random_number(10) + 6,
+        1 => rng.random_number(8) + 6,
+        2 => rng.random_number(5) + 6,
+        3 => rng.random_number(8) + 6,
+        4 => rng.random_number(4) + 3,
+        5 => rng.random_number(8) + 6,
+        6 => rng.random_number(20) + 12,
+        7 => rng.random_number(20) + 12,
+        8 => rng.random_number(10) + 6,
+        9 => rng.random_number(12) + 6,
+        10 => rng.random_number(10) + 12,
+        11 => rng.random_number(3) + 3,
+        12 => rng.random_number(8) + 6,
+        13 => rng.random_number(10) + 6,
+        14 => rng.random_number(5) + 3,
+        15 => rng.random_number(5) + 3,
+        16 => rng.random_number(5) + 6,
+        17 => rng.random_number(5) + 4,
+        18 => rng.random_number(8) + 4,
+        19 => rng.random_number(6) + 2,
+        20 => rng.random_number(4) + 2,
+        21 => rng.random_number(8) + 6,
+        22 => rng.random_number(5) + 2,
+        23 => rng.random_number(12) + 12,
+        _ => -1,
+    }
+}
+
+priv fn staff_magic(mut rng: Rng, id: u8) -> i32 {
+    match id {
+        0 => rng.random_number(20) + 12,
+        1 => rng.random_number(8) + 6,
+        2 => rng.random_number(5) + 6,
+        3 => rng.random_number(20) + 12,
+        4 => rng.random_number(15) + 6,
+        5 => rng.random_number(4) + 5,
+        6 => rng.random_number(5) + 3,
+        7 => rng.random_number(3) + 1,
+        8 => rng.random_number(3) + 1,
+        9 => rng.random_number(5) + 6,
+        10 => rng.random_number(10) + 12,
+        11 => rng.random_number(5) + 6,
+        12 => rng.random_number(5) + 6,
+        13 => rng.random_number(5) + 6,
+        14 => rng.random_number(10) + 12,
+        15 => rng.random_number(3) + 4,
+        16 => rng.random_number(5) + 6,
+        17 => rng.random_number(5) + 6,
+        18 => rng.random_number(3) + 4,
+        19 => rng.random_number(10) + 12,
+        20 => rng.random_number(3) + 4,
+        21 => rng.random_number(3) + 4,
+        22 => rng.random_number(10) + 6,
+        _ => -1,
+    }
+}
+
+priv fn magical_cloak(mut rng: Rng, mut item: Item, special: i32, level: i32) {
+    if !magic_should_be_enchanted(mut rng, special) {
+        dt_add_to_ac(mut item, magic_enchantment_bonus(mut rng, 1, 20, level))
+        return
+    }
+    if rng.random_number(2) == 1 {
+        item.special_name_id = ITSN_PROTECTION
+        dt_add_to_ac(mut item, magic_enchantment_bonus(mut rng, 2, 40, level))
+        item.cost += 250
+        return
+    }
+    dt_add_to_ac(mut item, magic_enchantment_bonus(mut rng, 1, 20, level))
+    item.ident_flags |= ITID_SHOW_P1
+    item.p1 = rng.random_number(3)
+    item.flags |= ITF_STEALTH
+    item.special_name_id = ITSN_STEALTH
+    item.cost += 500
+}
+
+priv fn cursed_cloak(mut rng: Rng, mut item: Item, level: i32) {
+    let magic_type = rng.random_number(3)
+    match magic_type {
+        1 => {
+            item.flags |= ITF_AGGRAVATE
+            item.special_name_id = ITSN_IRRITATION
+            dt_add_to_ac(mut item, -magic_enchantment_bonus(mut rng, 1, 10, level))
+            item.ident_flags |= ITID_SHOW_HIT_DAM
+            dt_add_to_hit(mut item, -magic_enchantment_bonus(mut rng, 1, 10, level))
+            dt_add_to_damage(mut item, -magic_enchantment_bonus(mut rng, 1, 10, level))
+            item.cost = 0
+        }
+        2 => {
+            item.special_name_id = ITSN_VULNERABILITY
+            dt_add_to_ac(mut item, -magic_enchantment_bonus(mut rng, 10, 100, level + 50))
+            item.cost = 0
+        }
+        _ => {
+            item.special_name_id = ITSN_ENVELOPING
+            dt_add_to_ac(mut item, -magic_enchantment_bonus(mut rng, 1, 10, level))
+            item.ident_flags |= ITID_SHOW_HIT_DAM
+            dt_add_to_hit(mut item, -magic_enchantment_bonus(mut rng, 2, 40, level + 10))
+            dt_add_to_damage(mut item, -magic_enchantment_bonus(mut rng, 2, 40, level + 10))
+            item.cost = 0
+        }
+    }
+    dt_mark_cursed(mut item)
+}
+
+priv fn magical_chests(mut rng: Rng, mut item: Item, level: i32) {
+    let magic_type = rng.random_number(level + 4)
+    match magic_type {
+        1 => {
+            item.flags = 0
+            item.special_name_id = ITSN_EMPTY
+        }
+        2 => {
+            item.flags |= ITCH_LOCKED
+            item.special_name_id = ITSN_LOCKED
+        }
+        3 => {
+            item.flags |= ITCH_LOSE_STR | ITCH_LOCKED
+            item.special_name_id = ITSN_POISON_NEEDLE
+        }
+        4 => {
+            item.flags |= ITCH_LOSE_STR | ITCH_LOCKED
+            item.special_name_id = ITSN_POISON_NEEDLE
+        }
+        5 => {
+            item.flags |= ITCH_POISON | ITCH_LOCKED
+            item.special_name_id = ITSN_POISON_NEEDLE
+        }
+        6 => {
+            item.flags |= ITCH_POISON | ITCH_LOCKED
+            item.special_name_id = ITSN_POISON_NEEDLE
+        }
+        7 => {
+            item.flags |= ITCH_PARALYSED | ITCH_LOCKED
+            item.special_name_id = ITSN_GAS_TRAP
+        }
+        8 => {
+            item.flags |= ITCH_PARALYSED | ITCH_LOCKED
+            item.special_name_id = ITSN_GAS_TRAP
+        }
+        9 => {
+            item.flags |= ITCH_PARALYSED | ITCH_LOCKED
+            item.special_name_id = ITSN_GAS_TRAP
+        }
+        10 => {
+            item.flags |= ITCH_EXPLODE | ITCH_LOCKED
+            item.special_name_id = ITSN_EXPLOSION_DEVICE
+        }
+        11 => {
+            item.flags |= ITCH_EXPLODE | ITCH_LOCKED
+            item.special_name_id = ITSN_EXPLOSION_DEVICE
+        }
+        12 => {
+            item.flags |= ITCH_SUMMON | ITCH_LOCKED
+            item.special_name_id = ITSN_SUMMONING_RUNES
+        }
+        13 => {
+            item.flags |= ITCH_SUMMON | ITCH_LOCKED
+            item.special_name_id = ITSN_SUMMONING_RUNES
+        }
+        14 => {
+            item.flags |= ITCH_SUMMON | ITCH_LOCKED
+            item.special_name_id = ITSN_SUMMONING_RUNES
+        }
+        15 => {
+            item.flags |= ITCH_PARALYSED | ITCH_POISON | ITCH_LOSE_STR | ITCH_LOCKED
+            item.special_name_id = ITSN_MULTIPLE_TRAPS
+        }
+        16 => {
+            item.flags |= ITCH_PARALYSED | ITCH_POISON | ITCH_LOSE_STR | ITCH_LOCKED
+            item.special_name_id = ITSN_MULTIPLE_TRAPS
+        }
+        17 => {
+            item.flags |= ITCH_PARALYSED | ITCH_POISON | ITCH_LOSE_STR | ITCH_LOCKED
+            item.special_name_id = ITSN_MULTIPLE_TRAPS
+        }
+        _ => {
+            item.flags |= ITCH_SUMMON | ITCH_EXPLODE | ITCH_LOCKED
+            item.special_name_id = ITSN_MULTIPLE_TRAPS
+        }
+    }
+}
+
+priv fn magical_projectile_adjustment(mut rng: Rng, mut item: Item, special: i32, level: i32) {
+    dt_add_to_hit(mut item, magic_enchantment_bonus(mut rng, 1, 35, level))
+    dt_add_to_damage(mut item, magic_enchantment_bonus(mut rng, 1, 35, level))
+    if !magic_should_be_enchanted(mut rng, 3 * special / 2) { return }
+    let roll = rng.random_number(10)
+    match roll {
+        1 => {
+            item.special_name_id = ITSN_SLAYING
+            dt_add_to_hit(mut item, 5)
+            dt_add_to_damage(mut item, 5)
+            item.cost += 20
+        }
+        2 => {
+            item.special_name_id = ITSN_SLAYING
+            dt_add_to_hit(mut item, 5)
+            dt_add_to_damage(mut item, 5)
+            item.cost += 20
+        }
+        3 => {
+            item.special_name_id = ITSN_SLAYING
+            dt_add_to_hit(mut item, 5)
+            dt_add_to_damage(mut item, 5)
+            item.cost += 20
+        }
+        4 => {
+            item.flags |= ITF_FLAME_TONGUE
+            dt_add_to_hit(mut item, 2)
+            dt_add_to_damage(mut item, 4)
+            item.special_name_id = ITSN_FIRE
+            item.cost += 25
+        }
+        5 => {
+            item.flags |= ITF_FLAME_TONGUE
+            dt_add_to_hit(mut item, 2)
+            dt_add_to_damage(mut item, 4)
+            item.special_name_id = ITSN_FIRE
+            item.cost += 25
+        }
+        6 => {
+            item.flags |= ITF_SLAY_EVIL
+            dt_add_to_hit(mut item, 3)
+            dt_add_to_damage(mut item, 3)
+            item.special_name_id = ITSN_SLAY_EVIL
+            item.cost += 25
+        }
+        7 => {
+            item.flags |= ITF_SLAY_EVIL
+            dt_add_to_hit(mut item, 3)
+            dt_add_to_damage(mut item, 3)
+            item.special_name_id = ITSN_SLAY_EVIL
+            item.cost += 25
+        }
+        8 => {
+            item.flags |= ITF_SLAY_ANIMAL
+            dt_add_to_hit(mut item, 2)
+            dt_add_to_damage(mut item, 2)
+            item.special_name_id = ITSN_SLAY_ANIMAL
+            item.cost += 30
+        }
+        9 => {
+            item.flags |= ITF_SLAY_ANIMAL
+            dt_add_to_hit(mut item, 2)
+            dt_add_to_damage(mut item, 2)
+            item.special_name_id = ITSN_SLAY_ANIMAL
+            item.cost += 30
+        }
+        10 => {
+            item.flags |= ITF_SLAY_DRAGON
+            dt_add_to_hit(mut item, 3)
+            dt_add_to_damage(mut item, 3)
+            item.special_name_id = ITSN_DRAGON_SLAYING
+            item.cost += 35
+        }
+        _ => {}
+    }
+}
+
+priv fn cursed_projectile_adjustment(mut rng: Rng, mut item: Item, level: i32) {
+    dt_add_to_hit(mut item, -magic_enchantment_bonus(mut rng, 5, 55, level))
+    dt_add_to_damage(mut item, -magic_enchantment_bonus(mut rng, 5, 55, level))
+    dt_mark_cursed(mut item)
+    item.cost = 0
+}
+
+priv fn magical_projectile(mut rng: Rng, mut item: Item, special: i32, level: i32, chance: i32, cursed: i32) {
+    if item.tval == TV_SLING_AMMO || item.tval == TV_BOLT || item.tval == TV_ARROW {
+        // Always show to-hit/to-damage values once identified.
+        item.ident_flags |= ITID_SHOW_HIT_DAM
+        if magic_should_be_enchanted(mut rng, chance) {
+            magical_projectile_adjustment(mut rng, mut item, special, level)
+        } else if magic_should_be_enchanted(mut rng, cursed) {
+            cursed_projectile_adjustment(mut rng, mut item, level)
+        }
+    }
+
+    let count: i32 = 0
+    for _ in 0..7 {
+        count += rng.random_number(6)
+    }
+    item.count = count.to_u16()
+
+    // UMoria stamps each missile pile with a running `missiles_counter` so two
+    // piles never stack together. A pure function has no global counter, so the
+    // RNG state stands in for it; it is unique per pile and deterministic.
+    item.p1 = (rng.state % 32767).to_i32() + 1
+}
+
+/// UMoria's `magicTreasureMagicalAbility()`: applies magic, ego properties and
+/// charges to a freshly copied dungeon item according to its `tval`.
+priv fn magic_treasure_magical_ability(mut rng: Rng, mut item: Item, level: i32) {
+    let chance = DT_OBJECT_BASE_MAGIC + level
+    if chance > DT_OBJECT_MAX_BASE_MAGIC {
+        chance = DT_OBJECT_MAX_BASE_MAGIC
+    }
+    let special = chance / DT_OBJECT_CHANCE_SPECIAL
+    let cursed = (10 * chance) / DT_OBJECT_CHANCE_CURSED
+
+    if item.tval == TV_SHIELD || item.tval == TV_HARD_ARMOR || item.tval == TV_SOFT_ARMOR {
+        if magic_should_be_enchanted(mut rng, chance) {
+            magical_armor(mut rng, mut item, special, level)
+        } else if magic_should_be_enchanted(mut rng, cursed) {
+            cursed_armor(mut rng, mut item, level)
+        }
+    } else if item.tval == TV_HAFTED || item.tval == TV_POLEARM || item.tval == TV_SWORD {
+        // Always show to-hit/to-damage values once identified.
+        item.ident_flags |= ITID_SHOW_HIT_DAM
+        if magic_should_be_enchanted(mut rng, chance) {
+            magical_sword(mut rng, mut item, special, level)
+        } else if magic_should_be_enchanted(mut rng, cursed) {
+            cursed_sword(mut rng, mut item, level)
+        }
+    } else if item.tval == TV_BOW {
+        item.ident_flags |= ITID_SHOW_HIT_DAM
+        if magic_should_be_enchanted(mut rng, chance) {
+            magical_bow(mut rng, mut item, level)
+        } else if magic_should_be_enchanted(mut rng, cursed) {
+            cursed_bow(mut rng, mut item, level)
+        }
+    } else if item.tval == TV_DIGGING {
+        item.ident_flags |= ITID_SHOW_HIT_DAM
+        if magic_should_be_enchanted(mut rng, chance) {
+            if rng.random_number(3) < 3 {
+                magical_digging_tool(mut rng, mut item, level)
+            } else {
+                cursed_digging_tool(mut rng, mut item, level)
+            }
+        }
+    } else if item.tval == TV_GLOVES {
+        if magic_should_be_enchanted(mut rng, chance) {
+            magical_gloves(mut rng, mut item, special, level)
+        } else if magic_should_be_enchanted(mut rng, cursed) {
+            cursed_gloves(mut rng, mut item, special, level)
+        }
+    } else if item.tval == TV_BOOTS {
+        if magic_should_be_enchanted(mut rng, chance) {
+            magical_boots(mut rng, mut item, special, level)
+        } else if magic_should_be_enchanted(mut rng, cursed) {
+            cursed_boots(mut rng, mut item, level)
+        }
+    } else if item.tval == TV_HELM {
+        // Crowns get a higher chance of being magical.
+        if item.sval >= 6 && item.sval <= 8 {
+            chance += item.cost / 100
+            special += special
+        }
+        if magic_should_be_enchanted(mut rng, chance) {
+            magical_helms(mut rng, mut item, special, level)
+        } else if magic_should_be_enchanted(mut rng, cursed) {
+            cursed_helms(mut rng, mut item, special, level)
+        }
+    } else if item.tval == TV_RING {
+        process_rings(mut rng, mut item, level, cursed)
+    } else if item.tval == TV_AMULET {
+        process_amulets(mut rng, mut item, level, cursed)
+    } else if item.tval == TV_LIGHT {
+        // `sval` is odd for dungeon lights and even for store stock; dungeon
+        // lights are found partially charged.
+        if (item.sval % 2) == 1 {
+            item.p1 = rng.random_number(item.p1)
+            item.sval = item.sval - 1
+        }
+    } else if item.tval == TV_WAND {
+        let magic_amount = wand_magic(mut rng, item.sval)
+        if magic_amount != -1 {
+            item.p1 = magic_amount
+        }
+    } else if item.tval == TV_STAFF {
+        let magic_amount = staff_magic(mut rng, item.sval)
+        if magic_amount != -1 {
+            item.p1 = magic_amount
+        }
+        // Change the level the item was first found on.
+        if item.sval == 7 {
+            item.level = 10
+        } else if item.sval == 22 {
+            item.level = 5
+        }
+    } else if item.tval == TV_CLOAK {
+        if magic_should_be_enchanted(mut rng, chance) {
+            magical_cloak(mut rng, mut item, special, level)
+        } else if magic_should_be_enchanted(mut rng, cursed) {
+            cursed_cloak(mut rng, mut item, level)
+        }
+    } else if item.tval == TV_CHEST {
+        magical_chests(mut rng, mut item, level)
+    } else if item.tval == TV_SLING_AMMO || item.tval == TV_SPIKE || item.tval == TV_BOLT || item.tval == TV_ARROW {
+        magical_projectile(mut rng, mut item, special, level, chance, cursed)
+    } else if item.tval == TV_FOOD {
+        // Make sure all food rations, and all Elvish waybread, share a level.
+        if item.sval == 90 { item.level = 0 }
+        if item.sval == 92 { item.level = 6 }
+    } else if item.tval == TV_SCROLL1 {
+        if item.sval == 67 {
+            item.level = 1
+        } else if item.sval == 69 {
+            item.level = 0
+        } else if item.sval == 80 {
+            item.level = 5
+        } else if item.sval == 81 {
+            item.level = 5
+        }
+    } else if item.tval == TV_POTION1 {
+        // Cure light wounds
+        if item.sval == 76 {
+            item.level = 0
+        }
+    }
+}
+
+// ------------------------------------------------------- public generators
+
+/// A random dungeon object for `level` (UMoria's `dungeonPlaceRandomObjectAt` with
+/// `must_be_small = false`). Covers the generable templates `0..344`, and applies
+/// UMoria's magic enchantment, ego properties, charges and projectile stacking.
+/// Negative levels are treated as level 0; levels above 50 are clamped to 50.
+pub fn random_item_for_level(mut rng: Rng, level: i32) -> Item {
+    let lvl = if level < 0 { 0 } else if level > 50 { 50 } else { level }
+    let object_id = dt_item_get_random_object_id(mut rng, lvl)
+    let template_id = DT_SORTED_OBJECTS[object_id.to_u64()]
+    let item = Item.from_template(get_item_template(template_id))
+    magic_treasure_magical_ability(mut rng, mut item, lvl)
+    item
+}
+
+/// A pile of gold or gems for `level` (UMoria's `dungeonPlaceGold`). The template
+/// is one of the 18 gold rows `399..=416`; `cost` is increased by UMoria's random
+/// bonus, `8 * randomNumber(cost) + randomNumber(8)`.
+pub fn make_gold_item(mut rng: Rng, level: i32) -> Item {
+    let lvl = if level < 0 { 0 } else { level }
+    let gold_type_id = ((rng.random_number(lvl + 2) + 2) / 2) - 1
+    if rng.random_number(DT_TREASURE_CHANCE_OF_GREAT_ITEM) == 1 {
+        gold_type_id += rng.random_number(lvl + 1)
+    }
+    if gold_type_id >= DT_MAX_GOLD_TYPES {
+        gold_type_id = DT_MAX_GOLD_TYPES - 1
+    }
+    let template_id = DT_OBJ_GOLD_LIST + gold_type_id.to_u16()
+    let item = Item.from_template(get_item_template(template_id))
+    item.cost += 8 * rng.random_number(item.cost) + rng.random_number(8)
+    item
+}
+
+/// A dungeon trap (UMoria's `dungeonSetTrap` with `randomNumber(MAX_TRAPS) - 1`),
+/// drawn from templates `378..=395`. When `visible` is true an invisible trap is
+/// changed to `TV_VIS_TRAP`, as UMoria's `trapChangeVisibility` does.
+pub fn make_trap_item(mut rng: Rng, visible: bool) -> Item {
+    let subtype = rng.random_number(DT_MAX_TRAPS) - 1
+    let item = Item.from_template(get_item_template(DT_OBJ_TRAP_LIST + subtype.to_u16()))
+    if visible && item.tval == TV_INVIS_TRAP {
+        item.tval = TV_VIS_TRAP
+    }
+    item
+}

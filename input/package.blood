@@ -1,0 +1,5 @@
+Package {
+    name: "umoria_input"
+    caps: []
+    deps: [Dep { name: "umoria_core" }]
+}

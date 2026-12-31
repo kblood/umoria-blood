@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Monsters, items, stairs, rubble and open doors, drawn far to near against wall depth.
+
+namespace umoria_3d
+
+@derive(Copy, Eq)
+priv enum Sheet { Terrain, Entities, Items }
+
+/// How terrain pictures, which have no alpha, are cut out.
+@derive(Copy, Eq)
+priv enum Cutout { Alpha, Stairs, Rubble, Doorway }
+
+@derive(Copy)
+priv struct Sprite {
+    sheet: Sheet
+    cell: u8
+    cut: Cutout
+    x: f32
+    y: f32
+    /// Height in cells.
+    size: f32
+    /// Least light, 0..=256, for things that glow.
+    glow: u32
+    /// Squared distance to the eye.
+    d2: f32
+    /// An open door fills the tile across its corridor. True when it spans east to west.
+    spans_x: bool
+}
+
+/// The sprites to draw this frame, farthest first.
+priv fn collect_sprites(gs: umoria_core.GameState, w: World, e: Eye) -> Vec<Sprite> {
+    let out: Vec<Sprite> = []
+    let i: u64 = 0
+    for y in 0..gs.dungeon.height {
+        for x in 0..gs.dungeon.width {
+            let t = gs.dungeon.tiles[i]
+            i += 1
+            if t.treasure_id == 0 || !is_known(t) { continue }
+            let id = t.treasure_id.to_u64()
+            if id >= gs.items.len() || solid_at(w, x, y) != 0 { continue }
+            if x == gs.player.pos.x && y == gs.player.pos.y { continue }
+            let s = tile_sprite(gs.items[id], w, x, y)
+            if s is .Some(sprite) { add_sprite(mut out, sprite, e) }
+        }
+    }
+    for n in umoria_core.MON_MIN_INDEX_ID..gs.monsters.len() {
+        let m = gs.monsters[n]
+        if !m.alive || !m.lit { continue }
+        let cell = creature_cell(umoria_core.get_creature(m.creature_id))
+        add_sprite(mut out, Sprite {
+            sheet: .Entities, cell, cut: .Alpha
+            x: m.pos.x.to_f32() + 0.5, y: m.pos.y.to_f32() + 0.5
+            size: entity_height(cell), glow: if cell == E_BALROG { 200 } else { 44 }
+            d2: 0.0, spans_x: false
+        }, e)
+    }
+    out.sort_by_key { s => -(s.d2 * 1024.0).to_i64() }
+    out
+}
+
+/// Keeps a sprite that is in front of the eye.
+priv fn add_sprite(mut out: Vec<Sprite>, s: Sprite, e: Eye) {
+    let dx = s.x - e.x
+    let dy = s.y - e.y
+    if dx * e.dx + dy * e.dy < NEAR - 0.5 { return }
+    out.push(Sprite { d2: dx * dx + dy * dy, ..s })
+}
+
+priv fn tile_sprite(item: umoria_core.Item, w: World, x: i32, y: i32) -> Option<Sprite> {
+    let tv = item.tval
+    let s = Sprite {
+        sheet: .Terrain, cell: 0, cut: .Stairs, x: x.to_f32() + 0.5, y: y.to_f32() + 0.5
+        size: 0.96, glow: 24, d2: 0.0, spans_x: false
+    }
+    if tv == umoria_core.TV_UP_STAIR { return .Some(Sprite { cell: T_UP_STAIRS, ..s }) }
+    if tv == umoria_core.TV_DOWN_STAIR { return .Some(Sprite { cell: T_DOWN_STAIRS, ..s }) }
+    if tv == umoria_core.TV_RUBBLE { return .Some(Sprite { cell: T_RUBBLE, cut: .Rubble, size: 0.8, ..s }) }
+    if tv == umoria_core.TV_OPEN_DOOR {
+        let spans_x = solid_at(w, x - 1, y) != 0 && solid_at(w, x + 1, y) != 0
+        return .Some(Sprite { cell: T_OPEN_DOOR, cut: .Doorway, size: 1.0, spans_x, ..s })
+    }
+    // Known traps are painted on the floor. Unknown ones and secret doors stay hidden.
+    if tv == umoria_core.TV_NOTHING || tv > umoria_core.TV_MAX_PICK_UP { return .None }
+    if tv == umoria_core.TV_CHEST {
+        return .Some(Sprite { sheet: .Entities, cell: E_CHEST, cut: .Alpha, size: 0.5, ..s })
+    }
+    let magic = tv == umoria_core.TV_AMULET || tv == umoria_core.TV_WAND || tv == umoria_core.TV_STAFF
+    .Some(Sprite {
+        sheet: .Items, cell: item_cell(tv, item.sval), cut: .Alpha
+        size: 0.42, glow: if magic || tv == umoria_core.TV_GOLD { 110 } else { 56 }, ..s
+    })
+}
+
+/// True where a terrain picture is solid. `u` and `v` are texels.
+priv fn is_cut_in(cut: Cutout, u: u64, v: u64, sum: u32) -> bool {
+    match cut {
+        .Alpha => true
+        // The black gaps beside the balustrades.
+        .Stairs => !(sum < 84 && (u < 8 || u > 55) && v < 44)
+        // The black opening of the arch.
+        .Doorway => !(sum < 96 && u > 15 && u < 48 && v > 9)
+        // A heap with a broken outline.
+        .Rubble => {
+            let c = if u > 31 { u - 31 } else { 32 - u }
+            let jag = (hash2((u / 5).to_u32(), 9) % 11).to_u64()
+            v >= 6 + jag + c * c / 20
+        }
+    }
+}
+
+priv fn draw_sprites(mut cv: Canvas, gs: umoria_core.GameState, atlas: Atlas3D, w: World, e: Eye, depth: Vec<f32>) {
+    for s in collect_sprites(gs, w, e) {
+        let dist = std.f32.sqrt(s.d2)
+        let f = falloff(w, dist)
+        let lit = shade_with(f, light_at(w, s.x, s.y))
+        let shade = Shade {
+            r: std.num.max(lit.r, s.glow), g: std.num.max(lit.g, s.glow), b: std.num.max(lit.b, s.glow)
+        }
+        let sheet = match s.sheet {
+            .Terrain => atlas.terrain.view_of()
+            .Entities => atlas.entities.view_of()
+            .Items => atlas.items.view_of()
+        }
+        if s.cut == .Doorway {
+            draw_door_plane(mut cv, s, sheet, e, depth, shade, f.haze)
+        } else {
+            draw_billboard(mut cv, s, sheet, e, depth, shade, f.haze)
+        }
+    }
+}
+
+/// The first empty row below a picture. The picture stands on the floor there, and whatever
+/// lies lower belongs to the cell beneath it in the atlas.
+priv fn foot_row(sheet: [u8], cell: u8) -> u64 {
+    let base = cell_base(cell)
+    for v in 40..CELL {
+        let solid = false
+        for u in 0..CELL {
+            if sheet[base + v * ATLAS_STRIDE + u * 4 + 3] > 127 { solid = true; break }
+        }
+        if !solid { return v }
+    }
+    CELL
+}
+
+/// A soft contact shadow on the floor under a billboard.
+priv fn draw_shadow(mut cv: Canvas, e: Eye, cx: f32, z: f32, radius: f32, depth: Vec<f32>) {
+    let cy = e.horizon + e.focal * 0.5 / z
+    let rx = radius * e.focal / z
+    let ry = rx * 0.5 / z
+    if rx < 2.0 || ry < 0.6 { return }
+    let y0 = std.num.max(0, (cy - ry).to_i32())
+    let y1 = std.num.min(e.h, (cy + ry).to_i32() + 1)
+    let x0 = std.num.max(0, (cx - rx).to_i32())
+    let x1 = std.num.min(e.w, (cx + rx).to_i32() + 1)
+    for y in y0..y1 {
+        let ny = (y.to_f32() + 0.5 - cy) / ry
+        for x in x0..x1 {
+            if depth[x.to_u64()] <= z { continue }
+            let nx = (x.to_f32() + 0.5 - cx) / rx
+            let k = 1.0 - nx * nx - ny * ny
+            if k <= 0.0 { continue }
+            let i = (y.to_u64() * cv.w.to_u64() + x.to_u64()) * 4
+            blend_rgb(mut cv.px, i, 0, (std.f32.min(k * 1.6, 1.0) * 150.0).to_u32())
+        }
+    }
+}
+
+priv fn draw_billboard(mut cv: Canvas, s: Sprite, sheet: [u8], e: Eye, depth: Vec<f32>, shade: Shade, haze: u32) {
+    let dx = s.x - e.x
+    let dy = s.y - e.y
+    let z = dx * e.dx + dy * e.dy
+    if z < NEAR { return }
+    let cx = e.w.to_f32() * 0.5 + e.focal * (dx * e.rx + dy * e.ry) / z
+    let size = s.size * e.focal / z
+    if size < 1.0 { return }
+    if s.cut == .Alpha { draw_shadow(mut cv, e, cx, z, s.size * 0.36, depth) }
+    let left = cx - size * 0.5
+    let floor_y = e.horizon + e.focal * 0.5 / z
+    let foot = if s.cut == .Alpha { foot_row(sheet, s.cell) } else { CELL }
+    let top = floor_y - size * foot.to_f32() / 64.0
+    let x0 = std.num.max(0, std.f32.ceil(left - 0.5).to_i32())
+    let x1 = std.num.min(e.w, std.f32.ceil(left + size - 0.5).to_i32())
+    let y0 = std.num.max(0, std.f32.ceil(top - 0.5).to_i32())
+    let y1 = std.num.min(e.h, std.f32.ceil(top + size - 0.5).to_i32())
+    let base = cell_base(s.cell)
+    let texels = 64.0 / size
+    for x in x0..x1 {
+        if depth[x.to_u64()] <= z { continue }
+        let u = std.num.min(std.f32.max((x.to_f32() + 0.5 - left) * texels, 0.0).to_u64(), 63u64)
+        for y in y0..y1 {
+            let v = std.num.min(std.f32.max((y.to_f32() + 0.5 - top) * texels, 0.0).to_u64(), 63u64)
+            if v >= foot { break }
+            draw_texel(mut cv, x, y, sheet, base, u, v, s.cut, shade, haze)
+        }
+    }
+}
+
+/// An open door stands across the middle of its tile, seen in true perspective.
+priv fn draw_door_plane(mut cv: Canvas, s: Sprite, sheet: [u8], e: Eye, depth: Vec<f32>, shade: Shade, haze: u32) {
+    let base = cell_base(s.cell)
+    for x in 0..e.w {
+        let k = column_slope(e, x)
+        let rdx = e.dx + e.rx * k
+        let rdy = e.dy + e.ry * k
+        let toward = if s.spans_x { rdy } else { rdx }
+        if std.f32.abs(toward) < 0.0001 { continue }
+        let z = if s.spans_x { (s.y - e.y) / toward } else { (s.x - e.x) / toward }
+        if z < NEAR || z >= depth[x.to_u64()] { continue }
+        let along = if s.spans_x { e.x + z * rdx - (s.x - 0.5) } else { e.y + z * rdy - (s.y - 0.5) }
+        if along < 0.0 || along >= 1.0 { continue }
+        let flip = if s.spans_x { rdy > 0.0 } else { rdx < 0.0 }
+        let u = std.num.min(((if flip { 1.0 - along } else { along }) * 64.0).to_u64(), 63u64)
+        let height = e.focal / z
+        let top = e.horizon - height * 0.5
+        let y0 = std.num.max(0, std.f32.ceil(top - 0.5).to_i32())
+        let y1 = std.num.min(e.h, std.f32.ceil(top + height - 0.5).to_i32())
+        for y in y0..y1 {
+            let v = std.num.min(std.f32.max((y.to_f32() + 0.5 - top) * 64.0 / height, 0.0).to_u64(), 63u64)
+            draw_texel(mut cv, x, y, sheet, base, u, v, s.cut, shade, haze)
+        }
+    }
+}
+
+@inline
+priv fn draw_texel(mut cv: Canvas, x: i32, y: i32, sheet: [u8], base: u64, u: u64, v: u64, cut: Cutout,
+                   shade: Shade, haze: u32) {
+    let t = base + v * ATLAS_STRIDE + u * 4
+    let a = sheet[t + 3].to_u32()
+    if a < 8 { return }
+    let r = sheet[t]
+    let g = sheet[t + 1]
+    let b = sheet[t + 2]
+    if cut != .Alpha && !is_cut_in(cut, u, v, r.to_u32() + g.to_u32() + b.to_u32()) { return }
+    let i = (y.to_u64() * cv.w.to_u64() + x.to_u64()) * 4
+    let c = rgb(
+        lit_channel(r, shade.r, (haze >> 16) & 255).to_u32(),
+        lit_channel(g, shade.g, (haze >> 8) & 255).to_u32(),
+        lit_channel(b, shade.b, haze & 255).to_u32(),
+    )
+    if a >= 248 { store_rgb(mut cv.px, i, c) } else { blend_rgb(mut cv.px, i, c, a + (a >> 7)) }
+}

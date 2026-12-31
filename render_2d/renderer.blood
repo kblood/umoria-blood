@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_2d
+
+/// The largest frame side `render_2d_frame` accepts.
+pub const MAX_FRAME_PX: u32 = 8192
+
+priv const GOLD: Rgb = Rgb { r: 240, g: 200, b: 88 }
+priv const BONE: Rgb = Rgb { r: 232, g: 222, b: 198 }
+priv const DIM: Rgb = Rgb { r: 160, g: 150, b: 132 }
+priv const RED: Rgb = Rgb { r: 240, g: 84, b: 68 }
+priv const CYAN: Rgb = Rgb { r: 72, g: 232, b: 240 }
+priv const BRONZE: Rgb = Rgb { r: 168, g: 124, b: 60 }
+priv const BRONZE_DARK: Rgb = Rgb { r: 72, g: 48, b: 22 }
+priv const FOG: Rgb = Rgb { r: 8, g: 8, b: 12 }
+priv const BLACK: Rgb = Rgb { r: 0, g: 0, b: 0 }
+
+// ------------------------------------------------------------------ layout
+
+/// Where the parts of a frame go. `map` lies between the bars; the tiles also show faintly
+/// through the message bar above it.
+@derive(Copy, Eq)
+struct Layout { hud: Rect, messages: Rect, map: Rect, hotkeys: Rect, tile: i32 }
+
+/// The HUD panel is left out of frames too narrow to hold it and a usable map.
+priv fn layout(w: i32, h: i32) -> Layout {
+    let hud_w: i32 = if w >= 480 { 220 } else { 0 }
+    let top = std.num.min(34, h)
+    let bottom = std.num.min(40, h - top)
+    let side = std.num.min(w - hud_w, h)
+    let tile: i32 = if side < 700 { 32 } else if side < 1000 { 40 } else { 64 }
+    Layout {
+        hud: Rect { x: 0, y: 0, w: hud_w, h }
+        messages: Rect { x: hud_w, y: 0, w: w - hud_w, h: top }
+        map: Rect { x: hud_w, y: top, w: w - hud_w, h: h - top - bottom }
+        hotkeys: Rect { x: hud_w, y: h - bottom, w: w - hud_w, h: bottom }
+        tile
+    }
+}
+
+/// The top left pixel of the player's tile.
+fn Layout.origin(l: Layout) -> umoria_core.Coord {
+    umoria_core.Coord { y: l.map.y + (l.map.h - l.tile) / 2, x: l.map.x + (l.map.w - l.tile) / 2 }
+}
+
+/// The map square under a frame pixel, relative to the player (`y` south, `x` east).
+/// `None` over the HUD and the bars. Use it to turn mouse clicks into directions.
+pub fn tile_offset_at(out_w: u32, out_h: u32, px: i32, py: i32) -> Option<umoria_core.Coord>
+    requires out_w <= MAX_FRAME_PX && out_h <= MAX_FRAME_PX {
+    let l = layout(out_w.to_i32(), out_h.to_i32())
+    if px < l.map.x || py < l.map.y || px >= l.map.x + l.map.w || py >= l.map.y + l.map.h {
+        return .None
+    }
+    let o = l.origin()
+    .Some(umoria_core.Coord { y: floor_div(py - o.y, l.tile), x: floor_div(px - o.x, l.tile) })
+}
+
+priv fn floor_div(a: i32, b: i32) -> i32 {
+    if a >= 0 { a / b } else { -((b - 1 - a) / b) }
+}
+
+// ------------------------------------------------------------------- frame
+
+/// Draws the game as a tile-based RGBA8 frame of exactly `out_w * out_h * 4` bytes, row-major
+/// from the top left, always opaque.
+pub fn render_2d_frame(gs: umoria_core.GameState, atlas: TileAtlas, out_w: u32, out_h: u32) -> Vec<u8>
+    requires out_w <= MAX_FRAME_PX && out_h <= MAX_FRAME_PX {
+    let c = Canvas.new(out_w.to_i32(), out_h.to_i32())
+    if gs.screen is .Title {
+        draw_title(mut c, atlas)
+    } else {
+        let l = layout(c.w, c.h)
+        draw_map_view(mut c, gs, atlas, l)
+        if l.hud.w > 0 { draw_hud(mut c, gs, atlas, l.hud) }
+        draw_messages(mut c, gs, l.messages)
+        draw_hotkeys(mut c, gs, atlas, l.hotkeys)
+        draw_modal(mut c, gs, atlas, l.map)
+    }
+    let Canvas { px, .. } = move c
+    px
+}
+
+// ---------------------------------------------------------------- lighting
+
+@derive(Copy, Eq)
+enum Light { Unseen, Remembered, Torch, Room, Daylight }
+
+/// The lit room the player stands in, as one flag per dungeon tile. Empty when there is none.
+priv fn lit_room(gs: umoria_core.GameState) -> Vec<bool> {
+    let d = gs.dungeon
+    let start = gs.player.pos
+    if !d.in_bounds(start) || !d.get_tile(start).perma_lit_room { return [] }
+    let seen: Vec<bool> = Vec.filled(d.tiles.len(), false)
+    let queue: Vec<umoria_core.Coord> = [start]
+    let next: u64 = 0
+    seen[d.tile_idx(start)] = true
+    while next < queue.len() {
+        let at = queue[next]
+        next += 1
+        // Walls and doorways are lit but do not pass the light on.
+        if d.get_tile(at).feature_id != umoria_core.TILE_LIGHT_FLOOR { continue }
+        for dy in -1..2i32 {
+            for dx in -1..2i32 {
+                let to = umoria_core.Coord { y: at.y + dy, x: at.x + dx }
+                if d.in_bounds(to) && d.get_tile(to).perma_lit_room && !seen[d.tile_idx(to)] {
+                    seen[d.tile_idx(to)] = true
+                    queue.push(to)
+                }
+            }
+        }
+    }
+    seen
+}
+
+priv fn is_daytime(gs: umoria_core.GameState) -> bool { (gs.turn / 5000) & 1 == 0 }
+
+priv fn light_at(gs: umoria_core.GameState, room: Vec<bool>, at: umoria_core.Coord) -> Light {
+    if !gs.dungeon.in_bounds(at) { return .Unseen }
+    let t = gs.dungeon.get_tile(at)
+    if !t.temporary_light && !t.permanent_light && !t.field_mark { return .Unseen }
+    if gs.player.status.blind > 0 { return .Remembered }
+    if gs.dungeon.level == 0 && t.permanent_light && is_daytime(gs) { return .Daylight }
+    if t.permanent_light && room.len() > 0 && room[gs.dungeon.tile_idx(at)] { return .Room }
+    if t.temporary_light { return .Torch }
+    .Remembered
+}
+
+/// The tint for a light, `d2` squared pixels from the middle of the player's tile.
+fn Light.tint(l: Light, d2: i32, tile: i32) -> Tint {
+    let level = match l {
+        .Unseen => 0,
+        .Daylight => return Tint { r: 262, g: 260, b: 250, grey: 0 },
+        .Remembered => return Tint { r: 92, g: 104, b: 136, grey: 150 },
+        .Torch => 300 - std.num.min(d2 * 14 / (tile * tile), 130),
+        .Room => 280 - std.num.min(d2 / (tile * tile), 90),
+    }
+    let n = level.to_u32()
+    Tint { r: n * 270 / 256, g: n * 240 / 256, b: n * 192 / 256, grey: 0 }
+}
+
+// ---------------------------------------------------------------- map view
+
+/// All 16 terrain tiles scaled to `size` pixels, one after another.
+priv fn scaled_terrain(sheet: [u8], size: i32) -> Vec<Rgb> {
+    let out: Vec<Rgb> = Vec.with_capacity(16 * (size * size).to_u64())
+    for tile in 0..16u32 {
+        for y in 0..size {
+            for x in 0..size {
+                let (col, _) = sample(sheet, tile, x, y, size, size)
+                out.push(col)
+            }
+        }
+    }
+    out
+}
+
+/// Draws a scaled terrain tile at `spot`, lit pixel by pixel.
+priv fn draw_ground(mut c: Canvas, tiles: Vec<Rgb>, index: u32, spot: Rect, light: Light, l: Layout) {
+    let view = Rect { x: l.map.x, y: 0, w: l.map.w, h: l.map.y + l.map.h }
+    let r = spot.overlap(view).overlap(c.bounds())
+    let o = l.origin()
+    let mid_x = o.x + l.tile / 2
+    let mid_y = o.y + l.tile / 2
+    let start = index.to_u64() * (l.tile * l.tile).to_u64()
+    for y in r.y..r.y + r.h {
+        let at = c.offset(r.x, y)
+        let from = start + ((y - spot.y) * l.tile + r.x - spot.x).to_u64()
+        for x in r.x..r.x + r.w {
+            let d2 = (x - mid_x) * (x - mid_x) + (y - mid_y) * (y - mid_y)
+            c.blend(at, light.tint(d2, l.tile).apply(tiles[from]), 256)
+            at += 4
+            from += 1
+        }
+    }
+}
+
+/// The floor item on a tile, if any.
+priv fn item_on(gs: umoria_core.GameState, t: umoria_core.Tile) -> Option<view umoria_core.Item> {
+    if t.treasure_id == 0 { return .None }
+    gs.items.get_view(t.treasure_id.to_u64())
+}
+
+/// Doors, stairs, traps and other items that replace the whole ground tile. Hidden traps are
+/// left out so that nothing gives them away.
+priv fn ground_index(gs: umoria_core.GameState, t: umoria_core.Tile) -> u32 {
+    if item_on(gs, t) is .Some(item) {
+        if item.tval > umoria_core.TV_INVIS_TRAP { return item_icon_index(item.tval, item.sval) }
+    }
+    terrain_tile_index(t, gs.dungeon.level == 0)
+}
+
+priv fn atlas_sheet(atlas: TileAtlas, kind: AtlasKind) -> [u8] {
+    match kind {
+        .Terrain => atlas.terrain.view_of(),
+        .Entities => atlas.entities.view_of(),
+        .Items => atlas.items.view_of(),
+    }
+}
+
+priv fn draw_item(mut c: Canvas, atlas: TileAtlas, item: umoria_core.Item, dst: Rect, tint: Tint, clip: Rect) {
+    let sheet = atlas_sheet(atlas, item_icon_atlas(item.tval, item.sval))
+    c.sprite(sheet, item_icon_index(item.tval, item.sval), dst, tint, clip)
+}
+
+/// A creature standing on a tile, a little larger than the tile and with its feet on the floor.
+priv fn draw_creature(mut c: Canvas, atlas: TileAtlas, index: u32, spot: Rect, tint: Tint, clip: Rect) {
+    let grow = spot.w / 8
+    c.shadow(Rect { x: spot.x + grow, y: spot.y + spot.h * 3 / 4, w: spot.w - 2 * grow, h: spot.h / 4 }, clip)
+    let dst = Rect { x: spot.x - grow / 2, y: spot.y - grow, w: spot.w + grow, h: spot.h + grow }
+    c.sprite(atlas.entities, index, dst, tint, clip)
+}
+
+/// Creatures never get darker than this, so they stay readable at the edge of the light.
+priv fn creature_tint(light: Light, d2: i32, tile: i32) -> Tint {
+    match light {
+        .Unseen | .Remembered => Tint { r: 190, g: 190, b: 220, grey: 60 },
+        _ => light.tint(d2, tile),
+    }
+}
+
+/// Monsters the player can see. `Monster.lit` is UMoria's visibility flag.
+priv fn can_see(m: umoria_core.Monster) -> bool { m.alive && m.lit }
+
+priv fn draw_map_view(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, l: Layout) {
+    let clip = Rect { x: l.map.x, y: 0, w: l.map.w, h: l.map.y + l.map.h }
+    c.fill(clip, FOG, 256)
+    if atlas.terrain.len() != ATLAS_BYTES || clip.w <= 0 || clip.h <= 0 { return }
+    let tiles = scaled_terrain(atlas.terrain, l.tile)
+    let room = lit_room(gs)
+    let o = l.origin()
+    let me = gs.player.pos
+    let t = l.tile
+    let first = umoria_core.Coord { y: floor_div(-o.y, t), x: floor_div(clip.x - o.x, t) }
+    let last = umoria_core.Coord {
+        y: floor_div(clip.h - 1 - o.y, t)
+        x: floor_div(clip.x + clip.w - 1 - o.x, t)
+    }
+    for dy in first.y..last.y + 1 {
+        for dx in first.x..last.x + 1 {
+            let at = umoria_core.Coord { y: me.y + dy, x: me.x + dx }
+            let light = light_at(gs, room, at)
+            if light == .Unseen { continue }
+            let tile = gs.dungeon.get_tile(at)
+            let spot = Rect { x: o.x + dx * t, y: o.y + dy * t, w: t, h: t }
+            draw_ground(mut c, tiles, ground_index(gs, tile), spot, light, l)
+            if item_on(gs, tile) is .Some(item) {
+                let tint = light.tint((dy * dy + dx * dx) * t * t, t)
+                if item.tval == umoria_core.TV_STORE_DOOR && item.sval > 100 {
+                    let number = item.sval - 100
+                    c.text(spot.x + t / 2 - 8, spot.y + t / 2 - 8, "$number", GOLD, 2, 48)
+                } else if item.tval != umoria_core.TV_NOTHING && item.tval < umoria_core.TV_INVIS_TRAP {
+                    let icon = spot.inset(t / 8)
+                    c.shadow(Rect { x: icon.x, y: icon.y + icon.h * 3 / 4, w: icon.w, h: icon.h / 3 }, clip)
+                    draw_item(mut c, atlas, item, icon, tint, clip)
+                }
+            }
+        }
+    }
+    for m in gs.monsters {
+        if !can_see(m) { continue }
+        let dy = m.pos.y - me.y
+        let dx = m.pos.x - me.x
+        if dy < first.y - 1 || dy > last.y + 1 || dx < first.x - 1 || dx > last.x + 1 { continue }
+        let spot = Rect { x: o.x + dx * t, y: o.y + dy * t, w: t, h: t }
+        let tint = creature_tint(light_at(gs, room, m.pos), (dy * dy + dx * dx) * t * t, t)
+        let kind = umoria_core.get_creature(m.creature_id)
+        draw_creature(mut c, atlas, monster_sprite_index(kind.sprite, m.creature_id), spot, tint, clip)
+        if m.hp < m.max_hp {
+            let bar = Rect { x: spot.x + 3, y: spot.y - t / 8, w: t - 6, h: 4 }.overlap(clip)
+            c.fill(bar, BLACK, 256)
+            c.fill(Rect { x: bar.x + 1, y: bar.y + 1, w: portion(m.hp, m.max_hp, t - 8), h: 2 }.overlap(clip), RED, 256)
+        }
+    }
+    draw_creature(mut c, atlas, 0, Rect { x: o.x, y: o.y, w: t, h: t }, Tint.level(272), clip)
+}
+
+/// How much of `width` a value fills, kept within 0..=`width`.
+priv fn portion(value: i32, full: i32, width: i32) -> i32 {
+    if full <= 0 || value <= 0 || width <= 0 { return 0 }
+    if value >= full { return width }
+    let part = (value.to_i64() * width.to_i64() / full.to_i64()).to_i32()
+    std.num.max(part, 1)
+}
+
+// -------------------------------------------------------------------- bars
+
+/// The two newest messages (the last in `GameState.messages`), newest at the bottom.
+priv fn draw_messages(mut c: Canvas, gs: umoria_core.GameState, r: Rect) {
+    c.fill(r, rgb(0x0C0A0E), 200)
+    c.fill(Rect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, BRONZE, 256)
+    let n = gs.messages.len()
+    if n >= 2 { c.text(r.x + 10, r.y + 6, gs.messages[n - 2], DIM, 1, r.w - 20) }
+    if n >= 1 { c.text(r.x + 10, r.y + 20, gs.messages[n - 1], BONE, 1, r.w - 20) }
+}
+
+priv fn draw_hotkeys(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, r: Rect) {
+    c.texture(atlas.terrain, 3, r, Tint.level(130))
+    c.fill(Rect { x: r.x, y: r.y, w: r.w, h: 1 }, BRONZE, 256)
+    let slots_x = r.x + r.w - 6 * 34 - 6
+    if slots_x < r.x { return }
+    c.text(r.x + 10, r.y + 16, "[F1:ASCII] [F2:2D AMoria] [F3:3D] [F4:Controls]", GOLD, 1, slots_x - r.x - 16)
+    for i in 0..6i32 {
+        let slot = Rect { x: slots_x + i * 34, y: r.y + 4, w: 32, h: 32 }
+        c.fill(slot, rgb(0x141014), 256)
+        c.bevel(slot, BRONZE_DARK, BRONZE)
+        let at = i.to_u64()
+        if at >= gs.player.pack_count.to_u64() || at >= gs.player.inventory.len() { continue }
+        let item = gs.player.inventory[at]
+        if item.is_empty() { continue }
+        draw_item(mut c, atlas, item, slot.inset(3), NO_TINT, slot)
+        c.glyph(slot.x + 3, slot.y + 3, 'a' + i.to_u8(), GOLD, 1)
+        if item.count > 1 { c.text_right(slot.x + 30, slot.y + 22, "${item.count}", BONE) }
+    }
+}

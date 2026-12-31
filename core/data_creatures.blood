@@ -1,0 +1,643 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+//
+// Translated from src/data_creatures.cpp (creatures_list and monster_attacks).
+
+namespace umoria_core
+
+// ------------------------------------------------ creature flag constants
+
+// Movement flags (CMOVE).
+pub const CM_ALL_MV_FLAGS: u32 = 0x0000003F
+pub const CM_ATTACK_ONLY: u32 = 0x00000001
+pub const CM_MOVE_NORMAL: u32 = 0x00000002
+pub const CM_ONLY_MAGIC: u32 = 0x00000004
+pub const CM_RANDOM_MOVE: u32 = 0x00000038
+pub const CM_20_RANDOM: u32 = 0x00000008
+pub const CM_40_RANDOM: u32 = 0x00000010
+pub const CM_75_RANDOM: u32 = 0x00000020
+pub const CM_SPECIAL: u32 = 0x003F0000
+pub const CM_INVISIBLE: u32 = 0x00010000
+pub const CM_OPEN_DOOR: u32 = 0x00020000
+pub const CM_PHASE: u32 = 0x00040000
+pub const CM_EATS_OTHER: u32 = 0x00080000
+pub const CM_PICKS_UP: u32 = 0x00100000
+pub const CM_MULTIPLY: u32 = 0x00200000
+pub const CM_SMALL_OBJ: u32 = 0x00800000
+pub const CM_CARRY_OBJ: u32 = 0x01000000
+pub const CM_CARRY_GOLD: u32 = 0x02000000
+pub const CM_TREASURE: u32 = 0x7C000000
+pub const CM_TR_SHIFT: u32 = 26
+pub const CM_60_RANDOM: u32 = 0x04000000
+pub const CM_90_RANDOM: u32 = 0x08000000
+pub const CM_1D2_OBJ: u32 = 0x10000000
+pub const CM_2D2_OBJ: u32 = 0x20000000
+pub const CM_4D2_OBJ: u32 = 0x40000000
+pub const CM_WIN: u32 = 0x80000000
+
+// Spell flags (SPELL).
+pub const CS_FREQ: u32 = 0x0000000F
+pub const CS_SPELLS: u32 = 0x0001FFF0
+pub const CS_TEL_SHORT: u32 = 0x00000010
+pub const CS_TEL_LONG: u32 = 0x00000020
+pub const CS_TEL_TO: u32 = 0x00000040
+pub const CS_LGHT_WND: u32 = 0x00000080
+pub const CS_SER_WND: u32 = 0x00000100
+pub const CS_HOLD_PER: u32 = 0x00000200
+pub const CS_BLIND: u32 = 0x00000400
+pub const CS_CONFUSE: u32 = 0x00000800
+pub const CS_FEAR: u32 = 0x00001000
+pub const CS_SUMMON_MON: u32 = 0x00002000
+pub const CS_SUMMON_UND: u32 = 0x00004000
+pub const CS_SLOW_PER: u32 = 0x00008000
+pub const CS_DRAIN_MANA: u32 = 0x00010000
+pub const CS_BREATHE: u32 = 0x00F80000
+pub const CS_BR_LIGHT: u32 = 0x00080000
+pub const CS_BR_GAS: u32 = 0x00100000
+pub const CS_BR_ACID: u32 = 0x00200000
+pub const CS_BR_FROST: u32 = 0x00400000
+pub const CS_BR_FIRE: u32 = 0x00800000
+
+// Defense flags (CDEFENSE).
+pub const CD_DRAGON: u16 = 0x0001
+pub const CD_ANIMAL: u16 = 0x0002
+pub const CD_EVIL: u16 = 0x0004
+pub const CD_UNDEAD: u16 = 0x0008
+pub const CD_WEAKNESS: u16 = 0x03F0
+pub const CD_FROST: u16 = 0x0010
+pub const CD_FIRE: u16 = 0x0020
+pub const CD_POISON: u16 = 0x0040
+pub const CD_ACID: u16 = 0x0080
+pub const CD_LIGHT: u16 = 0x0100
+pub const CD_STONE: u16 = 0x0200
+pub const CD_NO_SLEEP: u16 = 0x1000
+pub const CD_INFRA: u16 = 0x2000
+pub const CD_MAX_HP: u16 = 0x4000
+
+// ------------------------------------------------------------ level bounds
+
+pub const MON_MAX_LEVELS: i32 = 40
+pub const MON_CHANCE_OF_NASTY: i32 = 50
+pub const MON_ENDGAME_MONSTERS: i32 = 2
+pub const EVIL_IGGY_CREATURE_ID: u16 = 277
+pub const BALROG_CREATURE_ID: u16 = 278
+
+// UMoria's `monster_levels`: cumulative number of creatures (excluding the two endgame
+// creatures) whose level is at most the index. Index 0 counts the townies.
+const MONSTER_LEVELS: [u16; 41] = [
+    8, 19, 34, 49, 59, 73, 81, 90, 96, 105,
+    113, 118, 128, 135, 143, 153, 160, 164, 167, 174,
+    178, 182, 187, 193, 197, 202, 208, 212, 215, 221,
+    227, 231, 235, 239, 244, 250, 256, 261, 265, 270,
+    277,
+]
+
+// ------------------------------------------------------------- public API
+
+pub fn creature_count() -> u64 { MON_MAX_CREATURES }
+
+pub fn monster_attack_count() -> u64 { MON_ATTACK_TYPES }
+
+pub fn balrog_creature_id() -> u16 { BALROG_CREATURE_ID }
+
+/// Looks up a `creatures_list` row by id. Unknown ids fall back to creature 0.
+pub fn get_creature(id: u16) -> CreatureTemplate {
+    match id {
+        0 => CreatureTemplate { id: 0, name: "Filthy Street Urchin", movement: 0x0012000A, spells: 0x00000000, defenses: 0x2034, kill_exp: 0, sleep_counter: 40, area_radius: 4, ac: 1, speed: 11, sprite: 'p', hit_die: Dice { count: 1, sides: 4 }, atk0: 72, atk1: 148, atk2: 0, atk3: 0, level: 0 },
+        1 => CreatureTemplate { id: 1, name: "Blubbering Idiot", movement: 0x0012000A, spells: 0x00000000, defenses: 0x2030, kill_exp: 0, sleep_counter: 0, area_radius: 6, ac: 1, speed: 11, sprite: 'p', hit_die: Dice { count: 1, sides: 2 }, atk0: 79, atk1: 0, atk2: 0, atk3: 0, level: 0 },
+        2 => CreatureTemplate { id: 2, name: "Pitiful-Looking Beggar", movement: 0x0012000A, spells: 0x00000000, defenses: 0x2030, kill_exp: 0, sleep_counter: 40, area_radius: 10, ac: 1, speed: 11, sprite: 'p', hit_die: Dice { count: 1, sides: 4 }, atk0: 72, atk1: 0, atk2: 0, atk3: 0, level: 0 },
+        3 => CreatureTemplate { id: 3, name: "Mangy-Looking Leper", movement: 0x0012000A, spells: 0x00000000, defenses: 0x2030, kill_exp: 0, sleep_counter: 50, area_radius: 10, ac: 1, speed: 11, sprite: 'p', hit_die: Dice { count: 1, sides: 1 }, atk0: 72, atk1: 0, atk2: 0, atk3: 0, level: 0 },
+        4 => CreatureTemplate { id: 4, name: "Squint-Eyed Rogue", movement: 0x07120002, spells: 0x00000000, defenses: 0x2034, kill_exp: 0, sleep_counter: 99, area_radius: 10, ac: 8, speed: 11, sprite: 'p', hit_die: Dice { count: 2, sides: 8 }, atk0: 5, atk1: 149, atk2: 0, atk3: 0, level: 0 },
+        5 => CreatureTemplate { id: 5, name: "Singing, Happy Drunk", movement: 0x06120038, spells: 0x00000000, defenses: 0x2030, kill_exp: 0, sleep_counter: 0, area_radius: 10, ac: 1, speed: 11, sprite: 'p', hit_die: Dice { count: 2, sides: 3 }, atk0: 72, atk1: 0, atk2: 0, atk3: 0, level: 0 },
+        6 => CreatureTemplate { id: 6, name: "Mean-Looking Mercenary", movement: 0x0B12000A, spells: 0x00000000, defenses: 0x2034, kill_exp: 0, sleep_counter: 250, area_radius: 10, ac: 20, speed: 11, sprite: 'p', hit_die: Dice { count: 5, sides: 8 }, atk0: 9, atk1: 0, atk2: 0, atk3: 0, level: 0 },
+        7 => CreatureTemplate { id: 7, name: "Battle-Scarred Veteran", movement: 0x0B12000A, spells: 0x00000000, defenses: 0x2030, kill_exp: 0, sleep_counter: 250, area_radius: 10, ac: 30, speed: 11, sprite: 'p', hit_die: Dice { count: 7, sides: 8 }, atk0: 15, atk1: 0, atk2: 0, atk3: 0, level: 0 },
+        8 => CreatureTemplate { id: 8, name: "Grey Mushroom patch", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 1, sleep_counter: 0, area_radius: 2, ac: 1, speed: 11, sprite: ',', hit_die: Dice { count: 1, sides: 2 }, atk0: 91, atk1: 0, atk2: 0, atk3: 0, level: 1 },
+        9 => CreatureTemplate { id: 9, name: "Giant Yellow Centipede", movement: 0x00000002, spells: 0x00000000, defenses: 0x0002, kill_exp: 2, sleep_counter: 30, area_radius: 8, ac: 12, speed: 11, sprite: 'c', hit_die: Dice { count: 2, sides: 6 }, atk0: 26, atk1: 60, atk2: 0, atk3: 0, level: 1 },
+        10 => CreatureTemplate { id: 10, name: "Giant White Centipede", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 2, sleep_counter: 40, area_radius: 7, ac: 10, speed: 11, sprite: 'c', hit_die: Dice { count: 3, sides: 5 }, atk0: 25, atk1: 59, atk2: 0, atk3: 0, level: 1 },
+        11 => CreatureTemplate { id: 11, name: "White Icky-Thing", movement: 0x00000012, spells: 0x00000000, defenses: 0x0020, kill_exp: 2, sleep_counter: 10, area_radius: 12, ac: 7, speed: 11, sprite: 'i', hit_die: Dice { count: 3, sides: 5 }, atk0: 63, atk1: 0, atk2: 0, atk3: 0, level: 1 },
+        12 => CreatureTemplate { id: 12, name: "Clear Icky-Thing", movement: 0x00010012, spells: 0x00000000, defenses: 0x0020, kill_exp: 1, sleep_counter: 10, area_radius: 12, ac: 6, speed: 11, sprite: 'i', hit_die: Dice { count: 2, sides: 5 }, atk0: 63, atk1: 0, atk2: 0, atk3: 0, level: 1 },
+        13 => CreatureTemplate { id: 13, name: "Giant White Mouse", movement: 0x0020000A, spells: 0x00000000, defenses: 0x2072, kill_exp: 1, sleep_counter: 20, area_radius: 8, ac: 4, speed: 11, sprite: 'r', hit_die: Dice { count: 1, sides: 3 }, atk0: 25, atk1: 0, atk2: 0, atk3: 0, level: 1 },
+        14 => CreatureTemplate { id: 14, name: "Large Brown Snake", movement: 0x0000000A, spells: 0x00000000, defenses: 0x00B2, kill_exp: 3, sleep_counter: 99, area_radius: 4, ac: 35, speed: 10, sprite: 'R', hit_die: Dice { count: 4, sides: 6 }, atk0: 26, atk1: 73, atk2: 0, atk3: 0, level: 1 },
+        15 => CreatureTemplate { id: 15, name: "Large White Snake", movement: 0x00000012, spells: 0x00000000, defenses: 0x00B2, kill_exp: 2, sleep_counter: 99, area_radius: 4, ac: 30, speed: 11, sprite: 'R', hit_die: Dice { count: 3, sides: 6 }, atk0: 24, atk1: 0, atk2: 0, atk3: 0, level: 1 },
+        16 => CreatureTemplate { id: 16, name: "Kobold", movement: 0x07820002, spells: 0x00000000, defenses: 0x2030, kill_exp: 5, sleep_counter: 10, area_radius: 20, ac: 16, speed: 11, sprite: 'k', hit_die: Dice { count: 3, sides: 7 }, atk0: 5, atk1: 0, atk2: 0, atk3: 0, level: 1 },
+        17 => CreatureTemplate { id: 17, name: "White Worm mass", movement: 0x00200022, spells: 0x00000000, defenses: 0x01B2, kill_exp: 2, sleep_counter: 10, area_radius: 7, ac: 1, speed: 10, sprite: 'w', hit_die: Dice { count: 4, sides: 4 }, atk0: 173, atk1: 0, atk2: 0, atk3: 0, level: 1 },
+        18 => CreatureTemplate { id: 18, name: "Floating Eye", movement: 0x00000001, spells: 0x0001000D, defenses: 0x2100, kill_exp: 1, sleep_counter: 10, area_radius: 2, ac: 6, speed: 11, sprite: 'e', hit_die: Dice { count: 3, sides: 6 }, atk0: 146, atk1: 0, atk2: 0, atk3: 0, level: 1 },
+        19 => CreatureTemplate { id: 19, name: "Shrieker Mushroom patch", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 1, sleep_counter: 0, area_radius: 2, ac: 1, speed: 11, sprite: ',', hit_die: Dice { count: 1, sides: 1 }, atk0: 203, atk1: 0, atk2: 0, atk3: 0, level: 2 },
+        20 => CreatureTemplate { id: 20, name: "Blubbering Icky-Thing", movement: 0x0B980012, spells: 0x00000000, defenses: 0x0020, kill_exp: 8, sleep_counter: 10, area_radius: 14, ac: 4, speed: 11, sprite: 'i', hit_die: Dice { count: 5, sides: 8 }, atk0: 174, atk1: 210, atk2: 0, atk3: 0, level: 2 },
+        21 => CreatureTemplate { id: 21, name: "Metallic Green Centipede", movement: 0x00000012, spells: 0x00000000, defenses: 0x0002, kill_exp: 3, sleep_counter: 10, area_radius: 5, ac: 4, speed: 12, sprite: 'c', hit_die: Dice { count: 4, sides: 4 }, atk0: 68, atk1: 0, atk2: 0, atk3: 0, level: 2 },
+        22 => CreatureTemplate { id: 22, name: "Novice Warrior", movement: 0x07020002, spells: 0x00000000, defenses: 0x2030, kill_exp: 6, sleep_counter: 5, area_radius: 20, ac: 16, speed: 11, sprite: 'p', hit_die: Dice { count: 9, sides: 4 }, atk0: 6, atk1: 0, atk2: 0, atk3: 0, level: 2 },
+        23 => CreatureTemplate { id: 23, name: "Novice Rogue", movement: 0x07120002, spells: 0x00000000, defenses: 0x2034, kill_exp: 6, sleep_counter: 5, area_radius: 20, ac: 12, speed: 11, sprite: 'p', hit_die: Dice { count: 8, sides: 4 }, atk0: 5, atk1: 148, atk2: 0, atk3: 0, level: 2 },
+        24 => CreatureTemplate { id: 24, name: "Novice Priest", movement: 0x07020002, spells: 0x0000108C, defenses: 0x2030, kill_exp: 7, sleep_counter: 5, area_radius: 20, ac: 10, speed: 11, sprite: 'p', hit_die: Dice { count: 7, sides: 4 }, atk0: 4, atk1: 0, atk2: 0, atk3: 0, level: 2 },
+        25 => CreatureTemplate { id: 25, name: "Novice Mage", movement: 0x07020002, spells: 0x0000089C, defenses: 0x2030, kill_exp: 7, sleep_counter: 5, area_radius: 20, ac: 6, speed: 11, sprite: 'p', hit_die: Dice { count: 6, sides: 4 }, atk0: 3, atk1: 0, atk2: 0, atk3: 0, level: 2 },
+        26 => CreatureTemplate { id: 26, name: "Yellow Mushroom patch", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 2, sleep_counter: 0, area_radius: 2, ac: 1, speed: 11, sprite: ',', hit_die: Dice { count: 1, sides: 1 }, atk0: 100, atk1: 0, atk2: 0, atk3: 0, level: 2 },
+        27 => CreatureTemplate { id: 27, name: "White Jelly", movement: 0x00000001, spells: 0x00000000, defenses: 0x11A0, kill_exp: 10, sleep_counter: 99, area_radius: 2, ac: 1, speed: 12, sprite: 'J', hit_die: Dice { count: 8, sides: 8 }, atk0: 168, atk1: 0, atk2: 0, atk3: 0, level: 2 },
+        28 => CreatureTemplate { id: 28, name: "Giant Green Frog", movement: 0x0000000A, spells: 0x00000000, defenses: 0x00A2, kill_exp: 6, sleep_counter: 30, area_radius: 12, ac: 8, speed: 11, sprite: 'f', hit_die: Dice { count: 2, sides: 8 }, atk0: 26, atk1: 0, atk2: 0, atk3: 0, level: 2 },
+        29 => CreatureTemplate { id: 29, name: "Giant Black Ant", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 8, sleep_counter: 80, area_radius: 8, ac: 20, speed: 11, sprite: 'a', hit_die: Dice { count: 3, sides: 6 }, atk0: 27, atk1: 0, atk2: 0, atk3: 0, level: 2 },
+        30 => CreatureTemplate { id: 30, name: "White Harpy", movement: 0x00000012, spells: 0x00000000, defenses: 0x2034, kill_exp: 5, sleep_counter: 10, area_radius: 16, ac: 17, speed: 11, sprite: 'h', hit_die: Dice { count: 2, sides: 5 }, atk0: 49, atk1: 49, atk2: 25, atk3: 0, level: 2 },
+        31 => CreatureTemplate { id: 31, name: "Blue Yeek", movement: 0x07020002, spells: 0x00000000, defenses: 0x2030, kill_exp: 4, sleep_counter: 10, area_radius: 18, ac: 14, speed: 11, sprite: 'y', hit_die: Dice { count: 2, sides: 6 }, atk0: 4, atk1: 0, atk2: 0, atk3: 0, level: 2 },
+        32 => CreatureTemplate { id: 32, name: "Green Worm mass", movement: 0x00200022, spells: 0x00000000, defenses: 0x0132, kill_exp: 3, sleep_counter: 10, area_radius: 7, ac: 3, speed: 10, sprite: 'w', hit_die: Dice { count: 6, sides: 4 }, atk0: 140, atk1: 0, atk2: 0, atk3: 0, level: 2 },
+        33 => CreatureTemplate { id: 33, name: "Large Black Snake", movement: 0x0000000A, spells: 0x00000000, defenses: 0x00B2, kill_exp: 9, sleep_counter: 75, area_radius: 5, ac: 38, speed: 10, sprite: 'R', hit_die: Dice { count: 4, sides: 8 }, atk0: 27, atk1: 74, atk2: 0, atk3: 0, level: 2 },
+        34 => CreatureTemplate { id: 34, name: "Poltergeist", movement: 0x0F95003A, spells: 0x0000001F, defenses: 0x110C, kill_exp: 6, sleep_counter: 10, area_radius: 8, ac: 15, speed: 13, sprite: 'G', hit_die: Dice { count: 2, sides: 5 }, atk0: 93, atk1: 0, atk2: 0, atk3: 0, level: 3 },
+        35 => CreatureTemplate { id: 35, name: "Metallic Blue Centipede", movement: 0x00000012, spells: 0x00000000, defenses: 0x0002, kill_exp: 7, sleep_counter: 15, area_radius: 6, ac: 6, speed: 12, sprite: 'c', hit_die: Dice { count: 4, sides: 5 }, atk0: 69, atk1: 0, atk2: 0, atk3: 0, level: 3 },
+        36 => CreatureTemplate { id: 36, name: "Giant White Louse", movement: 0x00200022, spells: 0x00000000, defenses: 0x01F2, kill_exp: 1, sleep_counter: 10, area_radius: 6, ac: 5, speed: 12, sprite: 'l', hit_die: Dice { count: 1, sides: 1 }, atk0: 24, atk1: 0, atk2: 0, atk3: 0, level: 3 },
+        37 => CreatureTemplate { id: 37, name: "Black Naga", movement: 0x0710000A, spells: 0x00000000, defenses: 0x20E4, kill_exp: 20, sleep_counter: 120, area_radius: 16, ac: 40, speed: 11, sprite: 'n', hit_die: Dice { count: 6, sides: 8 }, atk0: 75, atk1: 0, atk2: 0, atk3: 0, level: 3 },
+        38 => CreatureTemplate { id: 38, name: "Spotted Mushroom patch", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 3, sleep_counter: 0, area_radius: 2, ac: 1, speed: 11, sprite: ',', hit_die: Dice { count: 1, sides: 1 }, atk0: 175, atk1: 0, atk2: 0, atk3: 0, level: 3 },
+        39 => CreatureTemplate { id: 39, name: "Yellow Jelly", movement: 0x00000001, spells: 0x0001000F, defenses: 0x11A0, kill_exp: 12, sleep_counter: 99, area_radius: 2, ac: 1, speed: 12, sprite: 'J', hit_die: Dice { count: 10, sides: 8 }, atk0: 169, atk1: 0, atk2: 0, atk3: 0, level: 3 },
+        40 => CreatureTemplate { id: 40, name: "Scruffy-Looking Hobbit", movement: 0x07920002, spells: 0x00000000, defenses: 0x2034, kill_exp: 4, sleep_counter: 10, area_radius: 16, ac: 8, speed: 11, sprite: 'p', hit_die: Dice { count: 3, sides: 5 }, atk0: 3, atk1: 148, atk2: 0, atk3: 0, level: 3 },
+        41 => CreatureTemplate { id: 41, name: "Huge Brown Bat", movement: 0x00000022, spells: 0x00000000, defenses: 0x2162, kill_exp: 4, sleep_counter: 40, area_radius: 8, ac: 12, speed: 13, sprite: 'b', hit_die: Dice { count: 2, sides: 6 }, atk0: 25, atk1: 0, atk2: 0, atk3: 0, level: 3 },
+        42 => CreatureTemplate { id: 42, name: "Giant White Ant", movement: 0x00000002, spells: 0x00000000, defenses: 0x0002, kill_exp: 7, sleep_counter: 80, area_radius: 8, ac: 16, speed: 11, sprite: 'a', hit_die: Dice { count: 3, sides: 6 }, atk0: 27, atk1: 0, atk2: 0, atk3: 0, level: 3 },
+        43 => CreatureTemplate { id: 43, name: "Yellow Mold", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 9, sleep_counter: 99, area_radius: 2, ac: 10, speed: 11, sprite: 'm', hit_die: Dice { count: 8, sides: 8 }, atk0: 3, atk1: 0, atk2: 0, atk3: 0, level: 3 },
+        44 => CreatureTemplate { id: 44, name: "Metallic Red Centipede", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 12, sleep_counter: 20, area_radius: 8, ac: 9, speed: 12, sprite: 'c', hit_die: Dice { count: 4, sides: 8 }, atk0: 69, atk1: 0, atk2: 0, atk3: 0, level: 3 },
+        45 => CreatureTemplate { id: 45, name: "Yellow Worm mass", movement: 0x00200022, spells: 0x00000000, defenses: 0x01B2, kill_exp: 4, sleep_counter: 10, area_radius: 7, ac: 4, speed: 10, sprite: 'w', hit_die: Dice { count: 4, sides: 8 }, atk0: 182, atk1: 0, atk2: 0, atk3: 0, level: 3 },
+        46 => CreatureTemplate { id: 46, name: "Large Green Snake", movement: 0x0000000A, spells: 0x00000000, defenses: 0x00B2, kill_exp: 10, sleep_counter: 70, area_radius: 5, ac: 40, speed: 10, sprite: 'R', hit_die: Dice { count: 6, sides: 8 }, atk0: 27, atk1: 74, atk2: 0, atk3: 0, level: 3 },
+        47 => CreatureTemplate { id: 47, name: "Radiation Eye", movement: 0x00000001, spells: 0x0001000B, defenses: 0x2100, kill_exp: 6, sleep_counter: 10, area_radius: 2, ac: 6, speed: 11, sprite: 'e', hit_die: Dice { count: 3, sides: 6 }, atk0: 88, atk1: 0, atk2: 0, atk3: 0, level: 3 },
+        48 => CreatureTemplate { id: 48, name: "Drooling Harpy", movement: 0x00000012, spells: 0x00000000, defenses: 0x2034, kill_exp: 7, sleep_counter: 10, area_radius: 16, ac: 22, speed: 11, sprite: 'h', hit_die: Dice { count: 2, sides: 8 }, atk0: 49, atk1: 49, atk2: 25, atk3: 79, level: 3 },
+        49 => CreatureTemplate { id: 49, name: "Silver Mouse", movement: 0x0020000A, spells: 0x00000000, defenses: 0x0072, kill_exp: 1, sleep_counter: 10, area_radius: 8, ac: 5, speed: 11, sprite: 'r', hit_die: Dice { count: 1, sides: 1 }, atk0: 212, atk1: 0, atk2: 0, atk3: 0, level: 4 },
+        50 => CreatureTemplate { id: 50, name: "Black Mushroom patch", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 8, sleep_counter: 0, area_radius: 2, ac: 1, speed: 11, sprite: ',', hit_die: Dice { count: 8, sides: 8 }, atk0: 71, atk1: 0, atk2: 0, atk3: 0, level: 4 },
+        51 => CreatureTemplate { id: 51, name: "Blue Jelly", movement: 0x00000001, spells: 0x00400000, defenses: 0x11A0, kill_exp: 14, sleep_counter: 99, area_radius: 2, ac: 1, speed: 11, sprite: 'J', hit_die: Dice { count: 12, sides: 8 }, atk0: 125, atk1: 0, atk2: 0, atk3: 0, level: 4 },
+        52 => CreatureTemplate { id: 52, name: "Creeping Copper Coins", movement: 0x12000002, spells: 0x00000000, defenses: 0x1000, kill_exp: 9, sleep_counter: 10, area_radius: 3, ac: 24, speed: 10, sprite: '$', hit_die: Dice { count: 7, sides: 8 }, atk0: 3, atk1: 170, atk2: 0, atk3: 0, level: 4 },
+        53 => CreatureTemplate { id: 53, name: "Giant White Rat", movement: 0x0020000A, spells: 0x00000000, defenses: 0x2072, kill_exp: 1, sleep_counter: 30, area_radius: 8, ac: 7, speed: 11, sprite: 'r', hit_die: Dice { count: 2, sides: 2 }, atk0: 153, atk1: 0, atk2: 0, atk3: 0, level: 4 },
+        54 => CreatureTemplate { id: 54, name: "Giant Black Centipede", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 11, sleep_counter: 30, area_radius: 8, ac: 20, speed: 11, sprite: 'c', hit_die: Dice { count: 5, sides: 8 }, atk0: 25, atk1: 59, atk2: 0, atk3: 0, level: 4 },
+        55 => CreatureTemplate { id: 55, name: "Giant Blue Centipede", movement: 0x00000002, spells: 0x00000000, defenses: 0x0002, kill_exp: 10, sleep_counter: 50, area_radius: 8, ac: 20, speed: 11, sprite: 'c', hit_die: Dice { count: 4, sides: 8 }, atk0: 26, atk1: 61, atk2: 0, atk3: 0, level: 4 },
+        56 => CreatureTemplate { id: 56, name: "Blue Worm mass", movement: 0x00200022, spells: 0x00400000, defenses: 0x01A2, kill_exp: 5, sleep_counter: 10, area_radius: 7, ac: 12, speed: 10, sprite: 'w', hit_die: Dice { count: 5, sides: 8 }, atk0: 129, atk1: 0, atk2: 0, atk3: 0, level: 4 },
+        57 => CreatureTemplate { id: 57, name: "Large Grey Snake", movement: 0x0000000A, spells: 0x00000000, defenses: 0x00B2, kill_exp: 14, sleep_counter: 50, area_radius: 6, ac: 41, speed: 10, sprite: 'R', hit_die: Dice { count: 6, sides: 8 }, atk0: 28, atk1: 75, atk2: 0, atk3: 0, level: 4 },
+        58 => CreatureTemplate { id: 58, name: "Jackal", movement: 0x00000012, spells: 0x00000000, defenses: 0x2032, kill_exp: 8, sleep_counter: 30, area_radius: 12, ac: 16, speed: 11, sprite: 'j', hit_die: Dice { count: 3, sides: 8 }, atk0: 29, atk1: 0, atk2: 0, atk3: 0, level: 4 },
+        59 => CreatureTemplate { id: 59, name: "Green Naga", movement: 0x0710000A, spells: 0x00200000, defenses: 0x2064, kill_exp: 30, sleep_counter: 120, area_radius: 18, ac: 40, speed: 11, sprite: 'n', hit_die: Dice { count: 9, sides: 8 }, atk0: 75, atk1: 118, atk2: 0, atk3: 0, level: 5 },
+        60 => CreatureTemplate { id: 60, name: "Green Glutton Ghost", movement: 0x0F950032, spells: 0x0000003F, defenses: 0x110C, kill_exp: 15, sleep_counter: 10, area_radius: 10, ac: 20, speed: 13, sprite: 'G', hit_die: Dice { count: 3, sides: 6 }, atk0: 211, atk1: 0, atk2: 0, atk3: 0, level: 5 },
+        61 => CreatureTemplate { id: 61, name: "White Mushroom patch", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 5, sleep_counter: 0, area_radius: 2, ac: 1, speed: 11, sprite: ',', hit_die: Dice { count: 1, sides: 1 }, atk0: 147, atk1: 0, atk2: 0, atk3: 0, level: 5 },
+        62 => CreatureTemplate { id: 62, name: "Green Jelly", movement: 0x00000001, spells: 0x00200000, defenses: 0x1120, kill_exp: 18, sleep_counter: 99, area_radius: 2, ac: 1, speed: 12, sprite: 'J', hit_die: Dice { count: 22, sides: 8 }, atk0: 136, atk1: 0, atk2: 0, atk3: 0, level: 5 },
+        63 => CreatureTemplate { id: 63, name: "Skeleton Kobold", movement: 0x00020002, spells: 0x00000000, defenses: 0x100C, kill_exp: 12, sleep_counter: 40, area_radius: 20, ac: 26, speed: 11, sprite: 's', hit_die: Dice { count: 5, sides: 8 }, atk0: 5, atk1: 0, atk2: 0, atk3: 0, level: 5 },
+        64 => CreatureTemplate { id: 64, name: "Silver Jelly", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 15, sleep_counter: 40, area_radius: 2, ac: 25, speed: 11, sprite: 'J', hit_die: Dice { count: 20, sides: 8 }, atk0: 213, atk1: 0, atk2: 0, atk3: 0, level: 5 },
+        65 => CreatureTemplate { id: 65, name: "Giant Black Frog", movement: 0x0000000A, spells: 0x00000000, defenses: 0x00A2, kill_exp: 12, sleep_counter: 40, area_radius: 12, ac: 18, speed: 11, sprite: 'f', hit_die: Dice { count: 4, sides: 8 }, atk0: 29, atk1: 0, atk2: 0, atk3: 0, level: 5 },
+        66 => CreatureTemplate { id: 66, name: "Grey Icky-Thing", movement: 0x00000012, spells: 0x00000000, defenses: 0x0020, kill_exp: 10, sleep_counter: 15, area_radius: 14, ac: 12, speed: 11, sprite: 'i', hit_die: Dice { count: 4, sides: 8 }, atk0: 66, atk1: 0, atk2: 0, atk3: 0, level: 5 },
+        67 => CreatureTemplate { id: 67, name: "Disenchanter Eye", movement: 0x00000001, spells: 0x00010009, defenses: 0x2100, kill_exp: 20, sleep_counter: 10, area_radius: 2, ac: 10, speed: 10, sprite: 'e', hit_die: Dice { count: 7, sides: 8 }, atk0: 207, atk1: 0, atk2: 0, atk3: 0, level: 5 },
+        68 => CreatureTemplate { id: 68, name: "Black Yeek", movement: 0x07020002, spells: 0x00000000, defenses: 0x2030, kill_exp: 8, sleep_counter: 10, area_radius: 18, ac: 16, speed: 11, sprite: 'y', hit_die: Dice { count: 2, sides: 8 }, atk0: 4, atk1: 0, atk2: 0, atk3: 0, level: 5 },
+        69 => CreatureTemplate { id: 69, name: "Red Worm mass", movement: 0x00200022, spells: 0x00800000, defenses: 0x2192, kill_exp: 6, sleep_counter: 10, area_radius: 7, ac: 12, speed: 10, sprite: 'w', hit_die: Dice { count: 5, sides: 8 }, atk0: 111, atk1: 0, atk2: 0, atk3: 0, level: 5 },
+        70 => CreatureTemplate { id: 70, name: "Giant House Fly", movement: 0x00000022, spells: 0x00000000, defenses: 0x0062, kill_exp: 10, sleep_counter: 20, area_radius: 12, ac: 16, speed: 13, sprite: 'F', hit_die: Dice { count: 3, sides: 8 }, atk0: 25, atk1: 0, atk2: 0, atk3: 0, level: 5 },
+        71 => CreatureTemplate { id: 71, name: "Copperhead Snake", movement: 0x00000012, spells: 0x00000000, defenses: 0x00B2, kill_exp: 15, sleep_counter: 1, area_radius: 6, ac: 20, speed: 11, sprite: 'R', hit_die: Dice { count: 4, sides: 6 }, atk0: 158, atk1: 0, atk2: 0, atk3: 0, level: 5 },
+        72 => CreatureTemplate { id: 72, name: "Rot Jelly", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 15, sleep_counter: 99, area_radius: 2, ac: 30, speed: 11, sprite: 'J', hit_die: Dice { count: 20, sides: 8 }, atk0: 209, atk1: 0, atk2: 0, atk3: 0, level: 5 },
+        73 => CreatureTemplate { id: 73, name: "Purple Mushroom patch", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 12, sleep_counter: 0, area_radius: 2, ac: 1, speed: 12, sprite: ',', hit_die: Dice { count: 1, sides: 1 }, atk0: 183, atk1: 0, atk2: 0, atk3: 0, level: 6 },
+        74 => CreatureTemplate { id: 74, name: "Brown Mold", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 20, sleep_counter: 99, area_radius: 2, ac: 12, speed: 11, sprite: 'm', hit_die: Dice { count: 15, sides: 8 }, atk0: 89, atk1: 0, atk2: 0, atk3: 0, level: 6 },
+        75 => CreatureTemplate { id: 75, name: "Giant Brown Bat", movement: 0x0000001A, spells: 0x00000000, defenses: 0x2162, kill_exp: 10, sleep_counter: 30, area_radius: 10, ac: 15, speed: 13, sprite: 'b', hit_die: Dice { count: 3, sides: 8 }, atk0: 26, atk1: 0, atk2: 0, atk3: 0, level: 6 },
+        76 => CreatureTemplate { id: 76, name: "Creeping Silver Coins", movement: 0x16000002, spells: 0x00000000, defenses: 0x1000, kill_exp: 18, sleep_counter: 10, area_radius: 4, ac: 30, speed: 10, sprite: '$', hit_die: Dice { count: 12, sides: 8 }, atk0: 5, atk1: 171, atk2: 0, atk3: 0, level: 6 },
+        77 => CreatureTemplate { id: 77, name: "Orc", movement: 0x0B020002, spells: 0x00000000, defenses: 0x2034, kill_exp: 16, sleep_counter: 30, area_radius: 20, ac: 32, speed: 11, sprite: 'o', hit_die: Dice { count: 9, sides: 8 }, atk0: 7, atk1: 0, atk2: 0, atk3: 0, level: 6 },
+        78 => CreatureTemplate { id: 78, name: "Grey Harpy", movement: 0x00000012, spells: 0x00000000, defenses: 0x2034, kill_exp: 14, sleep_counter: 10, area_radius: 16, ac: 20, speed: 12, sprite: 'h', hit_die: Dice { count: 3, sides: 8 }, atk0: 50, atk1: 50, atk2: 25, atk3: 0, level: 6 },
+        79 => CreatureTemplate { id: 79, name: "Blue Icky-Thing", movement: 0x00000012, spells: 0x00400000, defenses: 0x0020, kill_exp: 12, sleep_counter: 20, area_radius: 14, ac: 14, speed: 11, sprite: 'i', hit_die: Dice { count: 4, sides: 8 }, atk0: 126, atk1: 0, atk2: 0, atk3: 0, level: 6 },
+        80 => CreatureTemplate { id: 80, name: "Rattlesnake", movement: 0x00000012, spells: 0x00000000, defenses: 0x00B2, kill_exp: 20, sleep_counter: 1, area_radius: 6, ac: 24, speed: 11, sprite: 'R', hit_die: Dice { count: 6, sides: 7 }, atk0: 159, atk1: 0, atk2: 0, atk3: 0, level: 6 },
+        81 => CreatureTemplate { id: 81, name: "Bloodshot Eye", movement: 0x00000001, spells: 0x00010007, defenses: 0x2100, kill_exp: 15, sleep_counter: 10, area_radius: 2, ac: 6, speed: 11, sprite: 'e', hit_die: Dice { count: 4, sides: 8 }, atk0: 143, atk1: 0, atk2: 0, atk3: 0, level: 7 },
+        82 => CreatureTemplate { id: 82, name: "Red Naga", movement: 0x0710000A, spells: 0x00000000, defenses: 0x20E4, kill_exp: 40, sleep_counter: 120, area_radius: 20, ac: 40, speed: 11, sprite: 'n', hit_die: Dice { count: 11, sides: 8 }, atk0: 76, atk1: 82, atk2: 0, atk3: 0, level: 7 },
+        83 => CreatureTemplate { id: 83, name: "Red Jelly", movement: 0x00000001, spells: 0x00000000, defenses: 0x11A0, kill_exp: 26, sleep_counter: 99, area_radius: 2, ac: 1, speed: 11, sprite: 'J', hit_die: Dice { count: 26, sides: 8 }, atk0: 87, atk1: 0, atk2: 0, atk3: 0, level: 7 },
+        84 => CreatureTemplate { id: 84, name: "Giant Red Frog", movement: 0x0000000A, spells: 0x00000000, defenses: 0x00A2, kill_exp: 16, sleep_counter: 50, area_radius: 12, ac: 16, speed: 11, sprite: 'f', hit_die: Dice { count: 5, sides: 8 }, atk0: 83, atk1: 0, atk2: 0, atk3: 0, level: 7 },
+        85 => CreatureTemplate { id: 85, name: "Green Icky-Thing", movement: 0x00000012, spells: 0x00000000, defenses: 0x0020, kill_exp: 18, sleep_counter: 20, area_radius: 14, ac: 12, speed: 11, sprite: 'i', hit_die: Dice { count: 5, sides: 8 }, atk0: 137, atk1: 0, atk2: 0, atk3: 0, level: 7 },
+        86 => CreatureTemplate { id: 86, name: "Zombie Kobold", movement: 0x00020002, spells: 0x00000000, defenses: 0x102C, kill_exp: 14, sleep_counter: 30, area_radius: 20, ac: 14, speed: 11, sprite: 'z', hit_die: Dice { count: 6, sides: 8 }, atk0: 1, atk1: 1, atk2: 0, atk3: 0, level: 7 },
+        87 => CreatureTemplate { id: 87, name: "Lost Soul", movement: 0x0F95001A, spells: 0x0001002F, defenses: 0x110C, kill_exp: 18, sleep_counter: 10, area_radius: 12, ac: 10, speed: 11, sprite: 'G', hit_die: Dice { count: 2, sides: 8 }, atk0: 11, atk1: 185, atk2: 0, atk3: 0, level: 7 },
+        88 => CreatureTemplate { id: 88, name: "Greedy Little Gnome", movement: 0x0B920002, spells: 0x00000000, defenses: 0x2034, kill_exp: 13, sleep_counter: 10, area_radius: 18, ac: 14, speed: 11, sprite: 'p', hit_die: Dice { count: 3, sides: 8 }, atk0: 6, atk1: 149, atk2: 0, atk3: 0, level: 7 },
+        89 => CreatureTemplate { id: 89, name: "Giant Green Fly", movement: 0x00000022, spells: 0x00000000, defenses: 0x0062, kill_exp: 15, sleep_counter: 20, area_radius: 12, ac: 14, speed: 12, sprite: 'F', hit_die: Dice { count: 3, sides: 8 }, atk0: 27, atk1: 0, atk2: 0, atk3: 0, level: 7 },
+        90 => CreatureTemplate { id: 90, name: "Brown Yeek", movement: 0x07020002, spells: 0x00000000, defenses: 0x2030, kill_exp: 11, sleep_counter: 10, area_radius: 18, ac: 18, speed: 11, sprite: 'y', hit_die: Dice { count: 3, sides: 8 }, atk0: 5, atk1: 0, atk2: 0, atk3: 0, level: 8 },
+        91 => CreatureTemplate { id: 91, name: "Green Mold", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 28, sleep_counter: 75, area_radius: 2, ac: 14, speed: 11, sprite: 'm', hit_die: Dice { count: 21, sides: 8 }, atk0: 94, atk1: 0, atk2: 0, atk3: 0, level: 8 },
+        92 => CreatureTemplate { id: 92, name: "Skeleton Orc", movement: 0x00020002, spells: 0x00000000, defenses: 0x100C, kill_exp: 26, sleep_counter: 40, area_radius: 20, ac: 36, speed: 11, sprite: 's', hit_die: Dice { count: 10, sides: 8 }, atk0: 14, atk1: 0, atk2: 0, atk3: 0, level: 8 },
+        93 => CreatureTemplate { id: 93, name: "Seedy Looking Human", movement: 0x13020002, spells: 0x00000000, defenses: 0x2034, kill_exp: 22, sleep_counter: 20, area_radius: 20, ac: 26, speed: 11, sprite: 'p', hit_die: Dice { count: 8, sides: 8 }, atk0: 17, atk1: 0, atk2: 0, atk3: 0, level: 8 },
+        94 => CreatureTemplate { id: 94, name: "Red Icky-Thing", movement: 0x00000012, spells: 0x00200000, defenses: 0x0020, kill_exp: 22, sleep_counter: 20, area_radius: 14, ac: 18, speed: 12, sprite: 'i', hit_die: Dice { count: 4, sides: 8 }, atk0: 64, atk1: 117, atk2: 0, atk3: 0, level: 8 },
+        95 => CreatureTemplate { id: 95, name: "Bandit", movement: 0x13120002, spells: 0x00000000, defenses: 0x2034, kill_exp: 26, sleep_counter: 10, area_radius: 20, ac: 24, speed: 11, sprite: 'p', hit_die: Dice { count: 8, sides: 8 }, atk0: 13, atk1: 148, atk2: 0, atk3: 0, level: 8 },
+        96 => CreatureTemplate { id: 96, name: "Yeti", movement: 0x00020002, spells: 0x00400000, defenses: 0x2024, kill_exp: 30, sleep_counter: 10, area_radius: 20, ac: 24, speed: 11, sprite: 'Y', hit_die: Dice { count: 11, sides: 8 }, atk0: 51, atk1: 51, atk2: 27, atk3: 0, level: 9 },
+        97 => CreatureTemplate { id: 97, name: "Bloodshot Icky-Thing", movement: 0x00000012, spells: 0x0001000B, defenses: 0x0020, kill_exp: 24, sleep_counter: 20, area_radius: 14, ac: 18, speed: 11, sprite: 'i', hit_die: Dice { count: 7, sides: 8 }, atk0: 65, atk1: 139, atk2: 0, atk3: 0, level: 9 },
+        98 => CreatureTemplate { id: 98, name: "Giant Grey Rat", movement: 0x0020000A, spells: 0x00000000, defenses: 0x2072, kill_exp: 2, sleep_counter: 20, area_radius: 8, ac: 12, speed: 11, sprite: 'r', hit_die: Dice { count: 2, sides: 3 }, atk0: 154, atk1: 0, atk2: 0, atk3: 0, level: 9 },
+        99 => CreatureTemplate { id: 99, name: "Black Harpy", movement: 0x0000000A, spells: 0x00000000, defenses: 0x2034, kill_exp: 19, sleep_counter: 10, area_radius: 16, ac: 22, speed: 12, sprite: 'h', hit_die: Dice { count: 3, sides: 8 }, atk0: 50, atk1: 50, atk2: 26, atk3: 0, level: 9 },
+        100 => CreatureTemplate { id: 100, name: "Giant Black Bat", movement: 0x00000012, spells: 0x00000000, defenses: 0x2162, kill_exp: 16, sleep_counter: 25, area_radius: 12, ac: 18, speed: 13, sprite: 'b', hit_die: Dice { count: 2, sides: 8 }, atk0: 29, atk1: 0, atk2: 0, atk3: 0, level: 9 },
+        101 => CreatureTemplate { id: 101, name: "Clear Yeek", movement: 0x07030002, spells: 0x00000000, defenses: 0x0030, kill_exp: 14, sleep_counter: 10, area_radius: 18, ac: 24, speed: 11, sprite: 'y', hit_die: Dice { count: 3, sides: 6 }, atk0: 4, atk1: 0, atk2: 0, atk3: 0, level: 9 },
+        102 => CreatureTemplate { id: 102, name: "Orc Shaman", movement: 0x0B020002, spells: 0x00008085, defenses: 0x2034, kill_exp: 30, sleep_counter: 20, area_radius: 20, ac: 15, speed: 11, sprite: 'o', hit_die: Dice { count: 7, sides: 8 }, atk0: 5, atk1: 0, atk2: 0, atk3: 0, level: 9 },
+        103 => CreatureTemplate { id: 103, name: "Giant Red Ant", movement: 0x00000002, spells: 0x00000000, defenses: 0x0002, kill_exp: 22, sleep_counter: 60, area_radius: 12, ac: 34, speed: 11, sprite: 'a', hit_die: Dice { count: 4, sides: 8 }, atk0: 27, atk1: 85, atk2: 0, atk3: 0, level: 9 },
+        104 => CreatureTemplate { id: 104, name: "King Cobra", movement: 0x00000012, spells: 0x00000000, defenses: 0x00B2, kill_exp: 28, sleep_counter: 1, area_radius: 8, ac: 30, speed: 11, sprite: 'R', hit_die: Dice { count: 8, sides: 8 }, atk0: 144, atk1: 161, atk2: 0, atk3: 0, level: 9 },
+        105 => CreatureTemplate { id: 105, name: "Clear Mushroom patch", movement: 0x00210001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 1, sleep_counter: 0, area_radius: 4, ac: 1, speed: 12, sprite: ',', hit_die: Dice { count: 1, sides: 1 }, atk0: 70, atk1: 0, atk2: 0, atk3: 0, level: 10 },
+        106 => CreatureTemplate { id: 106, name: "Giant White Tick", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0022, kill_exp: 27, sleep_counter: 20, area_radius: 12, ac: 40, speed: 10, sprite: 't', hit_die: Dice { count: 15, sides: 8 }, atk0: 160, atk1: 0, atk2: 0, atk3: 0, level: 10 },
+        107 => CreatureTemplate { id: 107, name: "Hairy Mold", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 32, sleep_counter: 70, area_radius: 2, ac: 15, speed: 11, sprite: 'm', hit_die: Dice { count: 15, sides: 8 }, atk0: 151, atk1: 0, atk2: 0, atk3: 0, level: 10 },
+        108 => CreatureTemplate { id: 108, name: "Disenchanter Mold", movement: 0x00000001, spells: 0x0001000B, defenses: 0x10A0, kill_exp: 40, sleep_counter: 70, area_radius: 2, ac: 20, speed: 11, sprite: 'm', hit_die: Dice { count: 16, sides: 8 }, atk0: 206, atk1: 0, atk2: 0, atk3: 0, level: 10 },
+        109 => CreatureTemplate { id: 109, name: "Giant Red Centipede", movement: 0x00000002, spells: 0x00000000, defenses: 0x0002, kill_exp: 24, sleep_counter: 50, area_radius: 12, ac: 26, speed: 12, sprite: 'c', hit_die: Dice { count: 3, sides: 8 }, atk0: 25, atk1: 164, atk2: 0, atk3: 0, level: 10 },
+        110 => CreatureTemplate { id: 110, name: "Creeping Gold Coins", movement: 0x1A000002, spells: 0x00000000, defenses: 0x1000, kill_exp: 32, sleep_counter: 10, area_radius: 5, ac: 36, speed: 10, sprite: '$', hit_die: Dice { count: 18, sides: 8 }, atk0: 14, atk1: 172, atk2: 0, atk3: 0, level: 10 },
+        111 => CreatureTemplate { id: 111, name: "Giant Fruit Fly", movement: 0x00200022, spells: 0x00000000, defenses: 0x0062, kill_exp: 4, sleep_counter: 10, area_radius: 8, ac: 14, speed: 12, sprite: 'F', hit_die: Dice { count: 2, sides: 2 }, atk0: 25, atk1: 0, atk2: 0, atk3: 0, level: 10 },
+        112 => CreatureTemplate { id: 112, name: "Brigand", movement: 0x13120002, spells: 0x00000000, defenses: 0x2034, kill_exp: 35, sleep_counter: 10, area_radius: 20, ac: 32, speed: 11, sprite: 'p', hit_die: Dice { count: 9, sides: 8 }, atk0: 13, atk1: 149, atk2: 0, atk3: 0, level: 10 },
+        113 => CreatureTemplate { id: 113, name: "Orc Zombie", movement: 0x00020002, spells: 0x00000000, defenses: 0x102C, kill_exp: 30, sleep_counter: 25, area_radius: 20, ac: 24, speed: 11, sprite: 'z', hit_die: Dice { count: 11, sides: 8 }, atk0: 3, atk1: 3, atk2: 0, atk3: 0, level: 11 },
+        114 => CreatureTemplate { id: 114, name: "Orc Warrior", movement: 0x0B020002, spells: 0x00000000, defenses: 0x2034, kill_exp: 34, sleep_counter: 25, area_radius: 20, ac: 36, speed: 11, sprite: 'o', hit_die: Dice { count: 11, sides: 8 }, atk0: 15, atk1: 0, atk2: 0, atk3: 0, level: 11 },
+        115 => CreatureTemplate { id: 115, name: "Vorpal Bunny", movement: 0x0020000A, spells: 0x00000000, defenses: 0x2072, kill_exp: 2, sleep_counter: 30, area_radius: 8, ac: 10, speed: 12, sprite: 'r', hit_die: Dice { count: 2, sides: 3 }, atk0: 28, atk1: 0, atk2: 0, atk3: 0, level: 11 },
+        116 => CreatureTemplate { id: 116, name: "Nasty Little Gnome", movement: 0x13820002, spells: 0x000020B5, defenses: 0x2034, kill_exp: 32, sleep_counter: 10, area_radius: 18, ac: 10, speed: 11, sprite: 'p', hit_die: Dice { count: 4, sides: 8 }, atk0: 4, atk1: 0, atk2: 0, atk3: 0, level: 11 },
+        117 => CreatureTemplate { id: 117, name: "Hobgoblin", movement: 0x0F020002, spells: 0x00000000, defenses: 0x2034, kill_exp: 38, sleep_counter: 30, area_radius: 20, ac: 38, speed: 11, sprite: 'H', hit_die: Dice { count: 12, sides: 8 }, atk0: 9, atk1: 0, atk2: 0, atk3: 0, level: 11 },
+        118 => CreatureTemplate { id: 118, name: "Black Mamba", movement: 0x00000012, spells: 0x00000000, defenses: 0x00B2, kill_exp: 40, sleep_counter: 1, area_radius: 10, ac: 32, speed: 12, sprite: 'R', hit_die: Dice { count: 10, sides: 8 }, atk0: 163, atk1: 0, atk2: 0, atk3: 0, level: 12 },
+        119 => CreatureTemplate { id: 119, name: "Grape Jelly", movement: 0x00000001, spells: 0x0001000B, defenses: 0x11A0, kill_exp: 60, sleep_counter: 99, area_radius: 2, ac: 1, speed: 11, sprite: 'J', hit_die: Dice { count: 52, sides: 8 }, atk0: 186, atk1: 0, atk2: 0, atk3: 0, level: 12 },
+        120 => CreatureTemplate { id: 120, name: "Master Yeek", movement: 0x07020002, spells: 0x00008018, defenses: 0x2030, kill_exp: 28, sleep_counter: 10, area_radius: 18, ac: 24, speed: 11, sprite: 'y', hit_die: Dice { count: 5, sides: 8 }, atk0: 7, atk1: 0, atk2: 0, atk3: 0, level: 12 },
+        121 => CreatureTemplate { id: 121, name: "Priest", movement: 0x13020002, spells: 0x00000285, defenses: 0x2030, kill_exp: 36, sleep_counter: 40, area_radius: 20, ac: 22, speed: 11, sprite: 'p', hit_die: Dice { count: 7, sides: 8 }, atk0: 12, atk1: 0, atk2: 0, atk3: 0, level: 12 },
+        122 => CreatureTemplate { id: 122, name: "Giant Clear Ant", movement: 0x00010002, spells: 0x00000000, defenses: 0x0002, kill_exp: 24, sleep_counter: 60, area_radius: 12, ac: 18, speed: 11, sprite: 'a', hit_die: Dice { count: 3, sides: 7 }, atk0: 27, atk1: 0, atk2: 0, atk3: 0, level: 12 },
+        123 => CreatureTemplate { id: 123, name: "Air Spirit", movement: 0x00030022, spells: 0x00000000, defenses: 0x1000, kill_exp: 40, sleep_counter: 20, area_radius: 12, ac: 20, speed: 13, sprite: 'E', hit_die: Dice { count: 5, sides: 8 }, atk0: 2, atk1: 0, atk2: 0, atk3: 0, level: 12 },
+        124 => CreatureTemplate { id: 124, name: "Skeleton Human", movement: 0x00020002, spells: 0x00000000, defenses: 0x100C, kill_exp: 38, sleep_counter: 30, area_radius: 20, ac: 30, speed: 11, sprite: 's', hit_die: Dice { count: 12, sides: 8 }, atk0: 7, atk1: 0, atk2: 0, atk3: 0, level: 12 },
+        125 => CreatureTemplate { id: 125, name: "Human Zombie", movement: 0x00020002, spells: 0x00000000, defenses: 0x102C, kill_exp: 34, sleep_counter: 20, area_radius: 20, ac: 24, speed: 11, sprite: 'z', hit_die: Dice { count: 11, sides: 8 }, atk0: 3, atk1: 3, atk2: 0, atk3: 0, level: 12 },
+        126 => CreatureTemplate { id: 126, name: "Moaning Spirit", movement: 0x0F15000A, spells: 0x0001002F, defenses: 0x110C, kill_exp: 44, sleep_counter: 10, area_radius: 14, ac: 20, speed: 11, sprite: 'G', hit_die: Dice { count: 4, sides: 8 }, atk0: 99, atk1: 178, atk2: 0, atk3: 0, level: 12 },
+        127 => CreatureTemplate { id: 127, name: "Swordsman", movement: 0x13020002, spells: 0x00000000, defenses: 0x2030, kill_exp: 40, sleep_counter: 20, area_radius: 20, ac: 34, speed: 11, sprite: 'p', hit_die: Dice { count: 11, sides: 8 }, atk0: 18, atk1: 0, atk2: 0, atk3: 0, level: 12 },
+        128 => CreatureTemplate { id: 128, name: "Killer Brown Beetle", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 38, sleep_counter: 30, area_radius: 10, ac: 40, speed: 11, sprite: 'K', hit_die: Dice { count: 13, sides: 8 }, atk0: 41, atk1: 0, atk2: 0, atk3: 0, level: 13 },
+        129 => CreatureTemplate { id: 129, name: "Ogre", movement: 0x07020002, spells: 0x00000000, defenses: 0x2034, kill_exp: 42, sleep_counter: 30, area_radius: 20, ac: 32, speed: 11, sprite: 'o', hit_die: Dice { count: 13, sides: 8 }, atk0: 16, atk1: 0, atk2: 0, atk3: 0, level: 13 },
+        130 => CreatureTemplate { id: 130, name: "Giant Red Speckled Frog", movement: 0x0000000A, spells: 0x00000000, defenses: 0x00A2, kill_exp: 32, sleep_counter: 30, area_radius: 12, ac: 20, speed: 11, sprite: 'f', hit_die: Dice { count: 6, sides: 8 }, atk0: 41, atk1: 0, atk2: 0, atk3: 0, level: 13 },
+        131 => CreatureTemplate { id: 131, name: "Magic User", movement: 0x13020002, spells: 0x00002413, defenses: 0x2030, kill_exp: 35, sleep_counter: 10, area_radius: 20, ac: 10, speed: 11, sprite: 'p', hit_die: Dice { count: 7, sides: 8 }, atk0: 11, atk1: 0, atk2: 0, atk3: 0, level: 13 },
+        132 => CreatureTemplate { id: 132, name: "Black Orc", movement: 0x0B020002, spells: 0x00000000, defenses: 0x2034, kill_exp: 40, sleep_counter: 20, area_radius: 20, ac: 36, speed: 11, sprite: 'o', hit_die: Dice { count: 12, sides: 8 }, atk0: 17, atk1: 0, atk2: 0, atk3: 0, level: 13 },
+        133 => CreatureTemplate { id: 133, name: "Giant Long-Eared Bat", movement: 0x00000012, spells: 0x00000000, defenses: 0x2162, kill_exp: 20, sleep_counter: 20, area_radius: 12, ac: 20, speed: 13, sprite: 'b', hit_die: Dice { count: 5, sides: 8 }, atk0: 27, atk1: 50, atk2: 50, atk3: 0, level: 13 },
+        134 => CreatureTemplate { id: 134, name: "Giant Gnat", movement: 0x00200022, spells: 0x00000000, defenses: 0x0062, kill_exp: 1, sleep_counter: 10, area_radius: 8, ac: 4, speed: 13, sprite: 'F', hit_die: Dice { count: 1, sides: 2 }, atk0: 24, atk1: 0, atk2: 0, atk3: 0, level: 13 },
+        135 => CreatureTemplate { id: 135, name: "Killer Green Beetle", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 46, sleep_counter: 30, area_radius: 12, ac: 45, speed: 11, sprite: 'K', hit_die: Dice { count: 16, sides: 8 }, atk0: 43, atk1: 0, atk2: 0, atk3: 0, level: 14 },
+        136 => CreatureTemplate { id: 136, name: "Giant Flea", movement: 0x00200022, spells: 0x00000000, defenses: 0x0062, kill_exp: 1, sleep_counter: 10, area_radius: 8, ac: 25, speed: 12, sprite: 'F', hit_die: Dice { count: 2, sides: 2 }, atk0: 25, atk1: 0, atk2: 0, atk3: 0, level: 14 },
+        137 => CreatureTemplate { id: 137, name: "Giant White Dragon Fly", movement: 0x00000012, spells: 0x0040000A, defenses: 0x0062, kill_exp: 54, sleep_counter: 50, area_radius: 20, ac: 20, speed: 11, sprite: 'F', hit_die: Dice { count: 5, sides: 8 }, atk0: 122, atk1: 0, atk2: 0, atk3: 0, level: 14 },
+        138 => CreatureTemplate { id: 138, name: "Hill Giant", movement: 0x07020002, spells: 0x00000000, defenses: 0x2034, kill_exp: 52, sleep_counter: 50, area_radius: 20, ac: 36, speed: 11, sprite: 'P', hit_die: Dice { count: 16, sides: 8 }, atk0: 19, atk1: 0, atk2: 0, atk3: 0, level: 14 },
+        139 => CreatureTemplate { id: 139, name: "Skeleton Hobgoblin", movement: 0x00020002, spells: 0x00000000, defenses: 0x100C, kill_exp: 46, sleep_counter: 30, area_radius: 20, ac: 34, speed: 11, sprite: 's', hit_die: Dice { count: 13, sides: 8 }, atk0: 14, atk1: 0, atk2: 0, atk3: 0, level: 14 },
+        140 => CreatureTemplate { id: 140, name: "Flesh Golem", movement: 0x00000002, spells: 0x00000000, defenses: 0x1030, kill_exp: 48, sleep_counter: 10, area_radius: 12, ac: 10, speed: 11, sprite: 'g', hit_die: Dice { count: 12, sides: 8 }, atk0: 5, atk1: 5, atk2: 0, atk3: 0, level: 14 },
+        141 => CreatureTemplate { id: 141, name: "White Dragon Bat", movement: 0x00000012, spells: 0x00400004, defenses: 0x0162, kill_exp: 40, sleep_counter: 50, area_radius: 12, ac: 20, speed: 13, sprite: 'b', hit_die: Dice { count: 2, sides: 6 }, atk0: 121, atk1: 0, atk2: 0, atk3: 0, level: 14 },
+        142 => CreatureTemplate { id: 142, name: "Giant Black Louse", movement: 0x00200012, spells: 0x00000000, defenses: 0x01F2, kill_exp: 1, sleep_counter: 10, area_radius: 6, ac: 7, speed: 12, sprite: 'l', hit_die: Dice { count: 1, sides: 1 }, atk0: 25, atk1: 0, atk2: 0, atk3: 0, level: 14 },
+        143 => CreatureTemplate { id: 143, name: "Guardian Naga", movement: 0x1710000A, spells: 0x00000000, defenses: 0x20E4, kill_exp: 60, sleep_counter: 120, area_radius: 20, ac: 50, speed: 11, sprite: 'n', hit_die: Dice { count: 24, sides: 8 }, atk0: 77, atk1: 31, atk2: 0, atk3: 0, level: 15 },
+        144 => CreatureTemplate { id: 144, name: "Giant Grey Bat", movement: 0x00000012, spells: 0x00000000, defenses: 0x2162, kill_exp: 22, sleep_counter: 15, area_radius: 12, ac: 22, speed: 13, sprite: 'b', hit_die: Dice { count: 4, sides: 8 }, atk0: 29, atk1: 50, atk2: 50, atk3: 0, level: 15 },
+        145 => CreatureTemplate { id: 145, name: "Giant Clear Centipede", movement: 0x00010002, spells: 0x00000000, defenses: 0x0002, kill_exp: 30, sleep_counter: 30, area_radius: 12, ac: 30, speed: 11, sprite: 'c', hit_die: Dice { count: 5, sides: 8 }, atk0: 34, atk1: 62, atk2: 0, atk3: 0, level: 15 },
+        146 => CreatureTemplate { id: 146, name: "Giant Yellow Tick", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0022, kill_exp: 48, sleep_counter: 20, area_radius: 12, ac: 48, speed: 10, sprite: 't', hit_die: Dice { count: 20, sides: 8 }, atk0: 162, atk1: 0, atk2: 0, atk3: 0, level: 15 },
+        147 => CreatureTemplate { id: 147, name: "Giant Ebony Ant", movement: 0x00200002, spells: 0x00000000, defenses: 0x0002, kill_exp: 3, sleep_counter: 60, area_radius: 12, ac: 24, speed: 11, sprite: 'a', hit_die: Dice { count: 3, sides: 4 }, atk0: 33, atk1: 0, atk2: 0, atk3: 0, level: 15 },
+        148 => CreatureTemplate { id: 148, name: "Frost Giant", movement: 0x07020002, spells: 0x00400000, defenses: 0x0024, kill_exp: 54, sleep_counter: 50, area_radius: 20, ac: 38, speed: 11, sprite: 'P', hit_die: Dice { count: 17, sides: 8 }, atk0: 120, atk1: 0, atk2: 0, atk3: 0, level: 15 },
+        149 => CreatureTemplate { id: 149, name: "Clay Golem", movement: 0x00000002, spells: 0x00000000, defenses: 0x1200, kill_exp: 50, sleep_counter: 10, area_radius: 12, ac: 20, speed: 11, sprite: 'g', hit_die: Dice { count: 14, sides: 8 }, atk0: 7, atk1: 7, atk2: 0, atk3: 0, level: 15 },
+        150 => CreatureTemplate { id: 150, name: "Huge White Bat", movement: 0x00200012, spells: 0x00000000, defenses: 0x2162, kill_exp: 3, sleep_counter: 40, area_radius: 7, ac: 12, speed: 12, sprite: 'b', hit_die: Dice { count: 3, sides: 8 }, atk0: 29, atk1: 0, atk2: 0, atk3: 0, level: 15 },
+        151 => CreatureTemplate { id: 151, name: "Giant Tan Bat", movement: 0x00000012, spells: 0x00000000, defenses: 0x2162, kill_exp: 18, sleep_counter: 40, area_radius: 12, ac: 18, speed: 12, sprite: 'b', hit_die: Dice { count: 3, sides: 8 }, atk0: 95, atk1: 49, atk2: 49, atk3: 0, level: 15 },
+        152 => CreatureTemplate { id: 152, name: "Violet Mold", movement: 0x00000001, spells: 0x00010009, defenses: 0x10A0, kill_exp: 50, sleep_counter: 70, area_radius: 2, ac: 15, speed: 11, sprite: 'm', hit_die: Dice { count: 17, sides: 8 }, atk0: 145, atk1: 0, atk2: 0, atk3: 0, level: 15 },
+        153 => CreatureTemplate { id: 153, name: "Umber Hulk", movement: 0x00020002, spells: 0x00000000, defenses: 0x2124, kill_exp: 75, sleep_counter: 10, area_radius: 20, ac: 20, speed: 11, sprite: 'U', hit_die: Dice { count: 20, sides: 8 }, atk0: 92, atk1: 5, atk2: 5, atk3: 36, level: 16 },
+        154 => CreatureTemplate { id: 154, name: "Gelatinous Cube", movement: 0x2F98000A, spells: 0x00200000, defenses: 0x1020, kill_exp: 36, sleep_counter: 1, area_radius: 12, ac: 18, speed: 10, sprite: 'C', hit_die: Dice { count: 45, sides: 8 }, atk0: 115, atk1: 0, atk2: 0, atk3: 0, level: 16 },
+        155 => CreatureTemplate { id: 155, name: "Giant Black Rat", movement: 0x0020000A, spells: 0x00000000, defenses: 0x2072, kill_exp: 3, sleep_counter: 20, area_radius: 8, ac: 16, speed: 11, sprite: 'r', hit_die: Dice { count: 3, sides: 4 }, atk0: 155, atk1: 0, atk2: 0, atk3: 0, level: 16 },
+        156 => CreatureTemplate { id: 156, name: "Giant Green Dragon Fly", movement: 0x00000012, spells: 0x0010000A, defenses: 0x0032, kill_exp: 58, sleep_counter: 50, area_radius: 20, ac: 20, speed: 11, sprite: 'F', hit_die: Dice { count: 5, sides: 8 }, atk0: 156, atk1: 0, atk2: 0, atk3: 0, level: 16 },
+        157 => CreatureTemplate { id: 157, name: "Fire Giant", movement: 0x07020002, spells: 0x00800000, defenses: 0x2014, kill_exp: 62, sleep_counter: 50, area_radius: 20, ac: 40, speed: 11, sprite: 'P', hit_die: Dice { count: 20, sides: 8 }, atk0: 102, atk1: 0, atk2: 0, atk3: 0, level: 16 },
+        158 => CreatureTemplate { id: 158, name: "Green Dragon Bat", movement: 0x00000012, spells: 0x00100004, defenses: 0x2112, kill_exp: 44, sleep_counter: 50, area_radius: 12, ac: 22, speed: 13, sprite: 'b', hit_die: Dice { count: 2, sides: 7 }, atk0: 153, atk1: 0, atk2: 0, atk3: 0, level: 16 },
+        159 => CreatureTemplate { id: 159, name: "Quasit", movement: 0x1183000A, spells: 0x000010FA, defenses: 0x1004, kill_exp: 48, sleep_counter: 20, area_radius: 20, ac: 30, speed: 11, sprite: 'q', hit_die: Dice { count: 5, sides: 8 }, atk0: 176, atk1: 51, atk2: 51, atk3: 0, level: 16 },
+        160 => CreatureTemplate { id: 160, name: "Troll", movement: 0x0F020002, spells: 0x00000000, defenses: 0x2024, kill_exp: 64, sleep_counter: 40, area_radius: 20, ac: 40, speed: 11, sprite: 'T', hit_die: Dice { count: 17, sides: 8 }, atk0: 3, atk1: 3, atk2: 29, atk3: 0, level: 17 },
+        161 => CreatureTemplate { id: 161, name: "Water Spirit", movement: 0x0000000A, spells: 0x00000000, defenses: 0x1020, kill_exp: 58, sleep_counter: 40, area_radius: 12, ac: 28, speed: 12, sprite: 'E', hit_die: Dice { count: 8, sides: 8 }, atk0: 13, atk1: 0, atk2: 0, atk3: 0, level: 17 },
+        162 => CreatureTemplate { id: 162, name: "Giant Brown Scorpion", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 62, sleep_counter: 20, area_radius: 12, ac: 44, speed: 11, sprite: 'S', hit_die: Dice { count: 11, sides: 8 }, atk0: 34, atk1: 86, atk2: 0, atk3: 0, level: 17 },
+        163 => CreatureTemplate { id: 163, name: "Earth Spirit", movement: 0x0016000A, spells: 0x00000000, defenses: 0x1200, kill_exp: 64, sleep_counter: 50, area_radius: 10, ac: 40, speed: 11, sprite: 'E', hit_die: Dice { count: 13, sides: 8 }, atk0: 7, atk1: 7, atk2: 0, atk3: 0, level: 17 },
+        164 => CreatureTemplate { id: 164, name: "Fire Spirit", movement: 0x0000000A, spells: 0x00800000, defenses: 0x3010, kill_exp: 66, sleep_counter: 20, area_radius: 16, ac: 30, speed: 12, sprite: 'E', hit_die: Dice { count: 10, sides: 8 }, atk0: 101, atk1: 0, atk2: 0, atk3: 0, level: 18 },
+        165 => CreatureTemplate { id: 165, name: "Uruk-Hai Orc", movement: 0x0B020002, spells: 0x00000000, defenses: 0x2034, kill_exp: 68, sleep_counter: 20, area_radius: 20, ac: 42, speed: 11, sprite: 'o', hit_die: Dice { count: 14, sides: 8 }, atk0: 18, atk1: 0, atk2: 0, atk3: 0, level: 18 },
+        166 => CreatureTemplate { id: 166, name: "Stone Giant", movement: 0x07020002, spells: 0x00000000, defenses: 0x2204, kill_exp: 80, sleep_counter: 50, area_radius: 20, ac: 40, speed: 11, sprite: 'P', hit_die: Dice { count: 22, sides: 8 }, atk0: 20, atk1: 0, atk2: 0, atk3: 0, level: 18 },
+        167 => CreatureTemplate { id: 167, name: "Stone Golem", movement: 0x00000002, spells: 0x00000000, defenses: 0x1200, kill_exp: 100, sleep_counter: 10, area_radius: 12, ac: 75, speed: 10, sprite: 'g', hit_die: Dice { count: 28, sides: 8 }, atk0: 9, atk1: 9, atk2: 0, atk3: 0, level: 19 },
+        168 => CreatureTemplate { id: 168, name: "Grey Ooze", movement: 0x07980022, spells: 0x00400000, defenses: 0x10A0, kill_exp: 40, sleep_counter: 1, area_radius: 15, ac: 10, speed: 11, sprite: 'O', hit_die: Dice { count: 6, sides: 8 }, atk0: 127, atk1: 0, atk2: 0, atk3: 0, level: 19 },
+        169 => CreatureTemplate { id: 169, name: "Disenchanter Ooze", movement: 0x07980022, spells: 0x00000000, defenses: 0x10B0, kill_exp: 50, sleep_counter: 1, area_radius: 15, ac: 15, speed: 11, sprite: 'O', hit_die: Dice { count: 6, sides: 8 }, atk0: 205, atk1: 0, atk2: 0, atk3: 0, level: 19 },
+        170 => CreatureTemplate { id: 170, name: "Giant Spotted Rat", movement: 0x0020000A, spells: 0x00000000, defenses: 0x2072, kill_exp: 3, sleep_counter: 20, area_radius: 8, ac: 20, speed: 11, sprite: 'r', hit_die: Dice { count: 4, sides: 3 }, atk0: 155, atk1: 0, atk2: 0, atk3: 0, level: 19 },
+        171 => CreatureTemplate { id: 171, name: "Mummified Kobold", movement: 0x0B820002, spells: 0x00000000, defenses: 0x102C, kill_exp: 46, sleep_counter: 75, area_radius: 20, ac: 24, speed: 11, sprite: 'M', hit_die: Dice { count: 13, sides: 8 }, atk0: 5, atk1: 5, atk2: 0, atk3: 0, level: 19 },
+        172 => CreatureTemplate { id: 172, name: "Killer Black Beetle", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 75, sleep_counter: 30, area_radius: 12, ac: 46, speed: 11, sprite: 'K', hit_die: Dice { count: 18, sides: 8 }, atk0: 44, atk1: 0, atk2: 0, atk3: 0, level: 19 },
+        173 => CreatureTemplate { id: 173, name: "Red Mold", movement: 0x00000001, spells: 0x00800000, defenses: 0x3090, kill_exp: 64, sleep_counter: 70, area_radius: 2, ac: 16, speed: 11, sprite: 'm', hit_die: Dice { count: 17, sides: 8 }, atk0: 108, atk1: 0, atk2: 0, atk3: 0, level: 19 },
+        174 => CreatureTemplate { id: 174, name: "Quylthulg", movement: 0x00010004, spells: 0x00002017, defenses: 0x5000, kill_exp: 200, sleep_counter: 0, area_radius: 10, ac: 1, speed: 11, sprite: 'Q', hit_die: Dice { count: 4, sides: 8 }, atk0: 0, atk1: 0, atk2: 0, atk3: 0, level: 20 },
+        175 => CreatureTemplate { id: 175, name: "Giant Red Bat", movement: 0x00000012, spells: 0x00000000, defenses: 0x2162, kill_exp: 40, sleep_counter: 20, area_radius: 12, ac: 24, speed: 12, sprite: 'b', hit_die: Dice { count: 5, sides: 8 }, atk0: 30, atk1: 51, atk2: 51, atk3: 0, level: 20 },
+        176 => CreatureTemplate { id: 176, name: "Giant Black Dragon Fly", movement: 0x00000012, spells: 0x00200009, defenses: 0x0072, kill_exp: 58, sleep_counter: 50, area_radius: 20, ac: 22, speed: 11, sprite: 'F', hit_die: Dice { count: 4, sides: 8 }, atk0: 141, atk1: 0, atk2: 0, atk3: 0, level: 20 },
+        177 => CreatureTemplate { id: 177, name: "Cloud Giant", movement: 0x07020002, spells: 0x00080000, defenses: 0x2034, kill_exp: 125, sleep_counter: 50, area_radius: 20, ac: 44, speed: 11, sprite: 'P', hit_die: Dice { count: 24, sides: 8 }, atk0: 130, atk1: 0, atk2: 0, atk3: 0, level: 20 },
+        178 => CreatureTemplate { id: 178, name: "Black Dragon Bat", movement: 0x00000012, spells: 0x00200004, defenses: 0x2152, kill_exp: 50, sleep_counter: 50, area_radius: 12, ac: 24, speed: 13, sprite: 'b', hit_die: Dice { count: 2, sides: 8 }, atk0: 112, atk1: 0, atk2: 0, atk3: 0, level: 21 },
+        179 => CreatureTemplate { id: 179, name: "Blue Dragon Bat", movement: 0x00000012, spells: 0x00080004, defenses: 0x2052, kill_exp: 54, sleep_counter: 50, area_radius: 12, ac: 26, speed: 13, sprite: 'b', hit_die: Dice { count: 3, sides: 6 }, atk0: 131, atk1: 0, atk2: 0, atk3: 0, level: 21 },
+        180 => CreatureTemplate { id: 180, name: "Mummified Orc", movement: 0x0B020002, spells: 0x00000000, defenses: 0x102C, kill_exp: 56, sleep_counter: 75, area_radius: 20, ac: 28, speed: 11, sprite: 'M', hit_die: Dice { count: 14, sides: 8 }, atk0: 13, atk1: 13, atk2: 0, atk3: 0, level: 21 },
+        181 => CreatureTemplate { id: 181, name: "Killer Boring Beetle", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 70, sleep_counter: 30, area_radius: 12, ac: 48, speed: 11, sprite: 'K', hit_die: Dice { count: 18, sides: 8 }, atk0: 44, atk1: 0, atk2: 0, atk3: 0, level: 21 },
+        182 => CreatureTemplate { id: 182, name: "Killer Stag Beetle", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 80, sleep_counter: 30, area_radius: 12, ac: 50, speed: 11, sprite: 'K', hit_die: Dice { count: 20, sides: 8 }, atk0: 41, atk1: 10, atk2: 0, atk3: 0, level: 22 },
+        183 => CreatureTemplate { id: 183, name: "Black Mold", movement: 0x00000081, spells: 0x00000000, defenses: 0x10A0, kill_exp: 68, sleep_counter: 50, area_radius: 2, ac: 18, speed: 11, sprite: 'm', hit_die: Dice { count: 15, sides: 8 }, atk0: 21, atk1: 0, atk2: 0, atk3: 0, level: 22 },
+        184 => CreatureTemplate { id: 184, name: "Iron Golem", movement: 0x00000002, spells: 0x00000000, defenses: 0x1080, kill_exp: 160, sleep_counter: 10, area_radius: 12, ac: 99, speed: 9, sprite: 'g', hit_die: Dice { count: 80, sides: 8 }, atk0: 10, atk1: 10, atk2: 0, atk3: 0, level: 22 },
+        185 => CreatureTemplate { id: 185, name: "Giant Yellow Scorpion", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 60, sleep_counter: 20, area_radius: 12, ac: 38, speed: 11, sprite: 'S', hit_die: Dice { count: 12, sides: 8 }, atk0: 31, atk1: 167, atk2: 0, atk3: 0, level: 22 },
+        186 => CreatureTemplate { id: 186, name: "Green Ooze", movement: 0x07BA0012, spells: 0x00200000, defenses: 0x1030, kill_exp: 6, sleep_counter: 1, area_radius: 15, ac: 5, speed: 10, sprite: 'O', hit_die: Dice { count: 4, sides: 8 }, atk0: 116, atk1: 0, atk2: 0, atk3: 0, level: 22 },
+        187 => CreatureTemplate { id: 187, name: "Black Ooze", movement: 0x07BA0012, spells: 0x0001000B, defenses: 0x1030, kill_exp: 7, sleep_counter: 1, area_radius: 10, ac: 6, speed: 9, sprite: 'O', hit_die: Dice { count: 6, sides: 8 }, atk0: 138, atk1: 0, atk2: 0, atk3: 0, level: 23 },
+        188 => CreatureTemplate { id: 188, name: "Warrior", movement: 0x13020002, spells: 0x00000000, defenses: 0x2030, kill_exp: 60, sleep_counter: 40, area_radius: 20, ac: 40, speed: 11, sprite: 'p', hit_die: Dice { count: 15, sides: 8 }, atk0: 18, atk1: 0, atk2: 0, atk3: 0, level: 23 },
+        189 => CreatureTemplate { id: 189, name: "Red Dragon Bat", movement: 0x00000012, spells: 0x00800004, defenses: 0x2152, kill_exp: 60, sleep_counter: 50, area_radius: 12, ac: 28, speed: 13, sprite: 'b', hit_die: Dice { count: 3, sides: 8 }, atk0: 105, atk1: 0, atk2: 0, atk3: 0, level: 23 },
+        190 => CreatureTemplate { id: 190, name: "Killer Blue Beetle", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 85, sleep_counter: 30, area_radius: 14, ac: 50, speed: 11, sprite: 'K', hit_die: Dice { count: 20, sides: 8 }, atk0: 44, atk1: 0, atk2: 0, atk3: 0, level: 23 },
+        191 => CreatureTemplate { id: 191, name: "Giant Silver Ant", movement: 0x0000000A, spells: 0x00200000, defenses: 0x0002, kill_exp: 45, sleep_counter: 60, area_radius: 10, ac: 38, speed: 11, sprite: 'a', hit_die: Dice { count: 6, sides: 8 }, atk0: 114, atk1: 0, atk2: 0, atk3: 0, level: 23 },
+        192 => CreatureTemplate { id: 192, name: "Crimson Mold", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 65, sleep_counter: 50, area_radius: 2, ac: 18, speed: 11, sprite: 'm', hit_die: Dice { count: 16, sides: 8 }, atk0: 2, atk1: 97, atk2: 0, atk3: 0, level: 23 },
+        193 => CreatureTemplate { id: 193, name: "Forest Wight", movement: 0x0F02000A, spells: 0x0000100F, defenses: 0x112C, kill_exp: 140, sleep_counter: 30, area_radius: 20, ac: 30, speed: 11, sprite: 'W', hit_die: Dice { count: 12, sides: 8 }, atk0: 5, atk1: 5, atk2: 187, atk3: 0, level: 24 },
+        194 => CreatureTemplate { id: 194, name: "Berzerker", movement: 0x13020002, spells: 0x00000000, defenses: 0x2030, kill_exp: 65, sleep_counter: 10, area_radius: 20, ac: 20, speed: 11, sprite: 'p', hit_die: Dice { count: 15, sides: 8 }, atk0: 7, atk1: 7, atk2: 0, atk3: 0, level: 24 },
+        195 => CreatureTemplate { id: 195, name: "Mummified Human", movement: 0x0B020002, spells: 0x00000000, defenses: 0x102C, kill_exp: 70, sleep_counter: 60, area_radius: 20, ac: 34, speed: 11, sprite: 'M', hit_die: Dice { count: 17, sides: 8 }, atk0: 13, atk1: 13, atk2: 0, atk3: 0, level: 24 },
+        196 => CreatureTemplate { id: 196, name: "Banshee", movement: 0x0F15001A, spells: 0x0001002F, defenses: 0x110C, kill_exp: 60, sleep_counter: 10, area_radius: 20, ac: 24, speed: 12, sprite: 'G', hit_die: Dice { count: 6, sides: 8 }, atk0: 99, atk1: 188, atk2: 0, atk3: 0, level: 24 },
+        197 => CreatureTemplate { id: 197, name: "Giant Troll", movement: 0x0F020002, spells: 0x00000000, defenses: 0x2024, kill_exp: 85, sleep_counter: 50, area_radius: 20, ac: 40, speed: 11, sprite: 'T', hit_die: Dice { count: 19, sides: 8 }, atk0: 5, atk1: 5, atk2: 41, atk3: 0, level: 25 },
+        198 => CreatureTemplate { id: 198, name: "Giant Brown Tick", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0022, kill_exp: 70, sleep_counter: 20, area_radius: 12, ac: 50, speed: 10, sprite: 't', hit_die: Dice { count: 18, sides: 8 }, atk0: 157, atk1: 142, atk2: 0, atk3: 0, level: 25 },
+        199 => CreatureTemplate { id: 199, name: "Killer Red Beetle", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 85, sleep_counter: 30, area_radius: 14, ac: 50, speed: 11, sprite: 'K', hit_die: Dice { count: 20, sides: 8 }, atk0: 84, atk1: 0, atk2: 0, atk3: 0, level: 25 },
+        200 => CreatureTemplate { id: 200, name: "Wooden Mold", movement: 0x00000001, spells: 0x00000000, defenses: 0x10A0, kill_exp: 100, sleep_counter: 50, area_radius: 2, ac: 50, speed: 11, sprite: 'm', hit_die: Dice { count: 25, sides: 8 }, atk0: 171, atk1: 0, atk2: 0, atk3: 0, level: 25 },
+        201 => CreatureTemplate { id: 201, name: "Giant Blue Dragon Fly", movement: 0x00000012, spells: 0x00080009, defenses: 0x0072, kill_exp: 75, sleep_counter: 50, area_radius: 20, ac: 24, speed: 11, sprite: 'F', hit_die: Dice { count: 6, sides: 8 }, atk0: 29, atk1: 0, atk2: 0, atk3: 0, level: 25 },
+        202 => CreatureTemplate { id: 202, name: "Giant Grey Ant Lion", movement: 0x0008000A, spells: 0x00000000, defenses: 0x0032, kill_exp: 90, sleep_counter: 40, area_radius: 10, ac: 40, speed: 11, sprite: 'A', hit_die: Dice { count: 19, sides: 8 }, atk0: 39, atk1: 0, atk2: 0, atk3: 0, level: 26 },
+        203 => CreatureTemplate { id: 203, name: "Disenchanter Bat", movement: 0x00000012, spells: 0x00000000, defenses: 0x2162, kill_exp: 75, sleep_counter: 1, area_radius: 14, ac: 24, speed: 13, sprite: 'b', hit_die: Dice { count: 4, sides: 8 }, atk0: 204, atk1: 0, atk2: 0, atk3: 0, level: 26 },
+        204 => CreatureTemplate { id: 204, name: "Giant Fire Tick", movement: 0x0000000A, spells: 0x00800000, defenses: 0x2012, kill_exp: 90, sleep_counter: 20, area_radius: 14, ac: 54, speed: 11, sprite: 't', hit_die: Dice { count: 16, sides: 8 }, atk0: 109, atk1: 0, atk2: 0, atk3: 0, level: 26 },
+        205 => CreatureTemplate { id: 205, name: "White Wraith", movement: 0x0F02000A, spells: 0x0000100C, defenses: 0x112C, kill_exp: 165, sleep_counter: 10, area_radius: 20, ac: 40, speed: 11, sprite: 'W', hit_die: Dice { count: 15, sides: 8 }, atk0: 5, atk1: 5, atk2: 189, atk3: 0, level: 26 },
+        206 => CreatureTemplate { id: 206, name: "Giant Black Scorpion", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 85, sleep_counter: 20, area_radius: 12, ac: 50, speed: 11, sprite: 'S', hit_die: Dice { count: 13, sides: 8 }, atk0: 32, atk1: 167, atk2: 0, atk3: 0, level: 26 },
+        207 => CreatureTemplate { id: 207, name: "Clear Ooze", movement: 0x0799000A, spells: 0x00000000, defenses: 0x10B0, kill_exp: 12, sleep_counter: 1, area_radius: 10, ac: 14, speed: 11, sprite: 'O', hit_die: Dice { count: 4, sides: 8 }, atk0: 90, atk1: 0, atk2: 0, atk3: 0, level: 26 },
+        208 => CreatureTemplate { id: 208, name: "Killer Fire Beetle", movement: 0x0000000A, spells: 0x00800000, defenses: 0x2012, kill_exp: 95, sleep_counter: 30, area_radius: 14, ac: 45, speed: 11, sprite: 'K', hit_die: Dice { count: 13, sides: 8 }, atk0: 41, atk1: 110, atk2: 0, atk3: 0, level: 27 },
+        209 => CreatureTemplate { id: 209, name: "Vampire", movement: 0x17020002, spells: 0x00001209, defenses: 0x112C, kill_exp: 175, sleep_counter: 10, area_radius: 20, ac: 45, speed: 11, sprite: 'V', hit_die: Dice { count: 20, sides: 8 }, atk0: 5, atk1: 5, atk2: 190, atk3: 0, level: 27 },
+        210 => CreatureTemplate { id: 210, name: "Giant Red Dragon Fly", movement: 0x00000012, spells: 0x00800008, defenses: 0x2052, kill_exp: 75, sleep_counter: 50, area_radius: 20, ac: 24, speed: 11, sprite: 'F', hit_die: Dice { count: 7, sides: 8 }, atk0: 96, atk1: 0, atk2: 0, atk3: 0, level: 27 },
+        211 => CreatureTemplate { id: 211, name: "Shimmering Mold", movement: 0x00000081, spells: 0x00080000, defenses: 0x10A0, kill_exp: 180, sleep_counter: 50, area_radius: 2, ac: 24, speed: 11, sprite: 'm', hit_die: Dice { count: 32, sides: 8 }, atk0: 135, atk1: 0, atk2: 0, atk3: 0, level: 27 },
+        212 => CreatureTemplate { id: 212, name: "Black Knight", movement: 0x13020002, spells: 0x0000010F, defenses: 0x2034, kill_exp: 140, sleep_counter: 10, area_radius: 20, ac: 60, speed: 11, sprite: 'p', hit_die: Dice { count: 25, sides: 8 }, atk0: 23, atk1: 0, atk2: 0, atk3: 0, level: 28 },
+        213 => CreatureTemplate { id: 213, name: "Mage", movement: 0x13020002, spells: 0x00002C73, defenses: 0x2030, kill_exp: 150, sleep_counter: 10, area_radius: 20, ac: 30, speed: 11, sprite: 'p', hit_die: Dice { count: 10, sides: 8 }, atk0: 14, atk1: 0, atk2: 0, atk3: 0, level: 28 },
+        214 => CreatureTemplate { id: 214, name: "Ice Troll", movement: 0x0F020002, spells: 0x00400000, defenses: 0x0024, kill_exp: 160, sleep_counter: 50, area_radius: 20, ac: 46, speed: 11, sprite: 'T', hit_die: Dice { count: 22, sides: 8 }, atk0: 4, atk1: 4, atk2: 123, atk3: 0, level: 28 },
+        215 => CreatureTemplate { id: 215, name: "Giant Purple Worm", movement: 0x0000000A, spells: 0x00200000, defenses: 0x2032, kill_exp: 400, sleep_counter: 30, area_radius: 14, ac: 65, speed: 11, sprite: 'w', hit_die: Dice { count: 65, sides: 8 }, atk0: 7, atk1: 113, atk2: 166, atk3: 0, level: 29 },
+        216 => CreatureTemplate { id: 216, name: "Young Blue Dragon", movement: 0x1F00000A, spells: 0x0008100B, defenses: 0x2005, kill_exp: 300, sleep_counter: 70, area_radius: 20, ac: 50, speed: 11, sprite: 'd', hit_die: Dice { count: 33, sides: 8 }, atk0: 52, atk1: 52, atk2: 29, atk3: 0, level: 29 },
+        217 => CreatureTemplate { id: 217, name: "Young White Dragon", movement: 0x1F00000A, spells: 0x0040100B, defenses: 0x0025, kill_exp: 275, sleep_counter: 70, area_radius: 20, ac: 50, speed: 11, sprite: 'd', hit_die: Dice { count: 32, sides: 8 }, atk0: 52, atk1: 52, atk2: 29, atk3: 0, level: 29 },
+        218 => CreatureTemplate { id: 218, name: "Young Green Dragon", movement: 0x1F00000A, spells: 0x0010100B, defenses: 0x2005, kill_exp: 290, sleep_counter: 70, area_radius: 20, ac: 50, speed: 11, sprite: 'd', hit_die: Dice { count: 32, sides: 8 }, atk0: 52, atk1: 52, atk2: 29, atk3: 0, level: 29 },
+        219 => CreatureTemplate { id: 219, name: "Giant Fire Bat", movement: 0x00000012, spells: 0x00800000, defenses: 0x2152, kill_exp: 85, sleep_counter: 10, area_radius: 14, ac: 30, speed: 12, sprite: 'b', hit_die: Dice { count: 5, sides: 8 }, atk0: 106, atk1: 52, atk2: 52, atk3: 0, level: 29 },
+        220 => CreatureTemplate { id: 220, name: "Giant Glowing Rat", movement: 0x0020000A, spells: 0x00080000, defenses: 0x2072, kill_exp: 4, sleep_counter: 20, area_radius: 8, ac: 24, speed: 11, sprite: 'r', hit_die: Dice { count: 3, sides: 3 }, atk0: 132, atk1: 0, atk2: 0, atk3: 0, level: 29 },
+        221 => CreatureTemplate { id: 221, name: "Skeleton Troll", movement: 0x00020002, spells: 0x00000000, defenses: 0x500C, kill_exp: 225, sleep_counter: 20, area_radius: 20, ac: 55, speed: 11, sprite: 's', hit_die: Dice { count: 14, sides: 8 }, atk0: 5, atk1: 5, atk2: 41, atk3: 0, level: 30 },
+        222 => CreatureTemplate { id: 222, name: "Giant Lightning Bat", movement: 0x00000012, spells: 0x00080000, defenses: 0x2042, kill_exp: 80, sleep_counter: 10, area_radius: 15, ac: 34, speed: 12, sprite: 'b', hit_die: Dice { count: 8, sides: 8 }, atk0: 133, atk1: 53, atk2: 53, atk3: 0, level: 30 },
+        223 => CreatureTemplate { id: 223, name: "Giant Static Ant", movement: 0x0000000A, spells: 0x00080000, defenses: 0x0002, kill_exp: 80, sleep_counter: 60, area_radius: 10, ac: 40, speed: 11, sprite: 'a', hit_die: Dice { count: 8, sides: 8 }, atk0: 134, atk1: 0, atk2: 0, atk3: 0, level: 30 },
+        224 => CreatureTemplate { id: 224, name: "Grave Wight", movement: 0x0F02000A, spells: 0x0000110A, defenses: 0x512C, kill_exp: 325, sleep_counter: 30, area_radius: 20, ac: 35, speed: 11, sprite: 'W', hit_die: Dice { count: 12, sides: 8 }, atk0: 6, atk1: 6, atk2: 191, atk3: 0, level: 30 },
+        225 => CreatureTemplate { id: 225, name: "Killer Slicer Beetle", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 200, sleep_counter: 30, area_radius: 14, ac: 55, speed: 11, sprite: 'K', hit_die: Dice { count: 22, sides: 8 }, atk0: 48, atk1: 0, atk2: 0, atk3: 0, level: 30 },
+        226 => CreatureTemplate { id: 226, name: "Giant White Ant Lion", movement: 0x0008000A, spells: 0x00400000, defenses: 0x0022, kill_exp: 175, sleep_counter: 40, area_radius: 12, ac: 45, speed: 11, sprite: 'A', hit_die: Dice { count: 20, sides: 8 }, atk0: 124, atk1: 0, atk2: 0, atk3: 0, level: 30 },
+        227 => CreatureTemplate { id: 227, name: "Ghost", movement: 0x1715000A, spells: 0x0001002F, defenses: 0x510C, kill_exp: 350, sleep_counter: 10, area_radius: 20, ac: 30, speed: 12, sprite: 'G', hit_die: Dice { count: 13, sides: 8 }, atk0: 99, atk1: 192, atk2: 184, atk3: 0, level: 31 },
+        228 => CreatureTemplate { id: 228, name: "Giant Black Ant Lion", movement: 0x0008000A, spells: 0x00200000, defenses: 0x0032, kill_exp: 170, sleep_counter: 40, area_radius: 14, ac: 45, speed: 11, sprite: 'A', hit_die: Dice { count: 23, sides: 8 }, atk0: 39, atk1: 119, atk2: 0, atk3: 0, level: 31 },
+        229 => CreatureTemplate { id: 229, name: "Death Watch Beetle", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 190, sleep_counter: 30, area_radius: 16, ac: 60, speed: 11, sprite: 'K', hit_die: Dice { count: 25, sides: 8 }, atk0: 47, atk1: 67, atk2: 0, atk3: 0, level: 31 },
+        230 => CreatureTemplate { id: 230, name: "Ogre Mage", movement: 0x0B020002, spells: 0x0000A355, defenses: 0x6034, kill_exp: 250, sleep_counter: 30, area_radius: 20, ac: 42, speed: 11, sprite: 'o', hit_die: Dice { count: 14, sides: 8 }, atk0: 19, atk1: 0, atk2: 0, atk3: 0, level: 31 },
+        231 => CreatureTemplate { id: 231, name: "Two-Headed Troll", movement: 0x0F020002, spells: 0x00000000, defenses: 0x6024, kill_exp: 275, sleep_counter: 50, area_radius: 20, ac: 48, speed: 11, sprite: 'T', hit_die: Dice { count: 14, sides: 8 }, atk0: 7, atk1: 7, atk2: 29, atk3: 29, level: 32 },
+        232 => CreatureTemplate { id: 232, name: "Invisible Stalker", movement: 0x00030022, spells: 0x00000000, defenses: 0x1000, kill_exp: 200, sleep_counter: 20, area_radius: 20, ac: 46, speed: 13, sprite: 'E', hit_die: Dice { count: 19, sides: 8 }, atk0: 5, atk1: 0, atk2: 0, atk3: 0, level: 32 },
+        233 => CreatureTemplate { id: 233, name: "Giant Hunter Ant", movement: 0x00000002, spells: 0x00000000, defenses: 0x0002, kill_exp: 150, sleep_counter: 1, area_radius: 16, ac: 40, speed: 11, sprite: 'a', hit_die: Dice { count: 12, sides: 8 }, atk0: 46, atk1: 0, atk2: 0, atk3: 0, level: 32 },
+        234 => CreatureTemplate { id: 234, name: "Ninja", movement: 0x13020002, spells: 0x00000000, defenses: 0x6034, kill_exp: 300, sleep_counter: 10, area_radius: 20, ac: 65, speed: 11, sprite: 'p', hit_die: Dice { count: 15, sides: 8 }, atk0: 152, atk1: 80, atk2: 0, atk3: 0, level: 32 },
+        235 => CreatureTemplate { id: 235, name: "Barrow Wight", movement: 0x0F02000A, spells: 0x00001308, defenses: 0x512C, kill_exp: 375, sleep_counter: 10, area_radius: 20, ac: 40, speed: 11, sprite: 'W', hit_die: Dice { count: 13, sides: 8 }, atk0: 7, atk1: 7, atk2: 193, atk3: 0, level: 33 },
+        236 => CreatureTemplate { id: 236, name: "Skeleton 2-Headed Troll", movement: 0x00020002, spells: 0x00000000, defenses: 0x500C, kill_exp: 325, sleep_counter: 20, area_radius: 20, ac: 48, speed: 11, sprite: 's', hit_die: Dice { count: 20, sides: 8 }, atk0: 8, atk1: 8, atk2: 28, atk3: 28, level: 33 },
+        237 => CreatureTemplate { id: 237, name: "Water Elemental", movement: 0x0008000A, spells: 0x00000000, defenses: 0x1020, kill_exp: 325, sleep_counter: 50, area_radius: 12, ac: 36, speed: 11, sprite: 'E', hit_die: Dice { count: 25, sides: 8 }, atk0: 9, atk1: 9, atk2: 0, atk3: 0, level: 33 },
+        238 => CreatureTemplate { id: 238, name: "Fire Elemental", movement: 0x0008000A, spells: 0x00800000, defenses: 0x3010, kill_exp: 350, sleep_counter: 70, area_radius: 16, ac: 40, speed: 10, sprite: 'E', hit_die: Dice { count: 25, sides: 8 }, atk0: 103, atk1: 0, atk2: 0, atk3: 0, level: 33 },
+        239 => CreatureTemplate { id: 239, name: "Lich", movement: 0x1F020002, spells: 0x00019F75, defenses: 0x510C, kill_exp: 750, sleep_counter: 60, area_radius: 20, ac: 50, speed: 11, sprite: 'L', hit_die: Dice { count: 25, sides: 8 }, atk0: 179, atk1: 194, atk2: 214, atk3: 0, level: 34 },
+        240 => CreatureTemplate { id: 240, name: "Master Vampire", movement: 0x17020002, spells: 0x00001307, defenses: 0x512C, kill_exp: 700, sleep_counter: 10, area_radius: 20, ac: 55, speed: 11, sprite: 'V', hit_die: Dice { count: 23, sides: 8 }, atk0: 5, atk1: 5, atk2: 195, atk3: 0, level: 34 },
+        241 => CreatureTemplate { id: 241, name: "Spirit Troll", movement: 0x17150002, spells: 0x00000000, defenses: 0x510C, kill_exp: 425, sleep_counter: 10, area_radius: 20, ac: 40, speed: 11, sprite: 'G', hit_die: Dice { count: 15, sides: 8 }, atk0: 53, atk1: 53, atk2: 29, atk3: 185, level: 34 },
+        242 => CreatureTemplate { id: 242, name: "Giant Red Scorpion", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 275, sleep_counter: 40, area_radius: 12, ac: 50, speed: 12, sprite: 'S', hit_die: Dice { count: 18, sides: 8 }, atk0: 29, atk1: 165, atk2: 0, atk3: 0, level: 34 },
+        243 => CreatureTemplate { id: 243, name: "Earth Elemental", movement: 0x001E000A, spells: 0x00000000, defenses: 0x1200, kill_exp: 375, sleep_counter: 90, area_radius: 10, ac: 60, speed: 10, sprite: 'E', hit_die: Dice { count: 30, sides: 8 }, atk0: 22, atk1: 22, atk2: 0, atk3: 0, level: 34 },
+        244 => CreatureTemplate { id: 244, name: "Young Black Dragon", movement: 0x1F00000A, spells: 0x0020100B, defenses: 0x6005, kill_exp: 600, sleep_counter: 50, area_radius: 20, ac: 55, speed: 11, sprite: 'd', hit_die: Dice { count: 32, sides: 8 }, atk0: 53, atk1: 53, atk2: 29, atk3: 0, level: 35 },
+        245 => CreatureTemplate { id: 245, name: "Young Red Dragon", movement: 0x1F00000A, spells: 0x0080100A, defenses: 0x6015, kill_exp: 650, sleep_counter: 50, area_radius: 20, ac: 60, speed: 11, sprite: 'd', hit_die: Dice { count: 36, sides: 8 }, atk0: 54, atk1: 54, atk2: 37, atk3: 0, level: 35 },
+        246 => CreatureTemplate { id: 246, name: "Necromancer", movement: 0x13020002, spells: 0x00005763, defenses: 0x6030, kill_exp: 600, sleep_counter: 10, area_radius: 20, ac: 40, speed: 11, sprite: 'p', hit_die: Dice { count: 17, sides: 8 }, atk0: 15, atk1: 0, atk2: 0, atk3: 0, level: 35 },
+        247 => CreatureTemplate { id: 247, name: "Mummified Troll", movement: 0x0F020002, spells: 0x00000000, defenses: 0x502C, kill_exp: 400, sleep_counter: 50, area_radius: 20, ac: 38, speed: 11, sprite: 'M', hit_die: Dice { count: 18, sides: 8 }, atk0: 15, atk1: 15, atk2: 0, atk3: 0, level: 35 },
+        248 => CreatureTemplate { id: 248, name: "Giant Red Ant Lion", movement: 0x0008000A, spells: 0x00800000, defenses: 0x2012, kill_exp: 350, sleep_counter: 40, area_radius: 14, ac: 48, speed: 11, sprite: 'A', hit_die: Dice { count: 23, sides: 8 }, atk0: 107, atk1: 0, atk2: 0, atk3: 0, level: 35 },
+        249 => CreatureTemplate { id: 249, name: "Mature White Dragon", movement: 0x2F00000A, spells: 0x0040100A, defenses: 0x4025, kill_exp: 1000, sleep_counter: 70, area_radius: 20, ac: 65, speed: 11, sprite: 'd', hit_die: Dice { count: 48, sides: 8 }, atk0: 54, atk1: 54, atk2: 37, atk3: 0, level: 35 },
+        250 => CreatureTemplate { id: 250, name: "Xorn", movement: 0x00160002, spells: 0x00000000, defenses: 0x4200, kill_exp: 650, sleep_counter: 10, area_radius: 20, ac: 80, speed: 11, sprite: 'X', hit_die: Dice { count: 20, sides: 8 }, atk0: 5, atk1: 5, atk2: 5, atk3: 0, level: 36 },
+        251 => CreatureTemplate { id: 251, name: "Giant Mottled Ant Lion", movement: 0x0008000A, spells: 0x00000000, defenses: 0x0032, kill_exp: 350, sleep_counter: 40, area_radius: 14, ac: 50, speed: 12, sprite: 'A', hit_die: Dice { count: 24, sides: 8 }, atk0: 38, atk1: 0, atk2: 0, atk3: 0, level: 36 },
+        252 => CreatureTemplate { id: 252, name: "Grey Wraith", movement: 0x0F02000A, spells: 0x00001308, defenses: 0x512C, kill_exp: 700, sleep_counter: 10, area_radius: 20, ac: 50, speed: 11, sprite: 'W', hit_die: Dice { count: 23, sides: 8 }, atk0: 9, atk1: 9, atk2: 196, atk3: 0, level: 36 },
+        253 => CreatureTemplate { id: 253, name: "Young Multi-Hued Dragon", movement: 0x4F00000A, spells: 0x00F81005, defenses: 0x6005, kill_exp: 1250, sleep_counter: 50, area_radius: 20, ac: 55, speed: 11, sprite: 'd', hit_die: Dice { count: 40, sides: 8 }, atk0: 55, atk1: 55, atk2: 38, atk3: 0, level: 36 },
+        254 => CreatureTemplate { id: 254, name: "Mature Blue Dragon", movement: 0x2F00000A, spells: 0x00081009, defenses: 0x6005, kill_exp: 1200, sleep_counter: 70, area_radius: 20, ac: 75, speed: 11, sprite: 'd', hit_die: Dice { count: 48, sides: 8 }, atk0: 54, atk1: 54, atk2: 38, atk3: 0, level: 36 },
+        255 => CreatureTemplate { id: 255, name: "Mature Green Dragon", movement: 0x2F00000A, spells: 0x0010100A, defenses: 0x6005, kill_exp: 1100, sleep_counter: 70, area_radius: 20, ac: 70, speed: 11, sprite: 'd', hit_die: Dice { count: 48, sides: 8 }, atk0: 52, atk1: 52, atk2: 29, atk3: 0, level: 36 },
+        256 => CreatureTemplate { id: 256, name: "Iridescent Beetle", movement: 0x0000000A, spells: 0x00000000, defenses: 0x0002, kill_exp: 850, sleep_counter: 30, area_radius: 16, ac: 60, speed: 11, sprite: 'K', hit_die: Dice { count: 32, sides: 8 }, atk0: 45, atk1: 10, atk2: 146, atk3: 0, level: 37 },
+        257 => CreatureTemplate { id: 257, name: "King Vampire", movement: 0x17020002, spells: 0x00001307, defenses: 0x512C, kill_exp: 1000, sleep_counter: 10, area_radius: 20, ac: 65, speed: 11, sprite: 'V', hit_die: Dice { count: 38, sides: 8 }, atk0: 5, atk1: 5, atk2: 198, atk3: 0, level: 37 },
+        258 => CreatureTemplate { id: 258, name: "King Lich", movement: 0x1F020002, spells: 0x00019F73, defenses: 0x510C, kill_exp: 1400, sleep_counter: 50, area_radius: 20, ac: 65, speed: 11, sprite: 'L', hit_die: Dice { count: 52, sides: 8 }, atk0: 180, atk1: 197, atk2: 214, atk3: 0, level: 37 },
+        259 => CreatureTemplate { id: 259, name: "Mature Red Dragon", movement: 0x2F00000A, spells: 0x00801808, defenses: 0x6015, kill_exp: 1400, sleep_counter: 30, area_radius: 20, ac: 80, speed: 11, sprite: 'd', hit_die: Dice { count: 60, sides: 8 }, atk0: 56, atk1: 56, atk2: 39, atk3: 0, level: 37 },
+        260 => CreatureTemplate { id: 260, name: "Mature Black Dragon", movement: 0x2F00000A, spells: 0x00201009, defenses: 0x6005, kill_exp: 1350, sleep_counter: 30, area_radius: 20, ac: 55, speed: 11, sprite: 'd', hit_die: Dice { count: 58, sides: 8 }, atk0: 54, atk1: 54, atk2: 38, atk3: 0, level: 37 },
+        261 => CreatureTemplate { id: 261, name: "Mature Multi-Hued Dragon", movement: 0x6F00000A, spells: 0x00F81A05, defenses: 0x6005, kill_exp: 1650, sleep_counter: 50, area_radius: 20, ac: 65, speed: 11, sprite: 'd', hit_die: Dice { count: 80, sides: 8 }, atk0: 56, atk1: 56, atk2: 39, atk3: 0, level: 38 },
+        262 => CreatureTemplate { id: 262, name: "Ancient White Dragon", movement: 0x4F000002, spells: 0x00401A09, defenses: 0x4025, kill_exp: 1500, sleep_counter: 80, area_radius: 20, ac: 80, speed: 12, sprite: 'D', hit_die: Dice { count: 88, sides: 8 }, atk0: 54, atk1: 54, atk2: 37, atk3: 0, level: 38 },
+        263 => CreatureTemplate { id: 263, name: "Emperor Wight", movement: 0x1B02000A, spells: 0x00001306, defenses: 0x512C, kill_exp: 1600, sleep_counter: 10, area_radius: 20, ac: 40, speed: 12, sprite: 'W', hit_die: Dice { count: 48, sides: 8 }, atk0: 10, atk1: 10, atk2: 199, atk3: 0, level: 38 },
+        264 => CreatureTemplate { id: 264, name: "Black Wraith", movement: 0x1F02000A, spells: 0x00001307, defenses: 0x512C, kill_exp: 1700, sleep_counter: 10, area_radius: 20, ac: 55, speed: 11, sprite: 'W', hit_die: Dice { count: 50, sides: 8 }, atk0: 10, atk1: 10, atk2: 200, atk3: 0, level: 38 },
+        265 => CreatureTemplate { id: 265, name: "Nether Wraith", movement: 0x1F07000A, spells: 0x00005316, defenses: 0x512C, kill_exp: 2100, sleep_counter: 10, area_radius: 20, ac: 55, speed: 11, sprite: 'W', hit_die: Dice { count: 58, sides: 8 }, atk0: 10, atk1: 10, atk2: 202, atk3: 0, level: 39 },
+        266 => CreatureTemplate { id: 266, name: "Sorcerer", movement: 0x1F020002, spells: 0x0000FF73, defenses: 0x6030, kill_exp: 2150, sleep_counter: 10, area_radius: 20, ac: 50, speed: 12, sprite: 'p', hit_die: Dice { count: 30, sides: 8 }, atk0: 16, atk1: 0, atk2: 0, atk3: 0, level: 39 },
+        267 => CreatureTemplate { id: 267, name: "Ancient Blue Dragon", movement: 0x4F000002, spells: 0x00081A08, defenses: 0x6005, kill_exp: 2500, sleep_counter: 80, area_radius: 20, ac: 90, speed: 12, sprite: 'D', hit_die: Dice { count: 87, sides: 8 }, atk0: 55, atk1: 55, atk2: 39, atk3: 0, level: 39 },
+        268 => CreatureTemplate { id: 268, name: "Ancient Green Dragon", movement: 0x4F000002, spells: 0x00101A09, defenses: 0x6005, kill_exp: 2400, sleep_counter: 80, area_radius: 20, ac: 85, speed: 12, sprite: 'D', hit_die: Dice { count: 90, sides: 8 }, atk0: 54, atk1: 54, atk2: 38, atk3: 0, level: 39 },
+        269 => CreatureTemplate { id: 269, name: "Ancient Black Dragon", movement: 0x4F000002, spells: 0x00201A07, defenses: 0x6005, kill_exp: 2500, sleep_counter: 70, area_radius: 20, ac: 90, speed: 12, sprite: 'D', hit_die: Dice { count: 90, sides: 8 }, atk0: 55, atk1: 55, atk2: 38, atk3: 0, level: 39 },
+        270 => CreatureTemplate { id: 270, name: "Crystal Ooze", movement: 0x07BB000A, spells: 0x00400000, defenses: 0x10A0, kill_exp: 8, sleep_counter: 1, area_radius: 10, ac: 30, speed: 9, sprite: 'O', hit_die: Dice { count: 12, sides: 8 }, atk0: 128, atk1: 0, atk2: 0, atk3: 0, level: 40 },
+        271 => CreatureTemplate { id: 271, name: "Disenchanter Worm", movement: 0x00200022, spells: 0x00000000, defenses: 0x01B2, kill_exp: 30, sleep_counter: 10, area_radius: 7, ac: 5, speed: 10, sprite: 'w', hit_die: Dice { count: 10, sides: 8 }, atk0: 208, atk1: 0, atk2: 0, atk3: 0, level: 40 },
+        272 => CreatureTemplate { id: 272, name: "Rotting Quylthulg", movement: 0x00010004, spells: 0x00004014, defenses: 0x5000, kill_exp: 1000, sleep_counter: 0, area_radius: 20, ac: 1, speed: 12, sprite: 'Q', hit_die: Dice { count: 12, sides: 8 }, atk0: 0, atk1: 0, atk2: 0, atk3: 0, level: 40 },
+        273 => CreatureTemplate { id: 273, name: "Ancient Red Dragon", movement: 0x6F000002, spells: 0x00801E06, defenses: 0x6015, kill_exp: 2750, sleep_counter: 70, area_radius: 20, ac: 100, speed: 12, sprite: 'D', hit_die: Dice { count: 105, sides: 8 }, atk0: 56, atk1: 56, atk2: 40, atk3: 0, level: 40 },
+        274 => CreatureTemplate { id: 274, name: "Death Quasit", movement: 0x1103000A, spells: 0x000010FA, defenses: 0x1004, kill_exp: 1000, sleep_counter: 0, area_radius: 20, ac: 80, speed: 13, sprite: 'q', hit_die: Dice { count: 55, sides: 8 }, atk0: 177, atk1: 58, atk2: 58, atk3: 0, level: 40 },
+        275 => CreatureTemplate { id: 275, name: "Emperor Lich", movement: 0x2F020002, spells: 0x00019F72, defenses: 0x510C, kill_exp: 10000, sleep_counter: 50, area_radius: 20, ac: 75, speed: 12, sprite: 'L', hit_die: Dice { count: 38, sides: 40 }, atk0: 181, atk1: 201, atk2: 214, atk3: 0, level: 40 },
+        276 => CreatureTemplate { id: 276, name: "Ancient Multi-Hued Dragon", movement: 0x7F000002, spells: 0x00F89E05, defenses: 0x6005, kill_exp: 12000, sleep_counter: 70, area_radius: 20, ac: 100, speed: 12, sprite: 'D', hit_die: Dice { count: 52, sides: 40 }, atk0: 57, atk1: 57, atk2: 42, atk3: 0, level: 40 },
+        277 => CreatureTemplate { id: 277, name: "Evil Iggy", movement: 0x7F130002, spells: 0x0001D713, defenses: 0x5004, kill_exp: 18000, sleep_counter: 0, area_radius: 30, ac: 80, speed: 12, sprite: 'p', hit_die: Dice { count: 60, sides: 40 }, atk0: 81, atk1: 150, atk2: 0, atk3: 0, level: 50 },
+        278 => CreatureTemplate { id: 278, name: "Balrog", movement: 0xFF1F0002, spells: 0x0081C743, defenses: 0x5004, kill_exp: 55000, sleep_counter: 0, area_radius: 40, ac: 125, speed: 13, sprite: 'B', hit_die: Dice { count: 75, sides: 40 }, atk0: 104, atk1: 78, atk2: 214, atk3: 0, level: 100 },
+        _ => CreatureTemplate { id: 0, name: "Filthy Street Urchin", movement: 0x0012000A, spells: 0x00000000, defenses: 0x2034, kill_exp: 0, sleep_counter: 40, area_radius: 4, ac: 1, speed: 11, sprite: 'p', hit_die: Dice { count: 1, sides: 4 }, atk0: 72, atk1: 148, atk2: 0, atk3: 0, level: 0 },
+    }
+}
+
+/// Looks up a `monster_attacks` row by id. Unknown ids fall back to attack 0.
+pub fn get_monster_attack(id: u8) -> MonsterAttack {
+    match id {
+        0 => MonsterAttack { type_id: 0, desc_id: 0, dice: Dice { count: 0, sides: 0 } },
+        1 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 1, sides: 2 } },
+        2 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 1, sides: 3 } },
+        3 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 1, sides: 4 } },
+        4 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 1, sides: 5 } },
+        5 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 1, sides: 6 } },
+        6 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 1, sides: 7 } },
+        7 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 1, sides: 8 } },
+        8 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 1, sides: 9 } },
+        9 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 1, sides: 10 } },
+        10 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 1, sides: 12 } },
+        11 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 2, sides: 2 } },
+        12 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 2, sides: 3 } },
+        13 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 2, sides: 4 } },
+        14 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 2, sides: 5 } },
+        15 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 2, sides: 6 } },
+        16 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 2, sides: 8 } },
+        17 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 3, sides: 4 } },
+        18 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 3, sides: 5 } },
+        19 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 3, sides: 6 } },
+        20 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 3, sides: 8 } },
+        21 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 4, sides: 3 } },
+        22 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 4, sides: 6 } },
+        23 => MonsterAttack { type_id: 1, desc_id: 1, dice: Dice { count: 5, sides: 5 } },
+        24 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 1, sides: 1 } },
+        25 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 1, sides: 2 } },
+        26 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 1, sides: 3 } },
+        27 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 1, sides: 4 } },
+        28 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 1, sides: 5 } },
+        29 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 1, sides: 6 } },
+        30 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 1, sides: 7 } },
+        31 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 1, sides: 8 } },
+        32 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 1, sides: 10 } },
+        33 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 2, sides: 3 } },
+        34 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 2, sides: 4 } },
+        35 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 2, sides: 5 } },
+        36 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 2, sides: 6 } },
+        37 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 2, sides: 8 } },
+        38 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 2, sides: 10 } },
+        39 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 2, sides: 12 } },
+        40 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 2, sides: 14 } },
+        41 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 3, sides: 4 } },
+        42 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 3, sides: 12 } },
+        43 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 4, sides: 4 } },
+        44 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 4, sides: 5 } },
+        45 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 4, sides: 6 } },
+        46 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 4, sides: 8 } },
+        47 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 5, sides: 4 } },
+        48 => MonsterAttack { type_id: 1, desc_id: 2, dice: Dice { count: 5, sides: 8 } },
+        49 => MonsterAttack { type_id: 1, desc_id: 3, dice: Dice { count: 1, sides: 1 } },
+        50 => MonsterAttack { type_id: 1, desc_id: 3, dice: Dice { count: 1, sides: 2 } },
+        51 => MonsterAttack { type_id: 1, desc_id: 3, dice: Dice { count: 1, sides: 3 } },
+        52 => MonsterAttack { type_id: 1, desc_id: 3, dice: Dice { count: 1, sides: 4 } },
+        53 => MonsterAttack { type_id: 1, desc_id: 3, dice: Dice { count: 1, sides: 5 } },
+        54 => MonsterAttack { type_id: 1, desc_id: 3, dice: Dice { count: 1, sides: 8 } },
+        55 => MonsterAttack { type_id: 1, desc_id: 3, dice: Dice { count: 1, sides: 9 } },
+        56 => MonsterAttack { type_id: 1, desc_id: 3, dice: Dice { count: 1, sides: 10 } },
+        57 => MonsterAttack { type_id: 1, desc_id: 3, dice: Dice { count: 1, sides: 12 } },
+        58 => MonsterAttack { type_id: 1, desc_id: 3, dice: Dice { count: 3, sides: 3 } },
+        59 => MonsterAttack { type_id: 1, desc_id: 4, dice: Dice { count: 1, sides: 2 } },
+        60 => MonsterAttack { type_id: 1, desc_id: 4, dice: Dice { count: 1, sides: 3 } },
+        61 => MonsterAttack { type_id: 1, desc_id: 4, dice: Dice { count: 1, sides: 4 } },
+        62 => MonsterAttack { type_id: 1, desc_id: 4, dice: Dice { count: 2, sides: 4 } },
+        63 => MonsterAttack { type_id: 1, desc_id: 5, dice: Dice { count: 1, sides: 2 } },
+        64 => MonsterAttack { type_id: 1, desc_id: 5, dice: Dice { count: 1, sides: 3 } },
+        65 => MonsterAttack { type_id: 1, desc_id: 5, dice: Dice { count: 1, sides: 4 } },
+        66 => MonsterAttack { type_id: 1, desc_id: 5, dice: Dice { count: 1, sides: 5 } },
+        67 => MonsterAttack { type_id: 1, desc_id: 10, dice: Dice { count: 5, sides: 6 } },
+        68 => MonsterAttack { type_id: 1, desc_id: 12, dice: Dice { count: 1, sides: 1 } },
+        69 => MonsterAttack { type_id: 1, desc_id: 12, dice: Dice { count: 1, sides: 2 } },
+        70 => MonsterAttack { type_id: 1, desc_id: 13, dice: Dice { count: 1, sides: 1 } },
+        71 => MonsterAttack { type_id: 1, desc_id: 13, dice: Dice { count: 1, sides: 3 } },
+        72 => MonsterAttack { type_id: 1, desc_id: 14, dice: Dice { count: 0, sides: 0 } },
+        73 => MonsterAttack { type_id: 1, desc_id: 16, dice: Dice { count: 1, sides: 4 } },
+        74 => MonsterAttack { type_id: 1, desc_id: 16, dice: Dice { count: 1, sides: 6 } },
+        75 => MonsterAttack { type_id: 1, desc_id: 16, dice: Dice { count: 1, sides: 8 } },
+        76 => MonsterAttack { type_id: 1, desc_id: 16, dice: Dice { count: 1, sides: 10 } },
+        77 => MonsterAttack { type_id: 1, desc_id: 16, dice: Dice { count: 2, sides: 8 } },
+        78 => MonsterAttack { type_id: 1, desc_id: 17, dice: Dice { count: 8, sides: 12 } },
+        79 => MonsterAttack { type_id: 1, desc_id: 18, dice: Dice { count: 0, sides: 0 } },
+        80 => MonsterAttack { type_id: 2, desc_id: 1, dice: Dice { count: 3, sides: 4 } },
+        81 => MonsterAttack { type_id: 2, desc_id: 1, dice: Dice { count: 4, sides: 6 } },
+        82 => MonsterAttack { type_id: 2, desc_id: 2, dice: Dice { count: 1, sides: 4 } },
+        83 => MonsterAttack { type_id: 2, desc_id: 2, dice: Dice { count: 2, sides: 4 } },
+        84 => MonsterAttack { type_id: 2, desc_id: 2, dice: Dice { count: 4, sides: 4 } },
+        85 => MonsterAttack { type_id: 2, desc_id: 4, dice: Dice { count: 1, sides: 4 } },
+        86 => MonsterAttack { type_id: 2, desc_id: 4, dice: Dice { count: 1, sides: 7 } },
+        87 => MonsterAttack { type_id: 2, desc_id: 5, dice: Dice { count: 1, sides: 5 } },
+        88 => MonsterAttack { type_id: 2, desc_id: 7, dice: Dice { count: 1, sides: 6 } },
+        89 => MonsterAttack { type_id: 3, desc_id: 1, dice: Dice { count: 1, sides: 4 } },
+        90 => MonsterAttack { type_id: 3, desc_id: 5, dice: Dice { count: 1, sides: 8 } },
+        91 => MonsterAttack { type_id: 3, desc_id: 13, dice: Dice { count: 1, sides: 4 } },
+        92 => MonsterAttack { type_id: 3, desc_id: 7, dice: Dice { count: 0, sides: 0 } },
+        93 => MonsterAttack { type_id: 4, desc_id: 1, dice: Dice { count: 1, sides: 1 } },
+        94 => MonsterAttack { type_id: 4, desc_id: 1, dice: Dice { count: 1, sides: 4 } },
+        95 => MonsterAttack { type_id: 4, desc_id: 2, dice: Dice { count: 1, sides: 2 } },
+        96 => MonsterAttack { type_id: 4, desc_id: 2, dice: Dice { count: 1, sides: 6 } },
+        97 => MonsterAttack { type_id: 4, desc_id: 5, dice: Dice { count: 0, sides: 0 } },
+        98 => MonsterAttack { type_id: 4, desc_id: 7, dice: Dice { count: 0, sides: 0 } },
+        99 => MonsterAttack { type_id: 4, desc_id: 10, dice: Dice { count: 0, sides: 0 } },
+        100 => MonsterAttack { type_id: 4, desc_id: 13, dice: Dice { count: 1, sides: 6 } },
+        101 => MonsterAttack { type_id: 5, desc_id: 1, dice: Dice { count: 2, sides: 6 } },
+        102 => MonsterAttack { type_id: 5, desc_id: 1, dice: Dice { count: 3, sides: 7 } },
+        103 => MonsterAttack { type_id: 5, desc_id: 1, dice: Dice { count: 4, sides: 6 } },
+        104 => MonsterAttack { type_id: 5, desc_id: 1, dice: Dice { count: 10, sides: 12 } },
+        105 => MonsterAttack { type_id: 5, desc_id: 2, dice: Dice { count: 1, sides: 3 } },
+        106 => MonsterAttack { type_id: 5, desc_id: 2, dice: Dice { count: 3, sides: 6 } },
+        107 => MonsterAttack { type_id: 5, desc_id: 2, dice: Dice { count: 3, sides: 12 } },
+        108 => MonsterAttack { type_id: 5, desc_id: 5, dice: Dice { count: 4, sides: 4 } },
+        109 => MonsterAttack { type_id: 5, desc_id: 9, dice: Dice { count: 3, sides: 7 } },
+        110 => MonsterAttack { type_id: 5, desc_id: 9, dice: Dice { count: 4, sides: 5 } },
+        111 => MonsterAttack { type_id: 5, desc_id: 12, dice: Dice { count: 1, sides: 6 } },
+        112 => MonsterAttack { type_id: 6, desc_id: 2, dice: Dice { count: 1, sides: 3 } },
+        113 => MonsterAttack { type_id: 6, desc_id: 2, dice: Dice { count: 2, sides: 8 } },
+        114 => MonsterAttack { type_id: 6, desc_id: 2, dice: Dice { count: 4, sides: 4 } },
+        115 => MonsterAttack { type_id: 6, desc_id: 5, dice: Dice { count: 1, sides: 10 } },
+        116 => MonsterAttack { type_id: 6, desc_id: 5, dice: Dice { count: 2, sides: 3 } },
+        117 => MonsterAttack { type_id: 6, desc_id: 8, dice: Dice { count: 1, sides: 5 } },
+        118 => MonsterAttack { type_id: 6, desc_id: 9, dice: Dice { count: 2, sides: 6 } },
+        119 => MonsterAttack { type_id: 6, desc_id: 9, dice: Dice { count: 3, sides: 6 } },
+        120 => MonsterAttack { type_id: 7, desc_id: 1, dice: Dice { count: 3, sides: 6 } },
+        121 => MonsterAttack { type_id: 7, desc_id: 2, dice: Dice { count: 1, sides: 3 } },
+        122 => MonsterAttack { type_id: 7, desc_id: 2, dice: Dice { count: 1, sides: 6 } },
+        123 => MonsterAttack { type_id: 7, desc_id: 2, dice: Dice { count: 3, sides: 6 } },
+        124 => MonsterAttack { type_id: 7, desc_id: 2, dice: Dice { count: 3, sides: 10 } },
+        125 => MonsterAttack { type_id: 7, desc_id: 5, dice: Dice { count: 1, sides: 6 } },
+        126 => MonsterAttack { type_id: 7, desc_id: 5, dice: Dice { count: 2, sides: 3 } },
+        127 => MonsterAttack { type_id: 7, desc_id: 5, dice: Dice { count: 2, sides: 6 } },
+        128 => MonsterAttack { type_id: 7, desc_id: 5, dice: Dice { count: 4, sides: 4 } },
+        129 => MonsterAttack { type_id: 7, desc_id: 12, dice: Dice { count: 1, sides: 4 } },
+        130 => MonsterAttack { type_id: 8, desc_id: 1, dice: Dice { count: 3, sides: 8 } },
+        131 => MonsterAttack { type_id: 8, desc_id: 2, dice: Dice { count: 1, sides: 3 } },
+        132 => MonsterAttack { type_id: 8, desc_id: 2, dice: Dice { count: 2, sides: 6 } },
+        133 => MonsterAttack { type_id: 8, desc_id: 2, dice: Dice { count: 3, sides: 8 } },
+        134 => MonsterAttack { type_id: 8, desc_id: 2, dice: Dice { count: 5, sides: 5 } },
+        135 => MonsterAttack { type_id: 8, desc_id: 5, dice: Dice { count: 5, sides: 4 } },
+        136 => MonsterAttack { type_id: 9, desc_id: 5, dice: Dice { count: 1, sides: 2 } },
+        137 => MonsterAttack { type_id: 9, desc_id: 5, dice: Dice { count: 2, sides: 5 } },
+        138 => MonsterAttack { type_id: 9, desc_id: 5, dice: Dice { count: 2, sides: 6 } },
+        139 => MonsterAttack { type_id: 9, desc_id: 8, dice: Dice { count: 2, sides: 4 } },
+        140 => MonsterAttack { type_id: 9, desc_id: 12, dice: Dice { count: 1, sides: 3 } },
+        141 => MonsterAttack { type_id: 10, desc_id: 2, dice: Dice { count: 1, sides: 6 } },
+        142 => MonsterAttack { type_id: 10, desc_id: 4, dice: Dice { count: 1, sides: 1 } },
+        143 => MonsterAttack { type_id: 10, desc_id: 7, dice: Dice { count: 2, sides: 6 } },
+        144 => MonsterAttack { type_id: 10, desc_id: 9, dice: Dice { count: 1, sides: 2 } },
+        145 => MonsterAttack { type_id: 11, desc_id: 1, dice: Dice { count: 1, sides: 2 } },
+        146 => MonsterAttack { type_id: 11, desc_id: 7, dice: Dice { count: 0, sides: 0 } },
+        147 => MonsterAttack { type_id: 11, desc_id: 13, dice: Dice { count: 2, sides: 4 } },
+        148 => MonsterAttack { type_id: 12, desc_id: 5, dice: Dice { count: 0, sides: 0 } },
+        149 => MonsterAttack { type_id: 13, desc_id: 5, dice: Dice { count: 0, sides: 0 } },
+        150 => MonsterAttack { type_id: 13, desc_id: 19, dice: Dice { count: 0, sides: 0 } },
+        151 => MonsterAttack { type_id: 14, desc_id: 1, dice: Dice { count: 1, sides: 3 } },
+        152 => MonsterAttack { type_id: 14, desc_id: 1, dice: Dice { count: 3, sides: 4 } },
+        153 => MonsterAttack { type_id: 14, desc_id: 2, dice: Dice { count: 1, sides: 3 } },
+        154 => MonsterAttack { type_id: 14, desc_id: 2, dice: Dice { count: 1, sides: 4 } },
+        155 => MonsterAttack { type_id: 14, desc_id: 2, dice: Dice { count: 1, sides: 5 } },
+        156 => MonsterAttack { type_id: 14, desc_id: 2, dice: Dice { count: 1, sides: 6 } },
+        157 => MonsterAttack { type_id: 14, desc_id: 2, dice: Dice { count: 1, sides: 10 } },
+        158 => MonsterAttack { type_id: 14, desc_id: 2, dice: Dice { count: 2, sides: 4 } },
+        159 => MonsterAttack { type_id: 14, desc_id: 2, dice: Dice { count: 2, sides: 5 } },
+        160 => MonsterAttack { type_id: 14, desc_id: 2, dice: Dice { count: 2, sides: 6 } },
+        161 => MonsterAttack { type_id: 14, desc_id: 2, dice: Dice { count: 3, sides: 4 } },
+        162 => MonsterAttack { type_id: 14, desc_id: 2, dice: Dice { count: 3, sides: 9 } },
+        163 => MonsterAttack { type_id: 14, desc_id: 2, dice: Dice { count: 4, sides: 4 } },
+        164 => MonsterAttack { type_id: 14, desc_id: 4, dice: Dice { count: 1, sides: 2 } },
+        165 => MonsterAttack { type_id: 14, desc_id: 4, dice: Dice { count: 1, sides: 4 } },
+        166 => MonsterAttack { type_id: 14, desc_id: 4, dice: Dice { count: 1, sides: 8 } },
+        167 => MonsterAttack { type_id: 14, desc_id: 4, dice: Dice { count: 2, sides: 5 } },
+        168 => MonsterAttack { type_id: 14, desc_id: 5, dice: Dice { count: 1, sides: 2 } },
+        169 => MonsterAttack { type_id: 14, desc_id: 5, dice: Dice { count: 1, sides: 3 } },
+        170 => MonsterAttack { type_id: 14, desc_id: 5, dice: Dice { count: 2, sides: 4 } },
+        171 => MonsterAttack { type_id: 14, desc_id: 5, dice: Dice { count: 2, sides: 6 } },
+        172 => MonsterAttack { type_id: 14, desc_id: 5, dice: Dice { count: 3, sides: 5 } },
+        173 => MonsterAttack { type_id: 14, desc_id: 12, dice: Dice { count: 1, sides: 2 } },
+        174 => MonsterAttack { type_id: 14, desc_id: 12, dice: Dice { count: 1, sides: 4 } },
+        175 => MonsterAttack { type_id: 14, desc_id: 13, dice: Dice { count: 2, sides: 4 } },
+        176 => MonsterAttack { type_id: 15, desc_id: 2, dice: Dice { count: 1, sides: 6 } },
+        177 => MonsterAttack { type_id: 15, desc_id: 2, dice: Dice { count: 3, sides: 6 } },
+        178 => MonsterAttack { type_id: 15, desc_id: 5, dice: Dice { count: 1, sides: 8 } },
+        179 => MonsterAttack { type_id: 15, desc_id: 5, dice: Dice { count: 2, sides: 8 } },
+        180 => MonsterAttack { type_id: 15, desc_id: 5, dice: Dice { count: 2, sides: 10 } },
+        181 => MonsterAttack { type_id: 15, desc_id: 5, dice: Dice { count: 2, sides: 12 } },
+        182 => MonsterAttack { type_id: 15, desc_id: 12, dice: Dice { count: 1, sides: 3 } },
+        183 => MonsterAttack { type_id: 16, desc_id: 13, dice: Dice { count: 1, sides: 2 } },
+        184 => MonsterAttack { type_id: 17, desc_id: 3, dice: Dice { count: 1, sides: 10 } },
+        185 => MonsterAttack { type_id: 18, desc_id: 5, dice: Dice { count: 0, sides: 0 } },
+        186 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 5, sides: 8 } },
+        187 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 12, sides: 8 } },
+        188 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 14, sides: 8 } },
+        189 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 15, sides: 8 } },
+        190 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 18, sides: 8 } },
+        191 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 20, sides: 8 } },
+        192 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 22, sides: 8 } },
+        193 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 26, sides: 8 } },
+        194 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 30, sides: 8 } },
+        195 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 32, sides: 8 } },
+        196 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 34, sides: 8 } },
+        197 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 36, sides: 8 } },
+        198 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 38, sides: 8 } },
+        199 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 42, sides: 8 } },
+        200 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 44, sides: 8 } },
+        201 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 46, sides: 8 } },
+        202 => MonsterAttack { type_id: 19, desc_id: 5, dice: Dice { count: 52, sides: 8 } },
+        203 => MonsterAttack { type_id: 20, desc_id: 10, dice: Dice { count: 0, sides: 0 } },
+        204 => MonsterAttack { type_id: 21, desc_id: 1, dice: Dice { count: 0, sides: 0 } },
+        205 => MonsterAttack { type_id: 21, desc_id: 5, dice: Dice { count: 0, sides: 0 } },
+        206 => MonsterAttack { type_id: 21, desc_id: 5, dice: Dice { count: 1, sides: 6 } },
+        207 => MonsterAttack { type_id: 21, desc_id: 7, dice: Dice { count: 0, sides: 0 } },
+        208 => MonsterAttack { type_id: 21, desc_id: 12, dice: Dice { count: 1, sides: 4 } },
+        209 => MonsterAttack { type_id: 22, desc_id: 5, dice: Dice { count: 2, sides: 3 } },
+        210 => MonsterAttack { type_id: 22, desc_id: 12, dice: Dice { count: 0, sides: 0 } },
+        211 => MonsterAttack { type_id: 22, desc_id: 15, dice: Dice { count: 1, sides: 1 } },
+        212 => MonsterAttack { type_id: 23, desc_id: 1, dice: Dice { count: 1, sides: 1 } },
+        213 => MonsterAttack { type_id: 23, desc_id: 5, dice: Dice { count: 1, sides: 3 } },
+        214 => MonsterAttack { type_id: 24, desc_id: 5, dice: Dice { count: 0, sides: 0 } },
+        _ => MonsterAttack { type_id: 0, desc_id: 0, dice: Dice { count: 0, sides: 0 } },
+    }
+}
+
+/// UMoria's `monsterGetOneSuitableForLevel`: picks a creature appropriate for dungeon
+/// depth `level`. Level 0 yields townsfolk; levels 1..=40 use the level distribution
+/// with a 1-in-50 chance of a nastier (higher level) creature.
+pub fn random_creature_for_level(mut rng: Rng, level: i32) -> u16 {
+    let lvl: i32 = if level < 0 { 0 } else if level > MON_MAX_LEVELS { MON_MAX_LEVELS } else { level }
+    if lvl == 0 {
+        let count = MONSTER_LEVELS[0].to_i32()
+        return (rng.random_number(count) - 1).to_u16()
+    }
+    if rng.random_number(MON_CHANCE_OF_NASTY) == 1 {
+        let roll = rng.normal_dist(0, 4)
+        let spread = if roll < 0 { 0 - roll } else { roll }
+        lvl = lvl + spread + 1
+        if lvl > MON_MAX_LEVELS { lvl = MON_MAX_LEVELS }
+    } else {
+        let base = MONSTER_LEVELS[0].to_i32()
+        let num = MONSTER_LEVELS[lvl.to_u64()].to_i32() - base
+        let first = rng.random_number(num) - 1
+        let second = rng.random_number(num) - 1
+        let pick = if second > first { second } else { first }
+        lvl = get_creature((pick + base).to_u16()).level.to_i32()
+    }
+    let hi = MONSTER_LEVELS[lvl.to_u64()].to_i32()
+    let lo = MONSTER_LEVELS[(lvl - 1).to_u64()].to_i32()
+    (rng.random_number(hi - lo) - 1 + lo).to_u16()
+}
+
+/// UMoria's `monsterPlaceWinning`: picks Evil Iggy or Balrog.
+pub fn endgame_creature_id(mut rng: Rng) -> u16 {
+    (rng.random_number(MON_ENDGAME_MONSTERS) - 1 + MONSTER_LEVELS[40].to_i32()).to_u16()
+}

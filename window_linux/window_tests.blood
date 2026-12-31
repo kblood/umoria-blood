@@ -1,0 +1,65 @@
+namespace umoria_window
+
+priv fn gradient(w: u64, h: u64) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            px.push((x * 16 % 256).to_u8())
+            px.push((y * 16 % 256).to_u8())
+            px.push(128)
+            px.push(255)
+        }
+    }
+    px
+}
+
+test "save_png writes a valid 16x16 file" {
+    provide { std.sys.Host } {
+        let path = "/tmp/test_umoria_win.png"
+        assert save_png(path, gradient(16, 16), 16, 16)
+        let got = std.sys.Fs.read(path)?
+        let magic: Vec<u8> = [0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n']
+        assert got.slice(0, 8) == magic
+        // Magic 8, IHDR 25, IDAT 12 + zlib (2 + 5 + 16 * 65 + 4), IEND 12.
+        assert got.len() == 1108
+    }
+}
+
+test "save_png splits images larger than one stored block" {
+    provide { std.sys.Host } {
+        let path = "/tmp/test_umoria_win_large.png"
+        assert save_png(path, gradient(320, 200), 320, 200)
+        // 256200 scanline bytes need four stored blocks.
+        assert std.sys.Fs.read(path)?.len() == 57 + 2 + 4 * 5 + 256_200 + 4
+    }
+}
+
+test "save_ppm writes P6 without alpha" {
+    provide { std.sys.Host } {
+        let path = "/tmp/test_umoria_win.ppm"
+        assert save_ppm(path, gradient(2, 1), 2, 1)
+        let want = std.bytes.of_str("P6\n2 1\n255\n")
+        let body: Vec<u8> = [0, 0, 128, 16, 0, 128]
+        for b in body { want.push(b) }
+        assert std.sys.Fs.read(path)? == want
+    }
+}
+
+test "writers refuse bad sizes and unwritable paths" {
+    provide { std.sys.Host } {
+        assert !save_png("/tmp/test_umoria_win_bad.png", gradient(2, 2), 3, 2)
+        assert !save_ppm("/tmp/test_umoria_win_bad.ppm", [], 0, 0)
+        assert !save_png("/nonexistent-umoria/x.png", gradient(2, 2), 2, 2)
+    }
+}
+
+test "open answers None for bad arguments or without a display" {
+    provide { std.sys.Host, X11Host } {
+        assert HostWindow.open("umoria", 0, 200).is_none()
+        assert HostWindow.open("a\0b", 320, 200).is_none()
+        // On a desktop this would flash a real window, so only the headless case is checked.
+        if (std.sys.Env.var("DISPLAY") ?? "") == "" {
+            assert HostWindow.open("umoria", 320, 200).is_none()
+        }
+    }
+}

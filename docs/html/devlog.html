@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Devlog · umoria-blood</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside><div class="brand"><span>@</span> umoria-blood<small>Devlog og dokumentation</small></div><nav><a href="index.html">Oversigt</a><a href="architecture.html">Arkitektur</a><a href="devlog.html" class="active" aria-current="page">Devlog</a><div class="toc"><a href="#faseoversigt">Faseoversigt</a><a href="#fase-0-toolchain-og-referenceanalyse">Fase 0: Toolchain og referenceanalyse</a><a href="#fase-1-workspace-og-core-engine">Fase 1: Workspace og core engine</a><a href="#fase-2-input-og-klassisk-ascii">Fase 2: Input og klassisk ASCII</a><a href="#fase-3-2d-amoria-fliser-og-sprites">Fase 3: 2D AMoria-fliser og sprites</a><a href="#fase-4-3d-renderer-og-bloodshot-eksport">Fase 4: 3D-renderer og Bloodshot-eksport</a><a href="#fase-5-integration-og-test">Fase 5: Integration og test</a></div><a href="challenges-and-solutions.html">Udfordringer og løsninger</a><a href="gallery.html">Galleri</a></nav></aside>
+<main>
+<h1 id="devlog">Devlog</h1>
+<p>Kronologisk log over porteringen, fase for fase.</p>
+<h2 id="faseoversigt">Faseoversigt</h2>
+<div class="table"><table><tr><th>Fase</th><th>Indhold</th><th>Status</th></tr><tr><td>0</td><td>Toolchain og referenceanalyse</td><td>Færdig</td></tr><tr><td>1</td><td>Workspace og core engine</td><td>Færdig</td></tr><tr><td>2</td><td>Input og klassisk ASCII</td><td>Færdig</td></tr><tr><td>3</td><td>2D AMoria-fliser og sprites</td><td>Færdig</td></tr><tr><td>4</td><td>3D-renderer og Bloodshot-eksport</td><td>Færdig</td></tr><tr><td>5</td><td>Integration og test</td><td>Færdig</td></tr></table></div>
+<h2 id="fase-0-toolchain-og-referenceanalyse">Fase 0: Toolchain og referenceanalyse</h2>
+<p>Dato: 30. december 2026.</p>
+<ul><li>Installerede Blood 0.0.28 (<code>#de7e0ab5</code>) i <code>~/.blood</code>; C-compileren er clang 21.1.8.</li><li>Klonede <code>umoria</code>, <code>blood</code>, <code>bloodshot</code>, <code>bloodstone</code> og <code>blood-graphics</code> til <code>.refs/</code>.</li><li>Målte UMorias <code>src/</code> til 31.755 linjer.</li><li>X11-, GL- og GLX-headers fandtes; Wayland, FreeType og HarfBuzz manglede.</li></ul>
+<h2 id="fase-1-workspace-og-core-engine">Fase 1: Workspace og core engine</h2>
+<p>Dato: 30. december 2026.</p>
+<ul><li>Oprettede <code>workspace.blood</code> med syv pakker.</li><li>Datamodel: <code>Player</code>, <code>Dungeon</code>, <code>Monster</code>, <code>Item</code>, <code>Store</code>, <code>Action</code> og <code>GameState</code>.</li><li>RNG med tilstanden i ét <code>u64</code> og UMorias normalfordelingstabel.</li><li>Data: 279 monstre og 215 angreb, 420 genstande, 8 racer, 6 klasser, 62 formularer, 6 butikker og 18 ejere.</li><li>LOS, klassisk og <code>CavernBsp</code>-generering, kamp, monster-AI, magi, butikker, <code>step</code> og save/load.</li></ul>
+<h2 id="fase-2-input-og-klassisk-ascii">Fase 2: Input og klassisk ASCII</h2>
+<p>Dato: 30. december 2026.</p>
+<ul><li><code>input</code>: ClassicVi, ArrowsNumpad, Wasd3D, mus, modale vinduer og F1-F5.</li><li><code>render_ascii</code>: 80×24 UMoria-layout til ANSI-terminal og 8×8 RGBA-raster.</li></ul>
+<h2 id="fase-3-2d-amoria-fliser-og-sprites">Fase 3: 2D AMoria-fliser og sprites</h2>
+<p>Dato: 30. december 2026.</p>
+<ul><li>Genererede sprite-atlaser for terræn, figurer og items og bagte dem til 64×64-fliser.</li><li><code>render_2d</code>: fliser, ikoner, minimap, HUD og mus-til-flise.</li></ul>
+<h2 id="fase-4-3d-renderer-og-bloodshot-eksport">Fase 4: 3D-renderer og Bloodshot-eksport</h2>
+<p>Dato: 30. december 2026.</p>
+<ul><li>Analyserede Bloodshot og valgte en egen realtidsrenderer plus eksport.</li><li><code>render_3d</code>: førstepersons-raycaster og eksport af <code>.blood</code>, <code>.obj</code> og <code>.mtl</code>.</li><li>Eksporten blev verificeret med Bloodshots CPU path-tracer (midlertidigt patchet til 0.0.28).</li></ul>
+<h2 id="fase-5-integration-og-test">Fase 5: Integration og test</h2>
+<p>Dato: 30.-31. december 2026.</p>
+<ul><li><code>window_linux</code>: X11/GLX med XImage-fallback, testet med ASan/UBSan på Xvfb, samt PNG/PPM-eksport.</li><li><code>app</code>: CLI-flag, skærmskift, save/load og tastoversættelse.</li><li>Rettede dobbelttalt AC i 3D-HUD'en og tegnsætning på dansk tastatur.</li><li>Byggede den native binær <code>umoria_app</code> (ca. 1,2 MB) med symlink <code>umoria-blood</code>.</li></ul>
+<h3 id="slutresultat">Slutresultat</h3>
+<p><code>BLOOD_CC=clang-21 blood check</code> er uden fejl, og 190 af 190 tests passerer, ingen sprunget over.</p>
+<div class="table"><table><tr><th>Pakke</th><th>Område</th><th>Tests</th></tr><tr><td><code>core</code></td><td>RNG</td><td>14</td></tr><tr><td><code>core</code></td><td>Monstre og angreb</td><td>12</td></tr><tr><td><code>core</code></td><td>Genstande, racer, klasser, magi og butikker (data)</td><td>18</td></tr><tr><td><code>core</code></td><td>LOS og verdensgenerering</td><td>10</td></tr><tr><td><code>core</code></td><td>Kamp og monster-AI</td><td>34</td></tr><tr><td><code>core</code></td><td>Magi og butikker</td><td>13</td></tr><tr><td><code>core</code></td><td>Spilmotor og save/load</td><td>18</td></tr><tr><td><code>input</code></td><td>Taster, mus og modale vinduer</td><td>15</td></tr><tr><td><code>render_ascii</code></td><td>Layout og rasterisering</td><td>7</td></tr><tr><td><code>render_2d</code></td><td>Fliser, HUD, minimap og mus</td><td>19</td></tr><tr><td><code>render_3d</code></td><td>Raycaster og eksport</td><td>15</td></tr><tr><td><code>window_linux</code></td><td>Vindue og billedfiler</td><td>5</td></tr><tr><td><code>app</code></td><td>CLI, skærme, save/load og taster</td><td>10</td></tr><tr><td><strong>I alt</strong></td><td></td><td><strong>190</strong></td></tr></table></div>
+<footer class="pager"><a href="architecture.html">← Arkitektur</a><a class="next" href="challenges-and-solutions.html">Udfordringer og løsninger →</a></footer>
+</main>
+</body>
+</html>

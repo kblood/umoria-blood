@@ -1,0 +1,15 @@
+/// `umoria_app`: the `umoria-blood` program. It wires the engine to the renderers, the window
+/// and the terminal.
+Package {
+    name: "umoria_app"
+    entry: "umoria_app.main"
+    caps: [.Fs, .Stdio, .Env, .Tty]
+    deps: [
+        Dep { name: "umoria_core" }
+        Dep { name: "umoria_input" }
+        Dep { name: "umoria_ascii" }
+        Dep { name: "umoria_2d" }
+        Dep { name: "umoria_3d" }
+        Dep { name: "umoria_window", allow_ffi: true, caps: [.Fs, .Stdio, .Env] }
+    ]
+}

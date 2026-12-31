@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_input
+
+priv fn ch(c: u8) -> KeyInput { KeyInput.new(.Char(c)) }
+
+priv fn shifted_ch(c: u8) -> KeyInput { KeyInput.shifted(.Char(c)) }
+
+priv fn playing() -> umoria_core.UiScreen { umoria_core.UiScreen.Playing }
+
+test "control schemes cycle and are named" {
+    let vi = umoria_core.ControlScheme.ClassicVi
+    let arrows = umoria_core.ControlScheme.ArrowsNumpad
+    let wasd = umoria_core.ControlScheme.Wasd3D
+
+    assert next_control_scheme(vi) == arrows
+    assert next_control_scheme(arrows) == wasd
+    assert next_control_scheme(wasd) == vi
+    assert next_control_scheme(next_control_scheme(next_control_scheme(vi))) == vi
+
+    assert control_scheme_name(vi) == "Classic Vi"
+    assert control_scheme_name(arrows) == "Arrows + Numpad"
+    assert control_scheme_name(wasd) == "WASD 3D"
+    assert control_scheme_name(vi) != control_scheme_name(arrows)
+    assert control_scheme_name(arrows) != control_scheme_name(wasd)
+}
+
+test "F keys switch render mode and control scheme" {
+    let p = playing()
+    let vi = umoria_core.ControlScheme.ClassicVi
+    let arrows = umoria_core.ControlScheme.ArrowsNumpad
+    let wasd = umoria_core.ControlScheme.Wasd3D
+
+    assert map_key(vi, p, KeyInput.new(.F1)) == umoria_core.Action.SetRenderMode(.Ascii)
+    assert map_key(vi, p, KeyInput.new(.F2)) == umoria_core.Action.SetRenderMode(.Tiles2D)
+    assert map_key(vi, p, KeyInput.new(.F3)) == umoria_core.Action.SetRenderMode(.FirstPerson3D)
+    assert map_key(vi, p, KeyInput.new(.F4)) == umoria_core.Action.SetControlScheme(.ArrowsNumpad)
+    assert map_key(arrows, p, KeyInput.new(.F4)) == umoria_core.Action.SetControlScheme(.Wasd3D)
+    assert map_key(wasd, p, KeyInput.new(.F4)) == umoria_core.Action.SetControlScheme(.ClassicVi)
+    assert map_key(vi, p, KeyInput.new(.F5)) == umoria_core.Action.CycleRenderMode
+
+    // Hotkeys also work while a modal panel is open.
+    let inv = umoria_core.UiScreen.Inventory
+    assert map_key(wasd, inv, KeyInput.new(.F1)) == umoria_core.Action.SetRenderMode(.Ascii)
+    assert map_key(wasd, inv, KeyInput.new(.F4)) == umoria_core.Action.SetControlScheme(.ClassicVi)
+}
+
+test "Classic Vi moves and runs in eight directions" {
+    let p = playing()
+    let vi = umoria_core.ControlScheme.ClassicVi
+
+    assert map_key(vi, p, ch('h')) == umoria_core.Action.Move(.W)
+    assert map_key(vi, p, ch('j')) == umoria_core.Action.Move(.S)
+    assert map_key(vi, p, ch('k')) == umoria_core.Action.Move(.N)
+    assert map_key(vi, p, ch('l')) == umoria_core.Action.Move(.E)
+    assert map_key(vi, p, ch('y')) == umoria_core.Action.Move(.NW)
+    assert map_key(vi, p, ch('u')) == umoria_core.Action.Move(.NE)
+    assert map_key(vi, p, ch('b')) == umoria_core.Action.Move(.SW)
+    assert map_key(vi, p, ch('n')) == umoria_core.Action.Move(.SE)
+
+    assert map_key(vi, p, ch('H')) == umoria_core.Action.Run(.W)
+    assert map_key(vi, p, ch('J')) == umoria_core.Action.Run(.S)
+    assert map_key(vi, p, ch('K')) == umoria_core.Action.Run(.N)
+    assert map_key(vi, p, ch('L')) == umoria_core.Action.Run(.E)
+    assert map_key(vi, p, ch('Y')) == umoria_core.Action.Run(.NW)
+    assert map_key(vi, p, ch('U')) == umoria_core.Action.Run(.NE)
+    assert map_key(vi, p, ch('B')) == umoria_core.Action.Run(.SW)
+    assert map_key(vi, p, ch('N')) == umoria_core.Action.Run(.SE)
+
+    // Base character plus the shift flag is equivalent to an upper-case character.
+    assert map_key(vi, p, shifted_ch('h')) == umoria_core.Action.Run(.W)
+    assert map_key(vi, p, shifted_ch('l')) == umoria_core.Action.Run(.E)
+    assert map_key(vi, p, shifted_ch('n')) == umoria_core.Action.Run(.SE)
+
+    assert map_key(vi, p, ch('.')) == umoria_core.Action.Stay
+    assert map_key(vi, p, ch('5')) == umoria_core.Action.Stay
+}
+
+test "Classic Vi stairs and standard Moria commands" {
+    let p = playing()
+    let vi = umoria_core.ControlScheme.ClassicVi
+
+    assert map_key(vi, p, ch('<')) == umoria_core.Action.GoUpStairs
+    assert map_key(vi, p, shifted_ch(',')) == umoria_core.Action.GoUpStairs
+    assert map_key(vi, p, ch('>')) == umoria_core.Action.GoDownStairs
+    assert map_key(vi, p, shifted_ch('.')) == umoria_core.Action.GoDownStairs
+
+    assert map_key(vi, p, ch('o')) == umoria_core.Action.OpenDoor(.None)
+    assert map_key(vi, p, ch('c')) == umoria_core.Action.CloseDoor(.None)
+    assert map_key(vi, p, ch('s')) == umoria_core.Action.Search
+    assert map_key(vi, p, ch('g')) == umoria_core.Action.PickUp
+    assert map_key(vi, p, ch(',')) == umoria_core.Action.PickUp
+    assert map_key(vi, p, ch('i')) == umoria_core.Action.ShowInventory
+    assert map_key(vi, p, ch('e')) == umoria_core.Action.ShowEquipment
+    assert map_key(vi, p, ch('w')) == umoria_core.Action.Wear(.None)
+    assert map_key(vi, p, ch('T')) == umoria_core.Action.TakeOff(.None)
+    assert map_key(vi, p, shifted_ch('t')) == umoria_core.Action.TakeOff(.None)
+    assert map_key(vi, p, ch('d')) == umoria_core.Action.Drop(.None)
+    assert map_key(vi, p, ch('q')) == umoria_core.Action.Quaff(.None)
+    assert map_key(vi, p, ch('r')) == umoria_core.Action.ReadScroll(.None)
+    assert map_key(vi, p, ch('E')) == umoria_core.Action.Eat(.None)
+    assert map_key(vi, p, ch('m')) == umoria_core.Action.CastSpell { book: .None, spell: .None, dir: .None }
+    assert map_key(vi, p, ch('p')) == umoria_core.Action.Pray { book: .None, prayer: .None, dir: .None }
+    assert map_key(vi, p, ch('z')) == umoria_core.Action.AimWand { slot: .None, dir: .None }
+    assert map_key(vi, p, ch('Z')) == umoria_core.Action.UseStaff(.None)
+    assert map_key(vi, p, ch('R')) == umoria_core.Action.Rest
+    assert map_key(vi, p, ch('C')) == umoria_core.Action.ShowCharacter
+    assert map_key(vi, p, ch('M')) == umoria_core.Action.ShowMap
+    assert map_key(vi, p, ch('?')) == umoria_core.Action.ShowHelp
+    assert map_key(vi, p, shifted_ch('/')) == umoria_core.Action.ShowHelp
+    assert map_key(vi, p, ch('Q')) == umoria_core.Action.Quit
+    assert map_key(vi, p, ch('S')) == umoria_core.Action.Save
+
+    // Additional original Moria commands.
+    assert map_key(vi, p, ch('t')) == umoria_core.Action.Throw { slot: .None, dir: .None }
+    assert map_key(vi, p, ch('f')) == umoria_core.Action.Bash(.None)
+    assert map_key(vi, p, ch('D')) == umoria_core.Action.Disarm(.None)
+    assert map_key(vi, p, ch('x')) == umoria_core.Action.Look(.None)
+    assert map_key(vi, p, ch('W')) == umoria_core.Action.Locate
+    assert map_key(vi, p, ch('#')) == umoria_core.Action.ToggleSearchMode
+    assert map_key(vi, p, ch('G')) == umoria_core.Action.GainSpells
+    assert map_key(vi, p, ch('P')) == umoria_core.Action.BrowseBook(.None)
+    assert map_key(vi, p, ch('X')) == umoria_core.Action.SwapWeapon
+    assert map_key(vi, p, ch('F')) == umoria_core.Action.Refuel
+    assert map_key(vi, p, ch('/')) == umoria_core.Action.IdentifySymbol
+    assert map_key(vi, p, ch('=')) == umoria_core.Action.ShowOptions
+    assert map_key(vi, p, ch('{')) == umoria_core.Action.Inscribe(.None)
+    assert map_key(vi, p, ch('^')) == umoria_core.Action.SpikeDoor(.None)
+
+    // Ctrl shortcuts are interpreted before the plain key table.
+    assert map_key(vi, p, KeyInput.ctrl(.Char('t'))) == umoria_core.Action.Tunnel(.None)
+    assert map_key(vi, p, KeyInput.ctrl(.Char('p'))) == umoria_core.Action.ShowMessages
+    assert map_key(vi, p, KeyInput.ctrl(.Char('s'))) == umoria_core.Action.Save
+    assert map_key(vi, p, KeyInput.ctrl(.Char('q'))) == umoria_core.Action.Quit
+    assert map_key(vi, p, KeyInput.ctrl(.Char('z'))) == umoria_core.Action.NoOp
+
+    assert map_key(vi, p, ch('~')) == umoria_core.Action.NoOp
+    assert map_key(vi, p, KeyInput.new(.Backspace)) == umoria_core.Action.NoOp
+    assert map_key(vi, p, KeyInput.new(.Home)) == umoria_core.Action.NoOp
+}
+
+test "Arrows and numpad moves in eight directions" {
+    let p = playing()
+    let arrows = umoria_core.ControlScheme.ArrowsNumpad
+
+    assert map_key(arrows, p, KeyInput.new(.Up)) == umoria_core.Action.Move(.N)
+    assert map_key(arrows, p, KeyInput.new(.Down)) == umoria_core.Action.Move(.S)
+    assert map_key(arrows, p, KeyInput.new(.Left)) == umoria_core.Action.Move(.W)
+    assert map_key(arrows, p, KeyInput.new(.Right)) == umoria_core.Action.Move(.E)
+
+    assert map_key(arrows, p, KeyInput.shifted(.Up)) == umoria_core.Action.Run(.N)
+    assert map_key(arrows, p, KeyInput.shifted(.Right)) == umoria_core.Action.Run(.E)
+
+    assert map_key(arrows, p, ch('1')) == umoria_core.Action.Move(.SW)
+    assert map_key(arrows, p, ch('2')) == umoria_core.Action.Move(.S)
+    assert map_key(arrows, p, ch('3')) == umoria_core.Action.Move(.SE)
+    assert map_key(arrows, p, ch('4')) == umoria_core.Action.Move(.W)
+    assert map_key(arrows, p, ch('5')) == umoria_core.Action.Stay
+    assert map_key(arrows, p, ch('6')) == umoria_core.Action.Move(.E)
+    assert map_key(arrows, p, ch('7')) == umoria_core.Action.Move(.NW)
+    assert map_key(arrows, p, ch('8')) == umoria_core.Action.Move(.N)
+    assert map_key(arrows, p, ch('9')) == umoria_core.Action.Move(.NE)
+
+    assert map_key(arrows, p, shifted_ch('1')) == umoria_core.Action.Run(.SW)
+    assert map_key(arrows, p, shifted_ch('5')) == umoria_core.Action.Stay
+    assert map_key(arrows, p, shifted_ch('9')) == umoria_core.Action.Run(.NE)
+
+    assert map_key(arrows, p, ch('.')) == umoria_core.Action.Stay
+    assert map_key(arrows, p, ch('0')) == umoria_core.Action.NoOp
+}
+
+test "Arrows and numpad keeps the standard command keys" {
+    let p = playing()
+    let arrows = umoria_core.ControlScheme.ArrowsNumpad
+
+    assert map_key(arrows, p, ch('h')) == umoria_core.Action.Move(.W)
+    assert map_key(arrows, p, ch('L')) == umoria_core.Action.Run(.E)
+    assert map_key(arrows, p, ch('o')) == umoria_core.Action.OpenDoor(.None)
+    assert map_key(arrows, p, ch('c')) == umoria_core.Action.CloseDoor(.None)
+    assert map_key(arrows, p, ch('s')) == umoria_core.Action.Search
+    assert map_key(arrows, p, ch('g')) == umoria_core.Action.PickUp
+    assert map_key(arrows, p, ch('i')) == umoria_core.Action.ShowInventory
+    assert map_key(arrows, p, ch('e')) == umoria_core.Action.ShowEquipment
+    assert map_key(arrows, p, ch('w')) == umoria_core.Action.Wear(.None)
+    assert map_key(arrows, p, ch('d')) == umoria_core.Action.Drop(.None)
+    assert map_key(arrows, p, ch('q')) == umoria_core.Action.Quaff(.None)
+    assert map_key(arrows, p, ch('r')) == umoria_core.Action.ReadScroll(.None)
+    assert map_key(arrows, p, ch('E')) == umoria_core.Action.Eat(.None)
+    assert map_key(arrows, p, ch('m')) == umoria_core.Action.CastSpell { book: .None, spell: .None, dir: .None }
+    assert map_key(arrows, p, ch('p')) == umoria_core.Action.Pray { book: .None, prayer: .None, dir: .None }
+    assert map_key(arrows, p, ch('z')) == umoria_core.Action.AimWand { slot: .None, dir: .None }
+    assert map_key(arrows, p, ch('Z')) == umoria_core.Action.UseStaff(.None)
+    assert map_key(arrows, p, ch('R')) == umoria_core.Action.Rest
+    assert map_key(arrows, p, ch('C')) == umoria_core.Action.ShowCharacter
+    assert map_key(arrows, p, ch('M')) == umoria_core.Action.ShowMap
+    assert map_key(arrows, p, ch('?')) == umoria_core.Action.ShowHelp
+    assert map_key(arrows, p, ch('Q')) == umoria_core.Action.Quit
+    assert map_key(arrows, p, ch('S')) == umoria_core.Action.Save
+    assert map_key(arrows, p, ch('T')) == umoria_core.Action.TakeOff(.None)
+    assert map_key(arrows, p, ch('<')) == umoria_core.Action.GoUpStairs
+    assert map_key(arrows, p, ch('>')) == umoria_core.Action.GoDownStairs
+    assert map_key(arrows, p, KeyInput.new(.Tab)) == umoria_core.Action.ShowEquipment
+}
+
+test "WASD 3D movement, turning, strafing and interaction" {
+    let p = playing()
+    let wasd = umoria_core.ControlScheme.Wasd3D
+
+    assert map_key(wasd, p, ch('w')) == umoria_core.Action.StepForward
+    assert map_key(wasd, p, ch('s')) == umoria_core.Action.StepBack
+    assert map_key(wasd, p, ch('a')) == umoria_core.Action.StrafeLeft
+    assert map_key(wasd, p, ch('d')) == umoria_core.Action.StrafeRight
+    assert map_key(wasd, p, ch('q')) == umoria_core.Action.TurnLeft
+    assert map_key(wasd, p, ch('e')) == umoria_core.Action.TurnRight
+
+    assert map_key(wasd, p, KeyInput.new(.Up)) == umoria_core.Action.StepForward
+    assert map_key(wasd, p, KeyInput.new(.Down)) == umoria_core.Action.StepBack
+    assert map_key(wasd, p, KeyInput.new(.Left)) == umoria_core.Action.TurnLeft
+    assert map_key(wasd, p, KeyInput.new(.Right)) == umoria_core.Action.TurnRight
+
+    assert map_key(wasd, p, KeyInput.new(.Space)) == umoria_core.Action.OpenDoor(.None)
+    assert map_key(wasd, p, ch(' ')) == umoria_core.Action.OpenDoor(.None)
+    assert map_key(wasd, p, KeyInput.new(.Enter)) == umoria_core.Action.PickUp
+
+    assert map_key(wasd, p, ch('<')) == umoria_core.Action.GoUpStairs
+    assert map_key(wasd, p, shifted_ch(',')) == umoria_core.Action.GoUpStairs
+    assert map_key(wasd, p, ch('>')) == umoria_core.Action.GoDownStairs
+    assert map_key(wasd, p, shifted_ch('.')) == umoria_core.Action.GoDownStairs
+    assert map_key(wasd, p, ch('.')) == umoria_core.Action.Stay
+
+    assert map_key(wasd, p, ch('i')) == umoria_core.Action.ShowInventory
+    assert map_key(wasd, p, KeyInput.new(.Tab)) == umoria_core.Action.ShowEquipment
+}
+
+test "WASD 3D digits are quick item or spell slots" {
+    let p = playing()
+    let wasd = umoria_core.ControlScheme.Wasd3D
+
+    assert map_key(wasd, p, ch('1')) == umoria_core.Action.Select(0)
+    assert map_key(wasd, p, ch('2')) == umoria_core.Action.Select(1)
+    assert map_key(wasd, p, ch('3')) == umoria_core.Action.Select(2)
+    assert map_key(wasd, p, ch('4')) == umoria_core.Action.Select(3)
+    assert map_key(wasd, p, ch('5')) == umoria_core.Action.Select(4)
+    assert map_key(wasd, p, ch('6')) == umoria_core.Action.Select(5)
+    assert map_key(wasd, p, ch('7')) == umoria_core.Action.Select(6)
+    assert map_key(wasd, p, ch('8')) == umoria_core.Action.Select(7)
+    assert map_key(wasd, p, ch('9')) == umoria_core.Action.Select(8)
+    assert map_key(wasd, p, ch('0')) == umoria_core.Action.NoOp
+    assert map_key(wasd, p, shifted_ch('1')) == umoria_core.Action.NoOp
+}
+
+test "WASD 3D keeps commands with conflict aliases" {
+    let p = playing()
+    let wasd = umoria_core.ControlScheme.Wasd3D
+
+    assert map_key(wasd, p, ch('W')) == umoria_core.Action.Wear(.None)
+    assert map_key(wasd, p, shifted_ch('w')) == umoria_core.Action.Wear(.None)
+    assert map_key(wasd, p, ch('D')) == umoria_core.Action.Drop(.None)
+    assert map_key(wasd, p, ch('S')) == umoria_core.Action.Save
+    assert map_key(wasd, p, ch('Q')) == umoria_core.Action.Quit
+    assert map_key(wasd, p, ch('E')) == umoria_core.Action.Eat(.None)
+    assert map_key(wasd, p, ch('u')) == umoria_core.Action.Quaff(.None)
+    assert map_key(wasd, p, ch('f')) == umoria_core.Action.Search
+    assert map_key(wasd, p, ch('b')) == umoria_core.Action.Bash(.None)
+    assert map_key(wasd, p, ch('j')) == umoria_core.Action.Disarm(.None)
+    assert map_key(wasd, p, ch('L')) == umoria_core.Action.Locate
+
+    assert map_key(wasd, p, ch('T')) == umoria_core.Action.TakeOff(.None)
+    assert map_key(wasd, p, ch('r')) == umoria_core.Action.ReadScroll(.None)
+    assert map_key(wasd, p, ch('m')) == umoria_core.Action.CastSpell { book: .None, spell: .None, dir: .None }
+    assert map_key(wasd, p, ch('p')) == umoria_core.Action.Pray { book: .None, prayer: .None, dir: .None }
+    assert map_key(wasd, p, ch('z')) == umoria_core.Action.AimWand { slot: .None, dir: .None }
+    assert map_key(wasd, p, ch('Z')) == umoria_core.Action.UseStaff(.None)
+    assert map_key(wasd, p, ch('R')) == umoria_core.Action.Rest
+    assert map_key(wasd, p, ch('C')) == umoria_core.Action.ShowCharacter
+    assert map_key(wasd, p, ch('M')) == umoria_core.Action.ShowMap
+    assert map_key(wasd, p, ch('?')) == umoria_core.Action.ShowHelp
+    assert map_key(wasd, p, ch('g')) == umoria_core.Action.PickUp
+    assert map_key(wasd, p, ch(',')) == umoria_core.Action.PickUp
+    assert map_key(wasd, p, ch('c')) == umoria_core.Action.CloseDoor(.None)
+    assert map_key(wasd, p, ch('o')) == umoria_core.Action.OpenDoor(.None)
+    assert map_key(wasd, p, ch('/')) == umoria_core.Action.IdentifySymbol
+    assert map_key(wasd, p, shifted_ch('/')) == umoria_core.Action.ShowHelp
+    assert map_key(wasd, p, ch('=')) == umoria_core.Action.ShowOptions
+    assert map_key(wasd, p, ch('{')) == umoria_core.Action.Inscribe(.None)
+    assert map_key(wasd, p, ch('G')) == umoria_core.Action.GainSpells
+    assert map_key(wasd, p, ch('P')) == umoria_core.Action.BrowseBook(.None)
+    assert map_key(wasd, p, ch('X')) == umoria_core.Action.SwapWeapon
+    assert map_key(wasd, p, ch('F')) == umoria_core.Action.Refuel
+    assert map_key(wasd, p, ch('#')) == umoria_core.Action.ToggleSearchMode
+    assert map_key(wasd, p, ch('t')) == umoria_core.Action.Throw { slot: .None, dir: .None }
+}
+
+test "modal screens select, confirm and cancel" {
+    let screens: [umoria_core.UiScreen; 5] = [
+        umoria_core.UiScreen.Inventory,
+        umoria_core.UiScreen.Equipment,
+        umoria_core.UiScreen.StoreView { store_id: 4 },
+        umoria_core.UiScreen.SpellList { book: 2 },
+        umoria_core.UiScreen.ItemPrompt(umoria_core.Action.Quaff(.None)),
+    ]
+    let vi = umoria_core.ControlScheme.ClassicVi
+
+    for screen in screens {
+        assert map_key(vi, screen, ch('a')) == umoria_core.Action.Select(0)
+        assert map_key(vi, screen, ch('b')) == umoria_core.Action.Select(1)
+        assert map_key(vi, screen, ch('z')) == umoria_core.Action.Select(25)
+        assert map_key(vi, screen, ch('C')) == umoria_core.Action.Select(2)
+        assert map_key(vi, screen, shifted_ch('a')) == umoria_core.Action.Select(0)
+        assert map_key(vi, screen, ch('0')) == umoria_core.Action.Select(0)
+        assert map_key(vi, screen, ch('9')) == umoria_core.Action.Select(9)
+        assert map_key(vi, screen, ch('y')) == umoria_core.Action.Confirm
+        assert map_key(vi, screen, KeyInput.new(.Enter)) == umoria_core.Action.Confirm
+        assert map_key(vi, screen, KeyInput.new(.Escape)) == umoria_core.Action.Cancel
+        assert map_key(vi, screen, ch('?')) == umoria_core.Action.NoOp
+        assert map_key(vi, screen, KeyInput.new(.Backspace)) == umoria_core.Action.NoOp
+    }
+}
+
+test "quit confirm accepts yes, no, enter and escape" {
+    let screen = umoria_core.UiScreen.QuitConfirm
+    let vi = umoria_core.ControlScheme.ClassicVi
+
+    assert map_key(vi, screen, ch('y')) == umoria_core.Action.Confirm
+    assert map_key(vi, screen, ch('Y')) == umoria_core.Action.Confirm
+    assert map_key(vi, screen, KeyInput.new(.Enter)) == umoria_core.Action.Confirm
+    assert map_key(vi, screen, ch('n')) == umoria_core.Action.Cancel
+    assert map_key(vi, screen, ch('N')) == umoria_core.Action.Cancel
+    assert map_key(vi, screen, KeyInput.new(.Escape)) == umoria_core.Action.Cancel
+    assert map_key(vi, screen, ch('a')) == umoria_core.Action.NoOp
+}
+
+test "dir prompt completes the pending action with a direction" {
+    let vi = umoria_core.ControlScheme.ClassicVi
+    let aim = umoria_core.UiScreen.DirPrompt(umoria_core.Action.AimWand { slot: .Some(2), dir: .None })
+
+    assert map_key(vi, aim, ch('l')) == umoria_core.Action.AimWand { slot: .Some(2), dir: .E }
+    assert map_key(vi, aim, ch('k')) == umoria_core.Action.AimWand { slot: .Some(2), dir: .N }
+    assert map_key(vi, aim, KeyInput.new(.Up)) == umoria_core.Action.AimWand { slot: .Some(2), dir: .N }
+    assert map_key(vi, aim, ch('9')) == umoria_core.Action.AimWand { slot: .Some(2), dir: .NE }
+    assert map_key(vi, aim, ch('.')) == umoria_core.Action.AimWand { slot: .Some(2), dir: .Wait }
+    assert map_key(vi, aim, ch('5')) == umoria_core.Action.AimWand { slot: .Some(2), dir: .Wait }
+    assert map_key(vi, aim, KeyInput.new(.Escape)) == umoria_core.Action.Cancel
+    assert map_key(vi, aim, ch('~')) == umoria_core.Action.NoOp
+
+    let door = umoria_core.UiScreen.DirPrompt(umoria_core.Action.OpenDoor(.None))
+    assert map_key(vi, door, ch('h')) == umoria_core.Action.OpenDoor(.W)
+    assert map_key(vi, door, KeyInput.new(.Right)) == umoria_core.Action.OpenDoor(.E)
+    assert map_key(vi, door, ch('1')) == umoria_core.Action.OpenDoor(.SW)
+    assert map_key(vi, door, ch('.')) == umoria_core.Action.OpenDoor(.Wait)
+
+    let spell = umoria_core.UiScreen.DirPrompt(umoria_core.Action.CastSpell {
+        book: .Some(1),
+        spell: .Some(3),
+        dir: .None,
+    })
+    assert map_key(vi, spell, ch('h')) == umoria_core.Action.CastSpell {
+        book: .Some(1),
+        spell: .Some(3),
+        dir: .W,
+    }
+    assert map_key(vi, spell, KeyInput.new(.Down)) == umoria_core.Action.CastSpell {
+        book: .Some(1),
+        spell: .Some(3),
+        dir: .S,
+    }
+
+    let pray = umoria_core.UiScreen.DirPrompt(umoria_core.Action.Pray {
+        book: .None,
+        prayer: .Some(2),
+        dir: .None,
+    })
+    assert map_key(vi, pray, ch('n')) == umoria_core.Action.Pray {
+        book: .None,
+        prayer: .Some(2),
+        dir: .SE,
+    }
+
+    let throw = umoria_core.UiScreen.DirPrompt(umoria_core.Action.Throw { slot: .Some(4), dir: .None })
+    assert map_key(vi, throw, ch('y')) == umoria_core.Action.Throw { slot: .Some(4), dir: .NW }
+
+    let bash = umoria_core.UiScreen.DirPrompt(umoria_core.Action.Bash(.None))
+    assert map_key(vi, bash, ch('b')) == umoria_core.Action.Bash(.SW)
+
+    let tunnel = umoria_core.UiScreen.DirPrompt(umoria_core.Action.Tunnel(.None))
+    assert map_key(vi, tunnel, ch('1')) == umoria_core.Action.Tunnel(.SW)
+    assert map_key(vi, tunnel, ch('5')) == umoria_core.Action.Tunnel(.Wait)
+}
+
+test "mouse clicks map to adjacent directions and player actions" {
+    let p = playing()
+
+    assert map_mouse(p, MouseInput.new(-1, -1, 0)) == umoria_core.Action.Move(.NW)
+    assert map_mouse(p, MouseInput.new(0, -1, 0)) == umoria_core.Action.Move(.N)
+    assert map_mouse(p, MouseInput.new(1, -1, 0)) == umoria_core.Action.Move(.NE)
+    assert map_mouse(p, MouseInput.new(-1, 0, 0)) == umoria_core.Action.Move(.W)
+    assert map_mouse(p, MouseInput.new(1, 0, 0)) == umoria_core.Action.Move(.E)
+    assert map_mouse(p, MouseInput.new(-1, 1, 0)) == umoria_core.Action.Move(.SW)
+    assert map_mouse(p, MouseInput.new(0, 1, 0)) == umoria_core.Action.Move(.S)
+    assert map_mouse(p, MouseInput.new(1, 1, 0)) == umoria_core.Action.Move(.SE)
+
+    // Adjacent clicks move regardless of button.
+    assert map_mouse(p, MouseInput.new(1, 0, 2)) == umoria_core.Action.Move(.E)
+    assert map_mouse(p, MouseInput.new(-1, 0, 1)) == umoria_core.Action.Move(.W)
+
+    // Clicking the player's own tile picks up or waits.
+    assert map_mouse(p, MouseInput.new(0, 0, 0)) == umoria_core.Action.PickUp
+    assert map_mouse(p, MouseInput.new(0, 0, 2)) == umoria_core.Action.Stay
+    assert map_mouse(p, MouseInput.new(0, 0, 1)) == umoria_core.Action.Stay
+
+    // Non-adjacent clicks do nothing.
+    assert map_mouse(p, MouseInput.new(2, 0, 0)) == umoria_core.Action.NoOp
+    assert map_mouse(p, MouseInput.new(0, -2, 0)) == umoria_core.Action.NoOp
+    assert map_mouse(p, MouseInput.new(3, -3, 0)) == umoria_core.Action.NoOp
+
+    // Mouse clicks are ignored outside play.
+    assert map_mouse(umoria_core.UiScreen.Inventory, MouseInput.new(1, 0, 0)) == umoria_core.Action.NoOp
+    assert map_mouse(umoria_core.UiScreen.Inventory, MouseInput.new(0, 0, 0)) == umoria_core.Action.NoOp
+}
+
+test "mouse clicks on a direction prompt complete the action" {
+    let aim = umoria_core.UiScreen.DirPrompt(umoria_core.Action.AimWand { slot: .Some(1), dir: .None })
+
+    assert map_mouse(aim, MouseInput.new(1, 0, 0)) == umoria_core.Action.AimWand { slot: .Some(1), dir: .E }
+    assert map_mouse(aim, MouseInput.new(-1, -1, 0)) == umoria_core.Action.AimWand { slot: .Some(1), dir: .NW }
+    assert map_mouse(aim, MouseInput.new(0, 0, 0)) == umoria_core.Action.AimWand { slot: .Some(1), dir: .Wait }
+    assert map_mouse(aim, MouseInput.new(4, 0, 0)) == umoria_core.Action.NoOp
+}
+
+test "unspecified screens ignore ordinary keys but keep hotkeys" {
+    let vi = umoria_core.ControlScheme.ClassicVi
+    let title = umoria_core.UiScreen.Title
+    let help = umoria_core.UiScreen.Help
+
+    assert map_key(vi, title, ch('h')) == umoria_core.Action.NoOp
+    assert map_key(vi, title, KeyInput.new(.Enter)) == umoria_core.Action.NoOp
+    assert map_key(vi, title, KeyInput.new(.F1)) == umoria_core.Action.SetRenderMode(.Ascii)
+    assert map_key(vi, help, KeyInput.new(.Escape)) == umoria_core.Action.Cancel
+    assert map_key(vi, help, KeyInput.new(.Enter)) == umoria_core.Action.Confirm
+    assert map_key(vi, help, ch('h')) == umoria_core.Action.NoOp
+}

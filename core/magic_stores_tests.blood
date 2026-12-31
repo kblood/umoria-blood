@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_core
+
+/// A lit-free open room with walls around it and the player in the middle.
+fn ms_game() -> GameState {
+    let gs = GameState.new(12345)
+    for y in 0..gs.dungeon.height {
+        for x in 0..gs.dungeon.width {
+            let c = Coord.new(y, x)
+            let f = if gs.dungeon.is_interior(c) { TILE_DARK_FLOOR } else { TILE_BOUNDARY_WALL }
+            let t = Tile.of_feature(f)
+            t.perma_lit_room = true
+            gs.dungeon.set_tile(c, t)
+        }
+    }
+    gs.player.pos = Coord.new(5, 5)
+    let i = gs.dungeon.tile_idx(gs.player.pos)
+    gs.dungeon.tiles[i].creature_id = 1
+    gs.player.hp = 50
+    gs.player.max_hp = 50
+    gs
+}
+
+fn ms_give(mut gs: GameState, slot: u64, template: u16, count: u16) {
+    let item = Item.from_template(get_item_template(template))
+    item.count = count
+    gs.player.inventory[slot] = item
+    gs.player.pack_count = slot.to_u16() + 1
+}
+
+fn ms_monster(mut gs: GameState, at: Coord, hp: i32) {
+    let m = Monster.empty()
+    m.alive = true
+    m.creature_id = 1
+    m.hp = hp
+    m.max_hp = hp
+    m.pos = at
+    gs.monsters.push(m)
+    let i = gs.dungeon.tile_idx(at)
+    gs.dungeon.tiles[i].creature_id = (gs.monsters.len() - 1).to_u16()
+}
+
+test "init stores makes six stocked stores" {
+    let rng = Rng.new(7)
+    let stores = init_stores(mut rng)
+    assert(stores.len() == MAX_STORES)
+    for s in 0..stores.len() {
+        assert(stores[s].owner_id.to_u64() < MAX_OWNERS)
+        assert(stores[s].owner_id.to_u64() % MAX_STORES == s)
+        assert(stores[s].stock.len() > 0)
+        assert(stores[s].stock.len() <= STORE_MAX_DISCRETE_ITEMS)
+        for i in 0..stores[s].stock.len() {
+            let buy = store_item_price(stores[s], stores[s].stock[i].item, 0, true)
+            let sell = store_item_price(stores[s], stores[s].stock[i].item, 0, false)
+            assert(buy > 0)
+            assert(sell <= buy)
+        }
+    }
+}
+
+test "stores survive repeated maintenance" {
+    let rng = Rng.new(11)
+    let stores = init_stores(mut rng)
+    for _ in 0..50 { store_maintain(mut rng, mut stores) }
+    for s in 0..stores.len() {
+        assert(stores[s].stock.len() > 0)
+        assert(stores[s].stock.len() <= STORE_MAX_DISCRETE_ITEMS)
+    }
+}
+
+test "buying needs gold then moves the item" {
+    let gs = ms_game()
+    gs.stores = init_stores(mut gs.rng)
+    let before = gs.stores[0].stock.len()
+    let units = gs.stores[0].stock[0].item.count
+    assert(!store_buy(mut gs, 0, 0))
+    assert(gs.player.inventory[0].is_empty())
+    assert(gs.stores[0].stock.len() == before)
+    gs.player.gold = 10000
+    let price = store_item_price(gs.stores[0], gs.stores[0].stock[0].item, gs.player.race_id, true)
+    assert(store_buy(mut gs, 0, 0))
+    assert(gs.player.gold == 10000 - price)
+    assert(!gs.player.inventory[0].is_empty())
+    assert(gs.player.pack_count == 1)
+    assert(gs.stores[0].stock.len() < before || gs.stores[0].stock[0].item.count < units)
+}
+
+test "selling removes the item and pays" {
+    let gs = ms_game()
+    gs.stores = init_stores(mut gs.rng)
+    ms_give(mut gs, 0, 237, 2)
+    assert(!store_sell(mut gs, 1, 0))
+    assert(store_sell(mut gs, 4, 0))
+    assert(gs.player.gold > 0)
+    assert(gs.player.inventory[0].count == 1)
+    assert(store_sell(mut gs, 4, 0))
+    assert(gs.player.inventory[0].is_empty())
+    assert(gs.player.pack_count == 0)
+}
+
+test "cure potion heals and shrinks the stack" {
+    let gs = ms_game()
+    gs.player.hp = 10
+    ms_give(mut gs, 0, 237, 2)
+    ms_give(mut gs, 1, 344, 1)
+    gs.player.pack_count = 2
+    assert(quaff_potion(mut gs, 0))
+    assert(gs.player.hp > 10 && gs.player.hp <= 50)
+    assert(gs.player.inventory[0].count == 1)
+    assert(quaff_potion(mut gs, 0))
+    assert(gs.player.inventory[0].tval == TV_FOOD)
+    assert(gs.player.inventory[1].is_empty())
+    assert(gs.player.pack_count == 1)
+    assert(!quaff_potion(mut gs, 0))
+}
+
+test "strength potion raises strength" {
+    let gs = ms_game()
+    gs.player.stats_current[A_STR] = 10
+    gs.player.stats_max[A_STR] = 10
+    ms_give(mut gs, 0, 225, 1)
+    assert(quaff_potion(mut gs, 0))
+    assert(gs.player.stats_current[A_STR] == 11)
+    assert(gs.player.stats_used[A_STR] == 11)
+}
+
+test "phase door moves to open floor" {
+    let gs = ms_game()
+    ms_give(mut gs, 0, 185, 1)
+    let from = gs.player.pos
+    assert(read_scroll(mut gs, 0))
+    assert(gs.player.pos != from)
+    assert(gs.player.pos.distance(from) <= 10)
+    assert(gs.dungeon.get_tile(gs.player.pos).is_open())
+    assert(gs.dungeon.get_tile(gs.player.pos).creature_id == 1)
+    assert(gs.dungeon.get_tile(from).creature_id == 0)
+    assert(gs.player.inventory[0].is_empty())
+}
+
+test "light scroll lights the room" {
+    let gs = ms_game()
+    ms_give(mut gs, 0, 181, 1)
+    assert(!gs.dungeon.get_tile(Coord.new(2, 20)).permanent_light)
+    assert(read_scroll(mut gs, 0))
+    assert(gs.dungeon.get_tile(Coord.new(2, 20)).permanent_light)
+}
+
+test "detect invisible scroll reveals only invisible monsters after the turn" {
+    let gs = ms_game()
+    gs.screen = .Playing
+    gs.character_generated = true
+    gs.player.status.food = 8000
+    let hidden_at = Coord.new(5, 7)
+    let tile = gs.dungeon.tile_idx(hidden_at)
+    gs.dungeon.tiles[tile].permanent_light = true
+    let hidden = spawn_monster_at(mut gs, 101, hidden_at, true).to_u64()
+    let ordinary = spawn_monster_at(mut gs, 1, Coord.new(5, 9), true).to_u64()
+    assert(hidden >= MON_MIN_INDEX_ID && ordinary >= MON_MIN_INDEX_ID)
+    assert(!gs.monsters[hidden].lit && !gs.monsters[ordinary].lit)
+    ms_give(mut gs, 0, 201, 1)
+
+    assert(step(mut gs, .ReadScroll(.Some(0))))
+    assert(gs.monsters[hidden].lit && !gs.monsters[ordinary].lit)
+
+    assert(step(mut gs, .Stay))
+    assert(!gs.monsters[hidden].lit)
+}
+
+test "food fills the stomach" {
+    let gs = ms_game()
+    gs.player.status.food = 100
+    ms_give(mut gs, 0, 344, 5)
+    assert(eat_food(mut gs, 0))
+    assert(gs.player.status.food == 5100)
+    assert(gs.player.inventory[0].count == 4)
+}
+
+test "staff spends charges" {
+    let gs = ms_game()
+    ms_give(mut gs, 0, 293, 1)
+    assert(!use_staff(mut gs, 0))
+    gs.player.inventory[0].p1 = 2
+    assert(use_staff(mut gs, 0))
+    assert(gs.player.inventory[0].p1 == 1)
+    assert(gs.dungeon.get_tile(Coord.new(2, 20)).permanent_light)
+}
+
+test "wand bolt hits the first monster" {
+    let gs = ms_game()
+    ms_monster(mut gs, Coord.new(5, 8), 1000)
+    ms_monster(mut gs, Coord.new(5, 10), 1000)
+    ms_give(mut gs, 0, 282, 1)
+    gs.player.inventory[0].p1 = 3
+    assert(aim_wand(mut gs, 0, .E))
+    assert(gs.monsters[2].hp < 1000)
+    assert(gs.monsters[3].hp == 1000)
+    assert(gs.player.inventory[0].p1 == 2)
+}
+
+test "magic missile spends mana and kills" {
+    let gs = ms_game()
+    gs.player.class_id = 1
+    gs.player.level = 30
+    gs.player.mana = 20
+    gs.player.max_mana = 20
+    gs.player.spells_learnt = 1
+    ms_monster(mut gs, Coord.new(5, 8), 0)
+    let casts: i32 = 0
+    while gs.monsters[2].alive && casts < 5 {
+        assert(cast_spell(mut gs, 0, .E))
+        casts += 1
+    }
+    assert(gs.player.mana == 20 - casts)
+    assert(!gs.monsters[2].alive)
+    assert(gs.dungeon.get_tile(Coord.new(5, 8)).creature_id == 0)
+}
+
+test "casting is refused without mana or knowledge" {
+    let gs = ms_game()
+    gs.player.class_id = 1
+    assert(!cast_spell(mut gs, 0, .E))
+    gs.player.spells_learnt = 1
+    assert(!cast_spell(mut gs, 0, .E))
+    gs.player.class_id = 0
+    gs.player.mana = 10
+    assert(!cast_spell(mut gs, 0, .E))
+    assert(gs.player.mana == 10)
+}

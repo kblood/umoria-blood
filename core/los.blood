@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15 line of sight and lighting.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+
+namespace umoria_core
+
+/// Walls, rubble and closed, stuck or secret doors.
+pub fn tile_blocks_sight(t: Tile) -> bool { t.feature_id >= MIN_CLOSED_SPACE }
+
+priv fn los_blocked(d: Dungeon, y: i32, x: i32) -> bool {
+    tile_blocks_sight(d.get_tile(Coord.new(y, x)))
+}
+
+priv fn los_abs(v: i32) -> i32 { if v < 0 { -v } else { v } }
+
+/// Joseph Hall's integer line of sight, as in UMoria. The end tiles may be opaque.
+pub fn los(d: Dungeon, from: Coord, to: Coord) -> bool {
+    let delta_x = to.x - from.x
+    let delta_y = to.y - from.y
+    if delta_x < 2 && delta_x > -2 && delta_y < 2 && delta_y > -2 { return true }
+
+    if delta_x == 0 {
+        let lo = if delta_y < 0 { to.y } else { from.y }
+        let hi = if delta_y < 0 { from.y } else { to.y }
+        for yy in (lo + 1)..hi {
+            if los_blocked(d, yy, from.x) { return false }
+        }
+        return true
+    }
+    if delta_y == 0 {
+        let lo = if delta_x < 0 { to.x } else { from.x }
+        let hi = if delta_x < 0 { from.x } else { to.x }
+        for xx in (lo + 1)..hi {
+            if los_blocked(d, from.y, xx) { return false }
+        }
+        return true
+    }
+
+    let scale_half = los_abs(delta_x * delta_y)
+    let scale = scale_half * 2
+    let x_sign: i32 = if delta_x < 0 { -1 } else { 1 }
+    let y_sign: i32 = if delta_y < 0 { -1 } else { 1 }
+
+    if los_abs(delta_x) >= los_abs(delta_y) {
+        let dy = delta_y * delta_y
+        let slope = dy * 2
+        let xx = from.x + x_sign
+        let yy = from.y
+        if dy == scale_half {
+            yy += y_sign
+            dy -= scale
+        }
+        while to.x != xx {
+            if los_blocked(d, yy, xx) { return false }
+            dy += slope
+            if dy < scale_half {
+                xx += x_sign
+            } else if dy > scale_half {
+                yy += y_sign
+                if los_blocked(d, yy, xx) { return false }
+                xx += x_sign
+                dy -= scale
+            } else {
+                xx += x_sign
+                yy += y_sign
+                dy -= scale
+            }
+        }
+        return true
+    }
+
+    let dx = delta_x * delta_x
+    let slope = dx * 2
+    let yy = from.y + y_sign
+    let xx = from.x
+    if dx == scale_half {
+        xx += x_sign
+        dx -= scale
+    }
+    while to.y != yy {
+        if los_blocked(d, yy, xx) { return false }
+        dx += slope
+        if dx < scale_half {
+            yy += y_sign
+        } else if dx > scale_half {
+            xx += x_sign
+            if los_blocked(d, yy, xx) { return false }
+            yy += y_sign
+            dx -= scale
+        } else {
+            xx += x_sign
+            yy += y_sign
+            dx -= scale
+        }
+    }
+    true
+}
+
+/// Permanently lights the room tiles in the half-panel (11 x 33) block holding `pos`.
+pub fn light_room(mut d: Dungeon, pos: Coord) {
+    if !d.in_bounds(pos) { return }
+    let height = SCREEN_HEIGHT / 2
+    let width = SCREEN_WIDTH / 2
+    let top = (pos.y / height) * height
+    let left = (pos.x / width) * width
+    for y in top..(top + height) {
+        for x in left..(left + width) {
+            let c = Coord.new(y, x)
+            if !d.in_bounds(c) { continue }
+            let i = d.tile_idx(c)
+            if !d.tiles[i].perma_lit_room { continue }
+            d.tiles[i].permanent_light = true
+            d.tiles[i].field_mark = true
+            if d.tiles[i].feature_id == TILE_DARK_FLOOR {
+                d.tiles[i].feature_id = TILE_LIGHT_FLOOR
+            }
+        }
+    }
+}
+
+/// Turns off all lamp light.
+pub fn clear_temp_light(mut d: Dungeon) {
+    for t in mut d.tiles {
+        t.temporary_light = false
+    }
+}
+
+/// Call after the player arrives at `pos` (or their light or sight changes).
+/// `field_mark` is set on any occupied `treasure_id`: renderers must still hide
+/// invisible traps and draw secret doors as walls.
+pub fn update_player_light(mut d: Dungeon, pos: Coord, carrying_light: bool, blind: bool) {
+    clear_temp_light(mut d)
+    if blind || !d.in_bounds(pos) { return }
+
+    if carrying_light {
+        for y in (pos.y - 1)..=(pos.y + 1) {
+            for x in (pos.x - 1)..=(pos.x + 1) {
+                let c = Coord.new(y, x)
+                if !d.in_bounds(c) { continue }
+                let i = d.tile_idx(c)
+                d.tiles[i].temporary_light = true
+                if d.tiles[i].feature_id >= MIN_CAVE_WALL {
+                    d.tiles[i].permanent_light = true
+                } else if d.tiles[i].treasure_id != 0 {
+                    d.tiles[i].field_mark = true
+                }
+            }
+        }
+    }
+
+    // A lit room shows itself on entry, from its floor or from a doorway beside it.
+    let here = d.get_tile(pos)
+    if here.feature_id == TILE_LIGHT_FLOOR {
+        if !here.permanent_light { light_room(mut d, pos) }
+    } else if here.perma_lit_room {
+        for y in (pos.y - 1)..=(pos.y + 1) {
+            for x in (pos.x - 1)..=(pos.x + 1) {
+                let c = Coord.new(y, x)
+                let t = d.get_tile(c)
+                if t.feature_id == TILE_LIGHT_FLOOR && !t.permanent_light { light_room(mut d, c) }
+            }
+        }
+    }
+}
+
+/// By day the whole town is lit; by night only what is not open ground.
+pub fn apply_town_lighting(mut d: Dungeon, is_night: bool) {
+    for t in mut d.tiles {
+        t.permanent_light = !is_night || t.feature_id != TILE_DARK_FLOOR
+    }
+}

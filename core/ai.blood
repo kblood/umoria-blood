@@ -1,0 +1,473 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15 monster movement, senses and spells.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+//
+// Translated from monster.cpp. Not ported: breeding (`CM_MULTIPLY`), monster memory, and
+// breath that also hurts the monsters around the player.
+
+namespace umoria_core
+
+priv const AI_MAX_SIGHT: i32 = 20
+priv const AI_MAX_SPELL_DISTANCE: i32 = 20
+priv const AI_SUMMON_LEVEL_ADJUST: i32 = 2
+priv const AI_RUNE_PROTECTION: i32 = 3000
+/// `sval` of a glyph of warding, a kind of visible trap.
+priv const AI_GLYPH_SVAL: u8 = 99
+priv const AI_OPEN_DOOR_TEMPLATE: u16 = 367
+
+// ------------------------------------------------------------------ senses
+
+priv fn ai_can_see(gs: GameState, m: Monster) -> bool {
+    let distance = m.pos.distance(gs.player.pos)
+    if gs.player.status.blind > 0 { return false }
+    if m.revealed_until >= gs.turn { return true }
+    if distance > AI_MAX_SIGHT { return false }
+    if gs.wizard_mode { return true }
+    if !los(gs.dungeon, gs.player.pos, m.pos) { return false }
+    let tile = gs.dungeon.get_tile(m.pos)
+    let tmpl = get_creature(m.creature_id)
+    if tile.permanent_light || tile.temporary_light {
+        return (tmpl.movement & CM_INVISIBLE) == 0 || gs.player.status.see_invisible
+    }
+    distance <= gs.player.status.see_infra.to_i32() && (tmpl.defenses & CD_INFRA) != 0
+}
+
+/// Refreshes `distance` and `lit` (whether the player sees the monster). A monster coming into
+/// view stops the player resting or running.
+pub fn update_monster_visibility(mut gs: GameState, mon_idx: u16) {
+    if !cb_is_live(gs, mon_idx) { return }
+    let i = mon_idx.to_u64()
+    gs.monsters[i].distance = cb_distance(gs.player.pos, gs.monsters[i].pos)
+    let seen = ai_can_see(gs, gs.monsters[i])
+    if seen && !gs.monsters[i].lit { disturb_player(mut gs) }
+    gs.monsters[i].lit = seen
+}
+
+// ---------------------------------------------------------------- movement
+
+/// UMoria's `monsterGetMoveDirection`: five steps to try, best first. The fixed preference for
+/// up and left on ties is UMoria's.
+priv fn ai_steps_toward(from: Coord, to: Coord) -> [Coord; 5] {
+    let y = from.y - to.y
+    let x = from.x - to.x
+    let ay = if y < 0 { -y } else { y }
+    let ax = if x < 0 { -x } else { x }
+    let v: i32 = if y < 0 { 1 } else { -1 }
+    if ay > ax * 2 {
+        let h: i32 = if x < 0 { 1 } else { -1 }
+        return [Coord.new(v, 0), Coord.new(v, h), Coord.new(v, -h), Coord.new(0, h), Coord.new(0, -h)]
+    }
+    let h: i32 = if x > 0 { -1 } else { 1 }
+    if ax > ay * 2 {
+        return [Coord.new(0, h), Coord.new(v, h), Coord.new(-v, h), Coord.new(v, 0), Coord.new(-v, 0)]
+    }
+    if ay > ax {
+        [Coord.new(v, h), Coord.new(v, 0), Coord.new(0, h), Coord.new(v, -h), Coord.new(-v, h)]
+    } else {
+        [Coord.new(v, h), Coord.new(0, h), Coord.new(v, 0), Coord.new(-v, h), Coord.new(v, -h)]
+    }
+}
+
+/// Five random keypad directions, "stay here" included.
+priv fn ai_random_steps(mut rng: Rng) -> [Coord; 5] {
+    let here = Coord.new(0, 0)
+    let steps: [Coord; 5] = [here, here, here, here, here]
+    for i in 0u64..5 {
+        let key = rng.rand_int(9).to_i32()
+        steps[i] = Coord.new(key / 3 - 1, key % 3 - 1)
+    }
+    steps
+}
+
+@derive(Copy, Eq)
+priv enum AiStep {
+    /// Nothing happened: try the next direction.
+    Blocked
+    /// The way is clear.
+    Clear
+    /// The monster used its turn.
+    Spent
+}
+
+priv fn ai_swing_door(mut gs: GameState, pos: Coord, slot: u64, burst: bool) {
+    let door = Item.from_template(get_item_template(AI_OPEN_DOOR_TEMPLATE))
+    if burst {
+        // Half of the doors that burst are broken for good (`p1` 1).
+        door.p1 = gs.rng.random_number(2) - 1
+        add_message(mut gs, "You hear a door burst open!")
+        disturb_player(mut gs)
+    }
+    gs.items[slot] = door
+    let at = gs.dungeon.tile_idx(pos)
+    gs.dungeon.tiles[at].feature_id = TILE_CORR_FLOOR
+}
+
+/// UMoria's `monsterOpenDoor`: opening, unlocking or bashing takes the turn; walking through
+/// waits for the next one.
+priv fn ai_try_door(mut gs: GameState, hp: i32, movement: u32, pos: Coord, slot: u64) -> AiStep {
+    let tval = gs.items[slot].tval
+    let lock = gs.items[slot].p1
+    let strength = if lock < 0 { -lock } else { lock }
+    if (movement & CM_OPEN_DOOR) != 0 {
+        if tval == TV_SECRET_DOOR || (tval == TV_CLOSED_DOOR && lock == 0) {
+            ai_swing_door(mut gs, pos, slot, false)
+            return .Spent
+        }
+        if tval != TV_CLOSED_DOOR { return .Blocked }
+        if gs.rng.random_number((hp + 1) * (50 + strength)) < 40 * (hp - 10 - strength) {
+            if lock > 0 { gs.items[slot].p1 = 0 } else { ai_swing_door(mut gs, pos, slot, true) }
+        }
+        return .Spent
+    }
+    if tval != TV_CLOSED_DOOR { return .Blocked }
+    if gs.rng.random_number((hp + 1) * (80 + strength)) < 40 * (hp - 20 - strength) {
+        ai_swing_door(mut gs, pos, slot, true)
+    }
+    .Spent
+}
+
+/// True when a glyph of warding at `pos` holds. A creature of high level may break it.
+priv fn ai_warded(mut gs: GameState, pos: Coord, level: i32) -> bool {
+    let slot = gs.dungeon.get_tile(pos).treasure_id.to_u64()
+    if slot == 0 || slot >= gs.items.len() { return false }
+    if gs.items[slot].tval != TV_VIS_TRAP || gs.items[slot].sval != AI_GLYPH_SVAL { return false }
+    if gs.rng.random_number(AI_RUNE_PROTECTION) >= level { return true }
+    if pos == gs.player.pos { add_message(mut gs, "The rune of protection is broken!") }
+    remove_item_at(mut gs, pos)
+    false
+}
+
+/// Terrain, doors, glyphs and other monsters on `to`, which is not the player's tile.
+priv fn ai_try_tile(mut gs: GameState, mon_idx: u16, tmpl: CreatureTemplate, to: Coord) -> AiStep {
+    let tile = gs.dungeon.get_tile(to)
+    if tile.feature_id == TILE_BOUNDARY_WALL { return .Blocked }
+    if !tile.is_open() && (tmpl.movement & CM_PHASE) == 0 {
+        let slot = tile.treasure_id.to_u64()
+        if slot == 0 || slot >= gs.items.len() || tile.feature_id != TILE_BLOCKED_FLOOR { return .Blocked }
+        let hp = gs.monsters[mon_idx.to_u64()].hp
+        return ai_try_door(mut gs, hp, tmpl.movement, to, slot)
+    }
+    if ai_warded(mut gs, to, tmpl.level.to_i32()) { return .Blocked }
+
+    let other = tile.creature_id
+    if other != 0 && other != mon_idx {
+        if (tmpl.movement & CM_EATS_OTHER) == 0 || !cb_is_live(gs, other) { return .Blocked }
+        let prey = get_creature(gs.monsters[other.to_u64()].creature_id)
+        if tmpl.kill_exp < prey.kill_exp { return .Blocked }
+        remove_monster(mut gs, other)
+    }
+    .Clear
+}
+
+/// UMoria's `makeMove`: takes the first of five steps that works, attacking if the player is
+/// there.
+priv fn ai_make_move(mut gs: GameState, mon_idx: u16, tmpl: CreatureTemplate, steps: [Coord; 5]) {
+    let from = gs.monsters[mon_idx.to_u64()].pos
+    for step in steps {
+        let to = from.add(step)
+        if !gs.dungeon.in_bounds(to) { continue }
+        if to == gs.player.pos {
+            if ai_warded(mut gs, to, tmpl.level.to_i32()) { continue }
+            update_monster_visibility(mut gs, mon_idx)
+            monster_attack_player(mut gs, mon_idx)
+            return
+        }
+        // Rooted monsters only ever strike.
+        if (tmpl.movement & CM_ATTACK_ONLY) != 0 { continue }
+        match ai_try_tile(mut gs, mon_idx, tmpl, to) {
+            .Blocked => {}
+            .Spent => { return }
+            .Clear => {
+                let slot = gs.dungeon.get_tile(to).treasure_id.to_u64()
+                if (tmpl.movement & CM_PICKS_UP) != 0 && slot != 0 && slot < gs.items.len()
+                    && gs.items[slot].tval <= TV_MAX_OBJECT {
+                    remove_item_at(mut gs, to)
+                }
+                move_monster_to(mut gs, mon_idx, to)
+                return
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ spells
+
+/// Puts the player on a free tile near `target`, as UMoria's `spellTeleportPlayerTo`.
+priv fn ai_pull_player(mut gs: GameState, target: Coord) {
+    let reach: i32 = 1
+    for tries in 0..200 {
+        if tries % 10 == 9 { reach += 1 }
+        let y = target.y + gs.rng.random_number(2 * reach + 1) - (reach + 1)
+        let x = target.x + gs.rng.random_number(2 * reach + 1) - (reach + 1)
+        let to = Coord.new(y, x)
+        if !gs.dungeon.is_interior(to) { continue }
+        let tile = gs.dungeon.get_tile(to)
+        if !tile.is_open() || tile.creature_id > PLAYER_CREATURE_INDEX { continue }
+        if gs.dungeon.in_bounds(gs.player.pos) {
+            let old = gs.dungeon.tile_idx(gs.player.pos)
+            if gs.dungeon.tiles[old].creature_id == PLAYER_CREATURE_INDEX { gs.dungeon.tiles[old].creature_id = 0 }
+        }
+        let new = gs.dungeon.tile_idx(to)
+        gs.dungeon.tiles[new].creature_id = PLAYER_CREATURE_INDEX
+        gs.player.pos = to
+        update_player_light(mut gs.dungeon, to, gs.player.carrying_light, gs.player.status.blind > 0)
+        for i in MON_MIN_INDEX_ID..gs.monsters.len() { update_monster_visibility(mut gs, i.to_u16()) }
+        return
+    }
+}
+
+/// Places one awake creature next to the player, if there is room.
+priv fn ai_summon(mut gs: GameState, creature_id: u16) {
+    for _ in 0..10 {
+        let y = gs.player.pos.y - 2 + gs.rng.random_number(3)
+        let x = gs.player.pos.x - 2 + gs.rng.random_number(3)
+        let to = Coord.new(y, x)
+        let tile = gs.dungeon.get_tile(to)
+        if to == gs.player.pos || !tile.is_open() || tile.creature_id != 0 { continue }
+        let _ = spawn_monster_at(mut gs, creature_id, to, false)
+        return
+    }
+}
+
+/// A random undead from anywhere in the creature list; UMoria does not limit its level.
+priv fn ai_random_undead(mut rng: Rng) -> u16 {
+    let count = EVIL_IGGY_CREATURE_ID.to_u64()
+    let first = rng.rand_int(count)
+    for step in 0..count {
+        let id = ((first + step) % count).to_u16()
+        if (get_creature(id).defenses & CD_UNDEAD) != 0 { return id }
+    }
+    0
+}
+
+/// The save shared by most spells. True when the player shrugs the spell off.
+priv fn ai_resisted(mut gs: GameState) -> bool {
+    if !player_saving_throw(mut gs) { return false }
+    add_message(mut gs, "You resist the effects of the spell.")
+    true
+}
+
+/// Turns for a hostile effect: `fresh` when it is new, `more` when it only extends.
+priv fn ai_extend(now: i16, fresh: i32, more: i32) -> i16 {
+    cb_add_turns(now, if now > 0 { more } else { fresh })
+}
+
+priv fn ai_breathe(mut gs: GameState, mon_idx: u16, spell: u32, name: str, source: str) {
+    let (what, share, kind): (str, i32, Element) = match spell {
+        CS_BR_LIGHT => ("lightning", 4, Element.Lightning)
+        CS_BR_GAS => ("gas", 3, Element.PoisonGas)
+        CS_BR_ACID => ("acid", 3, Element.Acid)
+        CS_BR_FROST => ("frost", 3, Element.Cold)
+        _ => ("fire", 3, Element.Fire)
+    }
+    add_message(mut gs, "$name breathes $what.")
+    let damage = gs.monsters[mon_idx.to_u64()].hp / share
+    let _ = damage_player_element(mut gs, kind, damage, source)
+}
+
+priv fn ai_execute_spell(mut gs: GameState, mon_idx: u16, tmpl: CreatureTemplate, spell: u32) {
+    let i = mon_idx.to_u64()
+    let name = cb_monster_name(gs, mon_idx)
+    if spell == CS_TEL_SHORT { teleport_monster(mut gs, mon_idx, 5); return }
+    if spell == CS_TEL_LONG { teleport_monster(mut gs, mon_idx, AI_MAX_SIGHT); return }
+
+    disturb_player(mut gs)
+    if (spell & CS_BREATHE) != 0 {
+        ai_breathe(mut gs, mon_idx, spell, name, tmpl.name)
+        return
+    }
+    if spell == CS_SUMMON_MON {
+        add_message(mut gs, "$name magically summons a monster!")
+        let id = random_creature_for_level(mut gs.rng, gs.dungeon.level + AI_SUMMON_LEVEL_ADJUST)
+        ai_summon(mut gs, id)
+        return
+    }
+    if spell == CS_SUMMON_UND {
+        add_message(mut gs, "$name magically summons an undead!")
+        let id = ai_random_undead(mut gs.rng)
+        ai_summon(mut gs, id)
+        return
+    }
+    if spell == CS_DRAIN_MANA {
+        if gs.player.mana <= 0 { return }
+        add_message(mut gs, "$name draws psychic energy from you!")
+        if gs.monsters[i].lit { add_message(mut gs, "$name appears healthier.") }
+        let taken = (gs.rng.random_number(tmpl.level.to_i32()) >> 1) + 1
+        if taken >= gs.player.mana {
+            taken = gs.player.mana
+            gs.player.mana_fraction = 0
+        }
+        gs.player.mana -= taken
+        gs.monsters[i].hp += 6 * taken
+        return
+    }
+
+    add_message(mut gs, "$name casts a spell.")
+    if spell == CS_TEL_TO {
+        add_message(mut gs, "You are pulled through the air!")
+        let target = gs.monsters[i].pos
+        ai_pull_player(mut gs, target)
+        return
+    }
+    if (spell == CS_HOLD_PER || spell == CS_SLOW_PER) && gs.player.status.free_action {
+        add_message(mut gs, "You are unaffected.")
+        return
+    }
+    if ai_resisted(mut gs) { return }
+    let roll = gs.rng.random_number(5)
+    match spell {
+        CS_LGHT_WND => {
+            add_message(mut gs, "Wounds open on your body!")
+            let damage = gs.rng.dice_roll(Dice.new(3, 8))
+            let _ = damage_player(mut gs, damage, tmpl.name)
+        }
+        CS_SER_WND => {
+            add_message(mut gs, "Deep wounds open on your body!")
+            let damage = gs.rng.dice_roll(Dice.new(8, 8))
+            let _ = damage_player(mut gs, damage, tmpl.name)
+        }
+        CS_HOLD_PER => {
+            add_message(mut gs, "You cannot move!")
+            gs.player.status.paralysis = ai_extend(gs.player.status.paralysis, roll + 4, 2)
+        }
+        CS_BLIND => {
+            add_message(mut gs, "You are blinded!")
+            gs.player.status.blind = ai_extend(gs.player.status.blind, 12 + gs.rng.random_number(3), 6)
+        }
+        CS_CONFUSE => {
+            add_message(mut gs, "You feel confused.")
+            gs.player.status.confused = ai_extend(gs.player.status.confused, roll + 3, 2)
+        }
+        CS_FEAR => {
+            add_message(mut gs, "You are suddenly afraid!")
+            gs.player.status.afraid = ai_extend(gs.player.status.afraid, roll + 3, 2)
+        }
+        CS_SLOW_PER => {
+            add_message(mut gs, "You feel yourself moving slower.")
+            gs.player.status.slow = ai_extend(gs.player.status.slow, roll + 3, 2)
+            calc_player_bonuses(mut gs)
+        }
+        _ => {}
+    }
+}
+
+/// Casts one of the creature's spells, 1 turn in `CS_FREQ`, when the player is in range and in
+/// line of sight. Returns true when that used the turn.
+priv fn ai_cast_spell(mut gs: GameState, mon_idx: u16, tmpl: CreatureTemplate) -> bool {
+    let one_in = (tmpl.spells & CS_FREQ).to_i32()
+    if one_in == 0 || gs.rng.random_number(one_in) != 1 { return false }
+    let pos = gs.monsters[mon_idx.to_u64()].pos
+    if pos.distance(gs.player.pos) > AI_MAX_SPELL_DISTANCE || !los(gs.dungeon, gs.player.pos, pos) { return false }
+
+    let known: Vec<u32> = []
+    for bit in 4u32..24 {
+        let flag = 1u32 << bit
+        if (tmpl.spells & (CS_SPELLS | CS_BREATHE) & flag) != 0 { known.push(flag) }
+    }
+    if known.len() == 0 { return false }
+    update_monster_visibility(mut gs, mon_idx)
+    let spell = known[gs.rng.rand_int(known.len())]
+    ai_execute_spell(mut gs, mon_idx, tmpl, spell)
+    true
+}
+
+// ------------------------------------------------------------------- turns
+
+/// One move for an awake monster (UMoria's `monsterMove`).
+priv fn ai_act(mut gs: GameState, mon_idx: u16) {
+    let i = mon_idx.to_u64()
+    let tmpl = get_creature(gs.monsters[i].creature_id)
+    let rooted = (tmpl.movement & CM_ONLY_MAGIC) != 0
+
+    if gs.monsters[i].confused != 0 {
+        gs.monsters[i].confused -= 1
+        if rooted { return }
+        let steps = ai_random_steps(mut gs.rng)
+        if (tmpl.defenses & CD_UNDEAD) != 0 {
+            // A turned undead runs from the player.
+            let toward = ai_steps_toward(gs.monsters[i].pos, gs.player.pos)
+            for k in 0u64..5 { steps[k] = Coord.new(-toward[k].y, -toward[k].x) }
+        }
+        ai_make_move(mut gs, mon_idx, tmpl, steps)
+        return
+    }
+    if ai_cast_spell(mut gs, mon_idx, tmpl) || rooted { return }
+
+    // UMoria tests the three chances in turn, so they add up.
+    let wander = ((tmpl.movement & CM_75_RANDOM) != 0 && gs.rng.random_number(100) < 75)
+        || ((tmpl.movement & CM_40_RANDOM) != 0 && gs.rng.random_number(100) < 40)
+        || ((tmpl.movement & CM_20_RANDOM) != 0 && gs.rng.random_number(100) < 20)
+        || ((tmpl.movement & CM_MOVE_NORMAL) != 0 && gs.rng.random_number(200) == 1)
+    if wander {
+        let steps = ai_random_steps(mut gs.rng)
+        ai_make_move(mut gs, mon_idx, tmpl, steps)
+    } else if (tmpl.movement & (CM_MOVE_NORMAL | CM_ATTACK_ONLY)) != 0 {
+        let steps = ai_steps_toward(gs.monsters[i].pos, gs.player.pos)
+        ai_make_move(mut gs, mon_idx, tmpl, steps)
+    }
+}
+
+/// Lets a sleeper notice the player; quiet players are noticed less often.
+priv fn ai_stir(mut gs: GameState, i: u64) {
+    if gs.monsters[i].sleep_count <= 0 { return }
+    if gs.player.status.aggravate {
+        gs.monsters[i].sleep_count = 0
+        return
+    }
+    let active = gs.player.status.rest == 0 && gs.player.status.paralysis < 1
+    if !active && gs.rng.random_number(50) != 1 { return }
+    let notice = gs.rng.random_number(1024).to_i64()
+    let shift = 29 - gs.player.stealth.to_i32()
+    if shift < 0 { shift = 0 }
+    if shift > 40 { shift = 40 }
+    if notice * notice * notice > (1i64 << shift.to_i64()) { return }
+    let near = if gs.monsters[i].distance < 1 { 1 } else { gs.monsters[i].distance.to_i32() }
+    let left = gs.monsters[i].sleep_count - 100 / near
+    gs.monsters[i].sleep_count = if left < 0 { 0 } else { left }
+}
+
+priv fn ai_recover(mut gs: GameState, i: u64, level: i32) {
+    if gs.monsters[i].stunned == 0 { return }
+    if gs.rng.random_number(5000) < level * level {
+        gs.monsters[i].stunned = 0
+    } else {
+        gs.monsters[i].stunned -= 1
+    }
+    if gs.monsters[i].stunned == 0 && gs.monsters[i].lit {
+        let name = cb_monster_name(gs, i.to_u16())
+        add_message(mut gs, "$name recovers and glares at you.")
+    }
+}
+
+/// UMoria's `monsterMovementRate`: moves this turn at `speed` relative to the player. Above 0
+/// that is `speed` moves; otherwise one move every `2 - speed` turns, so `gs.turn` must advance.
+priv fn ai_moves_this_turn(gs: GameState, speed: i32) -> i32 {
+    if speed > 0 { return if gs.player.status.rest != 0 { 1 } else { speed } }
+    if gs.turn % (2 - speed) == 0 { 1 } else { 0 }
+}
+
+/// Gives every monster its moves for one player turn. Monsters act when the player can see them
+/// or is within their `area_radius`. Stops at once if the player dies, and does nothing after
+/// a victory.
+pub fn update_monsters(mut gs: GameState) {
+    if gs.total_winner && gs.screen == .Victory { return }
+    // Newest first, as in UMoria, so monsters summoned into new slots wait a turn.
+    let i = gs.monsters.len()
+    while i > MON_MIN_INDEX_ID && !gs.is_dead {
+        i -= 1
+        if !gs.monsters[i].alive { continue }
+        let mon_idx = i.to_u16()
+        update_monster_visibility(mut gs, mon_idx)
+        let tmpl = get_creature(gs.monsters[i].creature_id)
+        let moves = ai_moves_this_turn(gs, gs.monsters[i].speed + gs.player.status.speed.to_i32())
+        for _ in 0..moves {
+            if gs.is_dead || !gs.monsters[i].alive { break }
+            if !gs.monsters[i].lit && gs.monsters[i].distance > tmpl.area_radius { continue }
+            ai_stir(mut gs, i)
+            ai_recover(mut gs, i, tmpl.level.to_i32())
+            if gs.monsters[i].sleep_count == 0 && gs.monsters[i].stunned == 0 { ai_act(mut gs, mon_idx) }
+            update_monster_visibility(mut gs, mon_idx)
+        }
+    }
+}

@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_core
+
+priv fn et_game(seed: u32, class_id: u8, gen: WorldGenKind) -> GameState {
+    new_game(seed, 0, class_id, "Tester", gen, .Ascii, .ClassicVi)
+}
+
+/// The slot of the first floor item of this kind, or 0.
+priv fn et_find(gs: GameState, tval: u8) -> Coord {
+    for y in 0..gs.dungeon.height {
+        for x in 0..gs.dungeon.width {
+            if eg_tval_at(gs, Coord.new(y, x)) == tval { return Coord.new(y, x) }
+        }
+    }
+    Coord.new(-1, -1)
+}
+
+priv fn et_no_monsters(mut gs: GameState) {
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        if gs.monsters[i].alive { remove_monster(mut gs, i.to_u16()) }
+    }
+}
+
+/// A lit, bare room with the player at (10, 10), facing east, and nobody else about.
+priv fn et_arena(class_id: u8) -> GameState {
+    let gs = et_game(7, class_id, .ClassicMoria)
+    enter_level(mut gs, 1, true)
+    et_no_monsters(mut gs)
+    for y in 5i32..16 {
+        for x in 5i32..31 {
+            let c = Coord.new(y, x)
+            if eg_tval_at(gs, c) != TV_NOTHING { remove_item_at(mut gs, c) }
+            let i = gs.dungeon.tile_idx(c)
+            let edge = y == 5 || y == 15 || x == 5 || x == 30
+            gs.dungeon.tiles[i].feature_id = if edge { TILE_GRANITE_WALL } else { TILE_LIGHT_FLOOR }
+        }
+    }
+    eg_put_player(mut gs, Coord.new(10, 10))
+    gs.player.facing = .E
+    gs.player.max_hp = 200
+    gs.player.hp = 200
+    gs.player.fos = 100
+    gs
+}
+
+priv fn et_has_message(gs: GameState, part: str) -> bool {
+    for m in gs.messages { if m.contains(part) { return true } }
+    false
+}
+
+priv fn et_put(mut gs: GameState, template: u16, c: Coord) {
+    assert place_item_at(mut gs, Item.from_template(get_item_template(template)), c) != 0
+}
+
+priv fn et_check_level(gs: GameState, depth: i32) {
+    assert gs.dungeon.level == depth
+    assert gs.dungeon.get_tile(gs.player.pos).creature_id == PLAYER_CREATURE_INDEX
+    assert gs.items[0].is_empty()
+    let down = et_find(gs, TV_DOWN_STAIR)
+    assert down.y > 0
+    if depth > 0 { assert et_find(gs, TV_UP_STAIR).y > 0 }
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        if gs.monsters[i].alive { assert gs.dungeon.get_tile(gs.monsters[i].pos).creature_id == i.to_u16() }
+    }
+}
+
+test "a new game starts equipped in a complete town" {
+    for class_id in 0u8..6 {
+        for race_id in 0u8..8 {
+            let gs = new_game(42 + race_id.to_u32(), race_id, class_id, "Frodo", .ClassicMoria, .Tiles2D, .Wasd3D)
+            assert gs.screen == .Playing
+            assert gs.player.name == "Frodo"
+            assert gs.player.gold >= 200 && gs.player.gold <= 400
+            assert gs.player.status.food == PLAYER_FOOD_FULL
+            assert gs.player.hp > 0 && gs.player.hp == gs.player.max_hp
+            assert !gs.player.inventory[EQUIP_WIELD].is_empty()
+            assert gs.player.inventory[EQUIP_LIGHT].tval == TV_LIGHT
+            assert gs.player.carrying_light
+            assert gs.stores.len() == 6
+            for i in 0u64..6 { assert gs.player.stats_max[i] >= 3 && gs.player.stats_max[i] <= 118 }
+            et_check_level(gs, 0)
+            let doors: i32 = 0
+            for i in MIN_TREASURE_LIST_ID..gs.items.len() { if gs.items[i].tval == TV_STORE_DOOR { doors += 1 } }
+            assert doors == 6
+            assert et_has_message(gs, "Welcome to the Dungeons of Moria!")
+        }
+    }
+    let warrior = et_game(1, 0, .ClassicMoria)
+    assert !warrior.player.inventory[EQUIP_BODY].is_empty()
+    assert warrior.player.spells_learnt == 0
+    let mage = et_game(1, 1, .ClassicMoria)
+    assert mage.player.spells_learnt == 1
+    assert mage.player.max_mana > 0
+}
+
+test "the same seed and actions give the same game" {
+    let a = et_game(99, 0, .CavernBsp)
+    let b = et_game(99, 0, .CavernBsp)
+    for d in EG_DIRS {
+        let x = step(mut a, .Move(d))
+        assert step(mut b, .Move(d)) == x
+    }
+    assert serialize_save(a) == serialize_save(b)
+    assert serialize_save(a) != serialize_save(et_game(100, 0, .CavernBsp))
+}
+
+test "moves cost a turn; turning and settings do not" {
+    let gs = et_arena(0)
+    let turn = gs.turn
+    assert step(mut gs, .Move(.E))
+    assert gs.player.pos == Coord.new(10, 11) && gs.turn == turn + 1 && !gs.free_turn
+    assert gs.dungeon.get_tile(Coord.new(10, 10)).creature_id == 0
+    assert step(mut gs, .TurnRight)
+    assert gs.player.facing == .SE && gs.turn == turn + 1 && gs.free_turn
+    assert step(mut gs, .TurnRight)
+    assert step(mut gs, .StepForward)
+    assert gs.player.pos == Coord.new(11, 11)
+    assert step(mut gs, .StrafeLeft)
+    assert gs.player.pos == Coord.new(11, 12) && gs.player.facing == .S
+    assert step(mut gs, .StrafeRight)
+    assert step(mut gs, .StepBack)
+    assert gs.player.pos == Coord.new(10, 11) && gs.player.facing == .S
+    assert gs.turn == turn + 5
+
+    assert step(mut gs, .CycleRenderMode) && gs.render_mode == .Tiles2D
+    assert step(mut gs, .CycleRenderMode) && gs.render_mode == .FirstPerson3D
+    assert step(mut gs, .CycleRenderMode) && gs.render_mode == .Ascii
+    assert step(mut gs, .ShowInventory) && gs.screen == .Inventory
+    assert step(mut gs, .SetRenderMode(.FirstPerson3D)) && gs.render_mode == .FirstPerson3D
+    assert step(mut gs, .SetControlScheme(.Wasd3D)) && gs.controls == .Wasd3D
+    assert step(mut gs, .SetWorldGen(.CavernBsp)) && gs.world_gen == .CavernBsp
+    assert gs.screen == .Inventory
+    assert step(mut gs, .Cancel) && gs.screen == .Playing
+    assert !step(mut gs, .NoOp)
+    assert gs.turn == turn + 5
+}
+
+test "stairs lead down and back up in both kinds of dungeon" {
+    for gen in [WorldGenKind.ClassicMoria, WorldGenKind.CavernBsp] {
+        let gs = et_game(5, 0, .ClassicMoria)
+        assert step(mut gs, .SetWorldGen(gen))
+        assert step(mut gs, .GoDownStairs) && gs.dungeon.level == 0
+        for depth in 1i32..6 {
+            et_no_monsters(mut gs)
+            let stairs = et_find(gs, TV_DOWN_STAIR)
+            eg_put_player(mut gs, stairs)
+            assert step(mut gs, .GoDownStairs)
+            et_check_level(gs, depth)
+            assert eg_tval_at(gs, gs.player.pos) == TV_UP_STAIR
+        }
+        assert gs.player.max_dungeon_depth == 5
+        assert step(mut gs, .GoUpStairs)
+        et_check_level(gs, 4)
+        assert eg_tval_at(gs, gs.player.pos) == TV_DOWN_STAIR
+    }
+}
+
+test "gold is collected and items are picked up, worn and dropped" {
+    let gs = et_arena(0)
+    let gold = gs.player.gold
+    let coins = make_gold_item(mut gs.rng, 1)
+    let worth = coins.cost
+    assert place_item_at(mut gs, coins, Coord.new(10, 11)) != 0
+    assert step(mut gs, .Move(.E))
+    assert gs.player.gold == gold + worth && eg_tval_at(gs, gs.player.pos) == TV_NOTHING
+
+    et_put(mut gs, 34, Coord.new(10, 12))
+    let old = gs.player.inventory[EQUIP_WIELD].template_id
+    assert step(mut gs, .Move(.E))
+    assert step(mut gs, .PickUp)
+    assert eg_tval_at(gs, gs.player.pos) == TV_NOTHING
+    let slot: u8 = 255
+    for i in 0..EQUIP_WIELD { if gs.player.inventory[i].template_id == 34 { slot = i.to_u8() } }
+    assert slot != 255
+    assert step(mut gs, .Wear(.None)) && gs.screen == .ItemPrompt(.Wear(.None))
+    assert step(mut gs, .Select(slot)) && gs.screen == .Playing
+    assert gs.player.inventory[EQUIP_WIELD].template_id == 34
+    assert step(mut gs, .TakeOff(.None)) && gs.screen == .Equipment
+    assert step(mut gs, .Select(EQUIP_WIELD.to_u8()))
+    assert gs.player.inventory[EQUIP_WIELD].is_empty()
+    let food = gs.player.status.food
+    gs.player.status.food = 3000
+    assert step(mut gs, .Eat(.None)) && gs.screen.clone() is .ItemPrompt(_)
+    assert step(mut gs, .Cancel)
+    assert step(mut gs, .Drop(.Some(0))) && eg_tval_at(gs, gs.player.pos) != TV_NOTHING
+    assert food > 0 && old != 34
+}
+
+test "fighting through step kills and gives experience" {
+    let gs = et_arena(0)
+    let level = gs.player.level
+    let id = spawn_monster_at(mut gs, 50, Coord.new(10, 11), true)
+    assert id != 0
+    let blows: i32 = 0
+    while gs.monsters[id.to_u64()].alive && blows < 300 {
+        gs.player.hp = gs.player.max_hp
+        eg_put_player(mut gs, Coord.new(10, 10))
+        let to = gs.monsters[id.to_u64()].pos
+        let dir: Dir = .None
+        for d in EG_DIRS { if gs.player.pos.step(d) == to { dir = d } }
+        assert step(mut gs, if dir == .None { Action.Stay } else { Action.Move(dir) })
+        blows += 1
+    }
+    assert !gs.monsters[id.to_u64()].alive
+    assert gs.player.exp > 0 || gs.player.exp_fraction > 0 || gs.player.level > level
+}
+
+test "doors open, close and lock" {
+    let gs = et_arena(0)
+    let c = Coord.new(10, 11)
+    et_put(mut gs, EG_CLOSED_DOOR, c)
+    let i = gs.dungeon.tile_idx(c)
+    gs.dungeon.tiles[i].feature_id = TILE_BLOCKED_FLOOR
+    assert step(mut gs, .Move(.E))
+    assert gs.player.pos == Coord.new(10, 10) && eg_tval_at(gs, c) == TV_OPEN_DOOR
+    assert step(mut gs, .CloseDoor(.None)) && eg_tval_at(gs, c) == TV_CLOSED_DOOR
+    assert !gs.dungeon.get_tile(c).is_open()
+    gs.items[eg_item_at(gs, c)].p1 = 30000
+    assert step(mut gs, .OpenDoor(.E)) && eg_tval_at(gs, c) == TV_CLOSED_DOOR
+    assert et_has_message(gs, "locked")
+    gs.items[eg_item_at(gs, c)].p1 = 0
+    assert step(mut gs, .OpenDoor(.None))
+    assert step(mut gs, .Move(.E)) && gs.player.pos == c
+}
+
+test "every trap springs safely" {
+    for sval in 0u16..18 {
+        for seed in 0u32..5 {
+            let gs = et_arena(0)
+            gs.rng = Rng.new(seed.to_u64())
+            et_put(mut gs, EG_TRAP + sval, Coord.new(10, 11))
+            gs.items[eg_item_at(gs, Coord.new(10, 11))].tval = TV_INVIS_TRAP
+            assert step(mut gs, .Move(.E))
+            assert !gs.is_dead && gs.player.status.paralysis == 0
+            assert gs.dungeon.get_tile(gs.player.pos).creature_id == PLAYER_CREATURE_INDEX
+            if sval == 3 { assert gs.dungeon.level == 2 }
+        }
+    }
+}
+
+test "running stops at the wall and resting heals" {
+    let gs = et_arena(0)
+    let turn = gs.turn
+    assert step(mut gs, .Run(.E))
+    assert gs.player.pos == Coord.new(10, 29)
+    assert gs.turn == turn + 19 && !gs.free_turn
+    gs.player.hp = 1
+    assert step(mut gs, .Rest)
+    assert gs.player.hp > 1 && gs.turn > turn + 20
+}
+
+test "tunneling needs a direction and digs with a shovel" {
+    let gs = et_arena(0)
+    assert step(mut gs, .Tunnel(.None)) && gs.screen == .DirPrompt(.Tunnel(.None))
+    assert step(mut gs, .Tunnel(.N)) && gs.screen == .Playing
+    let wall = Coord.new(10, 11)
+    let i = gs.dungeon.tile_idx(wall)
+    gs.dungeon.tiles[i].feature_id = TILE_MAGMA_WALL
+    gs.player.inventory[EQUIP_WIELD].flags |= ITF_TUNNEL
+    gs.player.inventory[EQUIP_WIELD].p1 = 10
+    for _ in 0..100 { if !gs.dungeon.get_tile(wall).is_open() { let _ = step(mut gs, .Tunnel(.E)) } }
+    assert gs.dungeon.get_tile(wall).is_open()
+}
+
+test "stores are entered, bought from and sold to" {
+    let gs = et_game(3, 0, .ClassicMoria)
+    et_no_monsters(mut gs)
+    // The first store is the general store.
+    let door = Coord.new(-1, -1)
+    for y in 0..gs.dungeon.height {
+        for x in 0..gs.dungeon.width {
+            let c = Coord.new(y, x)
+            if eg_tval_at(gs, c) == TV_STORE_DOOR && gs.items[eg_item_at(gs, c)].p1 == 0 { door = c }
+        }
+    }
+    let entered = false
+    for d in EG_DIRS {
+        let from = door.step(d)
+        if entered || !gs.dungeon.get_tile(from).is_open() { continue }
+        eg_put_player(mut gs, from)
+        assert step(mut gs, .Move(dir_opposite(d)))
+        entered = gs.screen == .StoreView { store_id: 0 }
+    }
+    assert entered
+    gs.player.gold = 5000
+    let turn = gs.turn
+    let price = gs.stores[0].stock[0].cost
+    assert price > 0
+    assert step(mut gs, .Select(0))
+    assert gs.player.gold == 5000 - price
+    assert step(mut gs, .Confirm) && gs.screen == .ItemPrompt(.Sell { store_id: 0, slot: .None })
+    assert step(mut gs, .Select(0)) && gs.screen == .StoreView { store_id: 0 }
+    assert gs.player.gold > 5000 - price
+    assert step(mut gs, .Cancel) && gs.screen == .Playing && gs.turn == turn
+}
+
+test "a mage casts magic missile through the menus" {
+    let gs = et_arena(1)
+    gs.player.mana = gs.player.max_mana
+    assert step(mut gs, .CastSpell { book: .None, spell: .None, dir: .None })
+    assert gs.screen.clone() is .SpellList { .. }
+    assert step(mut gs, .Select(0))
+    let .DirPrompt(pending) = gs.screen else { assert false; return }
+    let .CastSpell { book, spell, .. } = pending else { assert false; return }
+    let turn = gs.turn
+    assert step(mut gs, .CastSpell { book, spell, dir: .E })
+    assert gs.screen == .Playing && gs.turn == turn + 1
+}
+
+test "word of recall, hunger and an empty torch" {
+    let gs = et_arena(0)
+    gs.player.max_dungeon_depth = 6
+    gs.player.status.word_of_recall = 1
+    assert step(mut gs, .Stay) && gs.dungeon.level == 0
+    et_no_monsters(mut gs)
+    gs.player.status.word_of_recall = 1
+    assert step(mut gs, .Stay) && gs.dungeon.level == 6
+
+    let hungry = et_arena(0)
+    hungry.player.status.food = PLAYER_FOOD_ALERT
+    hungry.player.inventory[EQUIP_LIGHT].p1 = 1
+    assert step(mut hungry, .Stay)
+    assert et_has_message(hungry, "hungry") && et_has_message(hungry, "light has gone out")
+    assert !hungry.player.carrying_light
+    hungry.player.status.food = -20000
+    for _ in 0..50 { let _ = step(mut hungry, .Stay) }
+    assert hungry.is_dead && hungry.screen == .Death
+}
+
+test "the Balrog can be met and beaten" {
+    for gen in [WorldGenKind.ClassicMoria, WorldGenKind.CavernBsp] {
+        let gs = et_game(11, 0, gen)
+        enter_level(mut gs, BALROG_MIN_LEVEL, true)
+        et_check_level(gs, 50)
+        let id: u16 = 0
+        for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+            if gs.monsters[i].alive && gs.monsters[i].creature_id == BALROG_CREATURE_ID { id = i.to_u16() }
+        }
+        assert id != 0
+        let _ = damage_monster(mut gs, id, 30000)
+        assert gs.total_winner && gs.screen == .Victory
+        assert step(mut gs, .Confirm)
+        assert gs.screen == .Playing && !gs.total_winner && gs.town_seed == 12
+    }
+}
+
+test "title, quitting and starting over after death" {
+    let gs = new_game_at_title(8, 0, 0, "Tester", .ClassicMoria, .Ascii, .ClassicVi)
+    assert gs.screen == .Title && !step(mut gs, .Move(.N))
+    assert step(mut gs, .Confirm) && gs.screen == .Playing
+    assert step(mut gs, .Quit) && gs.screen == .QuitConfirm && !gs.quit_requested
+    assert step(mut gs, .Cancel) && gs.screen == .Playing
+    let _ = damage_player(mut gs, 10000, "a test")
+    assert gs.is_dead && gs.screen == .Death
+    assert step(mut gs, .Confirm)
+    assert !gs.is_dead && gs.screen == .Playing && gs.town_seed == 9 && gs.player.name == "Tester"
+    assert step(mut gs, .Quit) && step(mut gs, .Confirm) && gs.quit_requested
+}
+
+test "a saved game comes back" {
+    let gs = new_game(77, 2, 1, "Bilbo | \\Baggins=\nÆ", .CavernBsp, .Tiles2D, .Wasd3D)
+    let town = deserialize_save(serialize_save(gs))
+    let .Some(t) = move town else { assert false; return }
+    assert t.player.pos == gs.player.pos && t.player.name == gs.player.name
+    gain_experience(mut gs, 500)
+    enter_level(mut gs, 4, true)
+    gs.player.status.blind = 12
+    gs.player.hp -= 1
+    let text = serialize_save(gs)
+    let loaded = deserialize_save(text)
+    let .Some(back) = move loaded else { assert false; return }
+    assert back.player.name == gs.player.name && back.town_seed == 77 && back.turn == gs.turn
+    assert back.player.level == gs.player.level && back.player.exp == gs.player.exp
+    assert back.player.gold == gs.player.gold && back.player.facing == gs.player.facing
+    assert back.player.hp == gs.player.hp && back.player.max_hp == gs.player.max_hp
+    assert back.player.mana == gs.player.mana && back.player.max_mana == gs.player.max_mana
+    assert back.player.status.blind == 12 && back.player.spells_learnt == gs.player.spells_learnt
+    assert back.world_gen == .CavernBsp && back.render_mode == .Tiles2D && back.controls == .Wasd3D
+    et_check_level(back, 4)
+    for i in 0..gs.player.inventory.len() {
+        assert sv_item(back.player.inventory[i]) == sv_item(gs.player.inventory[i])
+    }
+    assert back.stores.len() == 6 && back.stores[2].stock.len() == gs.stores[2].stock.len()
+}
+
+test "damaged saves are refused" {
+    let text = serialize_save(et_game(1, 0, .ClassicMoria))
+    assert deserialize_save(text).is_some()
+    assert deserialize_save("").is_none()
+    assert deserialize_save("nonsense").is_none()
+    assert deserialize_save(text[0..text.floor_char_boundary(text.len() / 2)]).is_none()
+    assert deserialize_save(text.replace("race=0", "race=99")).is_none()
+    assert deserialize_save(text.replace("gold=", "gold=x")).is_none()
+    assert deserialize_save(text.replace("umoria-save=1", "umoria-save=2")).is_none()
+}
+
+test "long random play keeps the world consistent" {
+    for seed in 0u32..6 {
+        let gs = et_game(seed, (seed % 6).to_u8(), if seed % 2 == 0 { .ClassicMoria } else { .CavernBsp })
+        enter_level(mut gs, 1 + seed.to_i32() * 4, true)
+        let rng = Rng.new(seed.to_u64() + 1000)
+        for _ in 0..400 {
+            let d = EG_DIRS[rng.rand_int(8)]
+            let n = rng.rand_int(24).to_u8()
+            let action: Action = match rng.rand_int(24) {
+                0 => .Run(d), 1 => .Rest, 2 => .Search, 3 => .PickUp, 4 => .GoDownStairs
+                5 => .OpenDoor(d), 6 => .Bash(d), 7 => .Tunnel(d), 8 => .Disarm(d), 9 => .Drop(.Some(n))
+                10 => .Wear(.Some(n)), 11 => .TakeOff(.Some(n)), 12 => .Quaff(.Some(n)), 13 => .ReadScroll(.Some(n))
+                14 => .Eat(.None), 15 => .Select(n), 16 => .Cancel, 17 => .Throw { slot: .Some(n), dir: d }
+                18 => .CastSpell { book: .None, spell: .Some(0), dir: d }, 19 => .GainSpells
+                20 => .CloseDoor(d), 21 => .GoUpStairs
+                _ => .Move(d)
+            }
+            let _ = step(mut gs, action)
+            if gs.is_dead { break }
+            assert gs.dungeon.get_tile(gs.player.pos).creature_id == PLAYER_CREATURE_INDEX
+            assert gs.player.hp <= gs.player.max_hp
+        }
+        assert deserialize_save(serialize_save(gs)).is_some()
+    }
+}

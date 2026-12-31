@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_ascii
+
+/// A lit 66x22 room with the player, a kobold, gold and a down staircase.
+fn sample() -> umoria_core.GameState {
+    let gs = umoria_core.GameState.new(1)
+    gs.screen = .Playing
+    for y in 0..gs.dungeon.height {
+        for x in 0..gs.dungeon.width {
+            let edge = y == 0 || x == 0 || y == gs.dungeon.height - 1 || x == gs.dungeon.width - 1
+            let t = umoria_core.Tile.of_feature(if edge { umoria_core.TILE_GRANITE_WALL } else { umoria_core.TILE_LIGHT_FLOOR })
+            t.permanent_light = true
+            gs.dungeon.set_tile(umoria_core.Coord { y, x }, t)
+        }
+    }
+    gs.player.name = "Gimli"
+    gs.player.race_id = 5
+    gs.player.pos = umoria_core.Coord { y: 5, x: 10 }
+    gs.player.gold = 1234
+    gs.player.hp = 17
+    gs.player.max_hp = 20
+    gs.player.status.food = 5000
+    gs.player.stats_used = [68, 10, 11, 12, 13, 14]
+    gs.messages.push("Welcome to Moria.")
+
+    let kobold = umoria_core.Monster.empty()
+    kobold.alive = true
+    kobold.lit = true
+    kobold.creature_id = 16
+    gs.monsters.push(move kobold)
+    let at = umoria_core.Coord { y: 5, x: 12 }
+    let t = gs.dungeon.get_tile(at)
+    t.creature_id = 2
+    gs.dungeon.set_tile(at, t)
+
+    let gold = umoria_core.Item.empty()
+    gold.tval = umoria_core.TV_GOLD
+    gold.sprite = '$'
+    gs.items.push(move gold)
+    let at2 = umoria_core.Coord { y: 6, x: 10 }
+    let t2 = gs.dungeon.get_tile(at2)
+    t2.treasure_id = 1
+    gs.dungeon.set_tile(at2, t2)
+    gs
+}
+
+fn has(f: AsciiFrame, needle: str) -> bool {
+    for row in 0..f.rows {
+        let line = f.row_text(row)
+        if line.contains(needle) { return true }
+    }
+    false
+}
+
+test "frame has the classic layout" {
+    let gs = sample()
+    let f = render_ascii_frame(gs, 80, 24, true)
+    assert f.cells.len() == 80 * 24
+    // Map column 10, row 5 lands at screen column 24, row 6.
+    assert f.cell(24, 6).ch == '@'
+    assert f.cell(26, 6).ch == 'k'
+    assert f.cell(24, 7).ch == '$'
+    assert f.cell(14, 1).ch == '#'
+    assert f.cell(15, 2).ch == '.'
+    assert has(f, "Welcome to Moria.")
+    assert has(f, "Gimli")
+    assert has(f, "Dwarf")
+    assert has(f, "STR:  18/50")
+    assert has(f, "AU     1234")
+    assert has(f, "HP 17/20")
+    assert has(f, "Town")
+    assert has(f, "[F1:ASCII F2:2D F3:3D] Vi-keys Moria")
+}
+
+test "unseen tiles and unlit monsters are hidden" {
+    let gs = sample()
+    gs.monsters[2].lit = false
+    gs.dungeon.set_tile(umoria_core.Coord { y: 8, x: 8 }, umoria_core.Tile.of_feature(umoria_core.TILE_DARK_FLOOR))
+    let f = render_ascii_frame(gs, 80, 24, true)
+    assert f.cell(26, 6).ch == '.'
+    assert f.cell(22, 9).ch == ' '
+}
+
+test "floor food and a mushroom monster have distinct colors" {
+    let gs = sample()
+    gs.monsters[2].creature_id = 8
+    let food = umoria_core.Item.from_template(umoria_core.get_item_template(25))
+    gs.items.push(move food)
+    let at = umoria_core.Coord { y: 6, x: 10 }
+    let tile = gs.dungeon.get_tile(at)
+    tile.treasure_id = 2
+    gs.dungeon.set_tile(at, tile)
+    let frame = render_ascii_frame(gs, 80, 24, true)
+    let mushroom = frame.cell(26, 6)
+    let waybread = frame.cell(24, 7)
+    assert mushroom.ch == ','
+    assert waybread.ch == ','
+    assert (mushroom.fg_r, mushroom.fg_g, mushroom.fg_b) != (waybread.fg_r, waybread.fg_g, waybread.fg_b)
+}
+
+test "large levels scroll around the player" {
+    let gs = sample()
+    gs.dungeon = umoria_core.Dungeon.new(66, 198, 3)
+    gs.player.pos = umoria_core.Coord { y: 40, x: 150 }
+    let f = render_ascii_frame(gs, 80, 24, true)
+    assert f.cell(14 + 33, 1 + 11).ch == '@'
+    assert has(f, "150 ft")
+}
+
+test "spell book shows the same letters used to select learnt prayers" {
+    let gs = sample()
+    gs.player.class_id = 5
+    gs.player.inventory[0] = umoria_core.Item.from_template(umoria_core.get_item_template(322))
+    gs.player.spells_learnt = 1027
+    gs.player.spells_order = [10u8, 1, 0].to_vec()
+    gs.screen = .SpellList { book: 0 }
+    let frame = render_ascii_frame(gs, 80, 24, true)
+    assert has(frame, "a) Cure Light Wounds")
+    assert has(frame, "b) Detect Evil")
+    assert !has(frame, "Cure Medium Wounds")
+}
+
+test "every screen renders at any size" {
+    let gs = sample()
+    let screens: [umoria_core.UiScreen; 19] = [
+        .Title, .CharacterCreation, .Playing, .Inventory, .Equipment, .CharacterSheet,
+        .SpellList { book: 0 }, .StoreView { store_id: 0 }, .Map, .Help, .Messages, .Options,
+        .Recall, .DirPrompt(.Look(.None)), .ItemPrompt(.Eat(.None)), .QuitConfirm, .Death,
+        .Victory, .Playing
+    ]
+    for screen in screens {
+        gs.screen = screen
+        let big = render_ascii_frame(gs, 80, 24, true)
+        assert big.cells.len() == 1920
+        let small = render_ascii_frame(gs, 10, 3, false)
+        assert small.cells.len() == 30
+        let none = render_ascii_frame(gs, 0, 0, true)
+        assert none.cells.len() == 0
+    }
+}
+
+test "inventory overlay lists pack items" {
+    let gs = sample()
+    let food = umoria_core.Item.empty()
+    food.tval = umoria_core.TV_FOOD
+    food.name = "& Ration~ of Food"
+    food.count = 3
+    gs.player.inventory[0] = food
+    gs.player.pack_count = 1
+    gs.screen = .Inventory
+    let f = render_ascii_frame(gs, 80, 24, true)
+    assert has(f, "a) 3 Rations of Food")
+}
+
+test "ansi output is home, color and text" {
+    let gs = sample()
+    let out = frame_to_ansi(render_ascii_frame(gs, 80, 24, false))
+    assert out.len() > 1920
+    assert out.byte(0) == 27
+    assert out.contains("[H")
+    assert out.contains("[38;2;80;220;100m")
+    assert out.contains("Gimli")
+}
+
+test "rgba buffer has the exact size and lit pixels" {
+    let gs = sample()
+    let f = render_ascii_frame(gs, 80, 24, true)
+    let px = render_ascii_to_rgba(f, 640, 384)
+    assert px.len() == 640 * 384 * 4
+    let lit: u64 = 0
+    for i in 0u64..(640u64 * 384u64) {
+        assert px[i * 4 + 3] == 255
+        if px[i * 4] != 0 || px[i * 4 + 1] != 0 || px[i * 4 + 2] != 0 { lit = lit + 1 }
+    }
+    assert lit > 1000
+    let odd = render_ascii_to_rgba(f, 333, 101)
+    assert odd.len() == 333 * 101 * 4
+}

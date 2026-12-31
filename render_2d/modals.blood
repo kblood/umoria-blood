@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_2d
+
+priv const STORES: [str; 6] = ["General Store", "Armory", "Weaponsmith", "Temple", "Alchemy Shop", "Magic Shop"]
+
+/// Labels for the equipment slots from `EQUIP_WIELD` up.
+priv const WORN: [str; 12] = [
+    "Wielding", "On head", "Around neck", "On body", "On arm", "On hands", "On right hand",
+    "On left hand", "On feet", "About body", "Light source", "Secondary",
+]
+
+// -------------------------------------------------------------- item names
+
+/// What an item category is called when its magic is unknown, or "" for plain items.
+priv fn flavour(tval: u8) -> str {
+    match tval {
+        umoria_core.TV_POTION1 | umoria_core.TV_POTION2 => "Potion",
+        umoria_core.TV_SCROLL1 | umoria_core.TV_SCROLL2 => "Scroll",
+        umoria_core.TV_WAND => "Wand",
+        umoria_core.TV_STAFF => "Staff",
+        umoria_core.TV_RING => "Ring",
+        umoria_core.TV_AMULET => "Amulet",
+        _ => "",
+    }
+}
+
+/// UMoria name templates mark the article with `& ` and the plural with `~`.
+priv fn plain_name(name: str, count: u16) -> str {
+    let body = if name.starts_with("& ") { name[2..name.len()].clone() } else { name.clone() }
+    body.replace("ch~", if count == 1 { "ch" } else { "ches" }).replace("~", if count == 1 { "" } else { "s" })
+}
+
+priv fn signed(n: i16) -> str { if n < 0 { "$n" } else { "+$n" } }
+
+/// The name to show for an item. The magic of an unidentified item is not revealed.
+priv fn item_label(item: umoria_core.Item) -> str {
+    let kind = flavour(item.tval)
+    let out = if kind.is_empty() || item.name.contains(kind) {
+        plain_name(item.name, item.count)
+    } else if item.identified {
+        "$kind of ${item.name}"
+    } else {
+        "Unknown $kind"
+    }
+    if item.count > 1 { out = "${item.count} $out" }
+    let is_weapon = item.tval >= umoria_core.TV_HAFTED && item.tval <= umoria_core.TV_DIGGING
+    if is_weapon { out.push(" (${item.damage.count}d${item.damage.sides})") }
+    if item.identified && (item.to_hit != 0 || item.to_damage != 0) {
+        out.push(" (${signed(item.to_hit)},${signed(item.to_damage)})")
+    }
+    if item.tval >= umoria_core.TV_BOOTS && item.tval <= umoria_core.TV_SOFT_ARMOR {
+        if item.identified { out.push(" [${item.ac},${signed(item.to_ac)}]") } else { out.push(" [${item.ac}]") }
+    }
+    if !item.inscription.is_empty() { out.push(" {${item.inscription}}") }
+    out
+}
+
+/// UMoria weighs in tenths of a pound.
+priv fn weight_text(item: umoria_core.Item) -> str {
+    let total = item.weight.to_u32() * std.num.max(item.count, 1).to_u32()
+    "${total / 10}.${total % 10} lb"
+}
+
+// ------------------------------------------------------------------ panels
+
+/// Dims `area`, then draws a titled panel of at most `w` by `h` in its middle.
+/// Returns the space inside the panel, below the title.
+priv fn open_panel(mut c: Canvas, atlas: TileAtlas, area: Rect, title: str, w: i32, h: i32) -> Rect {
+    c.fill(area, BLACK, 130)
+    let pw = std.num.min(w, area.w - 8)
+    let ph = std.num.min(h, area.h - 8)
+    let r = Rect { x: area.x + (area.w - pw) / 2, y: area.y + (area.h - ph) / 2, w: pw, h: ph }
+    if pw < 40 || ph < 50 { return Rect { x: r.x, y: r.y, w: 0, h: 0 } }
+    stone_panel(mut c, atlas, r)
+    c.fill(r.inset(5), rgb(0x0E0B0A), 150)
+    let head = Rect { x: r.x + 6, y: r.y + 6, w: r.w - 12, h: 26 }
+    c.fill(head, rgb(0x4A2C14), 230)
+    c.bevel(head, BRONZE, BRONZE_DARK)
+    c.text_centred(head, head.y + 6, title, GOLD, 2)
+    Rect { x: r.x + 14, y: r.y + 40, w: r.w - 28, h: r.h - 50 }
+}
+
+/// A dim hint on the last line of a panel.
+priv fn footer(mut c: Canvas, inner: Rect, s: str) {
+    if inner.h > 0 { c.text_centred(inner, inner.y + inner.h - 9, s, DIM, 1) }
+}
+
+/// Lines of text from the top of a panel, stopping above its footer.
+priv fn lines(mut c: Canvas, inner: Rect, rows: [str], step: i32) {
+    let y = inner.y
+    for row in rows {
+        if y + 8 > inner.y + inner.h - 12 { return }
+        c.text(inner.x, y, row, BONE, 1, inner.w)
+        y += step
+    }
+}
+
+priv fn item_row(mut c: Canvas, atlas: TileAtlas, r: Rect, lead: str, item: umoria_core.Item, tail: str) {
+    c.fill(r, rgb(0x2A2018), 110)
+    let lead_w = text_width(lead, 1)
+    let tail_w = text_width(tail, 1)
+    let text_y = r.y + (r.h - 8) / 2
+    c.text(r.x + 4, text_y, lead, GOLD, 1, lead_w)
+    if item.is_empty() { return }
+    let icon = Rect { x: r.x + 10 + lead_w, y: r.y, w: r.h, h: r.h }
+    draw_item(mut c, atlas, item, icon, NO_TINT, r)
+    let name_x = icon.x + icon.w + 6
+    c.text(name_x, text_y, item_label(item), BONE, 1, r.x + r.w - tail_w - 12 - name_x)
+    c.text_right(r.x + r.w - 4, text_y, tail, DIM)
+}
+
+/// `a) `, `b) ` and so on.
+priv fn letter(i: u64) -> str {
+    let s = ""
+    if i < 26 { s.push_byte('a' + i.to_u8()) } else { s.push_byte('?') }
+    s.push(") ")
+    s
+}
+
+// ------------------------------------------------------------------ modals
+
+/// Draws whatever `gs.screen` asks for on top of the map.
+priv fn draw_modal(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, area: Rect) {
+    match gs.screen {
+        .Playing | .Title => {}
+        .Inventory => draw_inventory(mut c, gs, atlas, area, "Inventory", "[a-v] Select   [Esc] Close")
+        .ItemPrompt(_) => draw_inventory(mut c, gs, atlas, area, "Which item?", "[a-v] Choose   [Esc] Cancel")
+        .Equipment => draw_equipment(mut c, gs, atlas, area)
+        .StoreView { store_id } => draw_store(mut c, gs, atlas, area, store_id)
+        .CharacterSheet | .CharacterCreation => draw_character(mut c, gs, atlas, area)
+        .SpellList { book } => draw_spells(mut c, gs, atlas, area, book)
+        .Map => {
+            let inner = open_panel(mut c, atlas, area, "Map", area.w, area.h)
+            draw_minimap(mut c, gs, Rect { x: inner.x, y: inner.y, w: inner.w, h: inner.h - 14 })
+            footer(mut c, inner, "Gold: you   Cyan: stairs   Red: monsters   [Esc] Close")
+        }
+        .Help => draw_help(mut c, gs, atlas, area)
+        .Messages => {
+            let inner = open_panel(mut c, atlas, area, "Messages", 640, 420)
+            let room = std.num.max((inner.h - 12) / 14, 0).to_u64()
+            let n = gs.messages.len()
+            let from = if n > room { n - room } else { 0 }
+            lines(mut c, inner, [gs.messages[i].clone() for i in from..n], 14)
+            footer(mut c, inner, "[Esc] Close")
+        }
+        .Options => draw_options(mut c, gs, atlas, area)
+        .Recall => {
+            let inner = open_panel(mut c, atlas, area, "Monster Recall", 480, 160)
+            lines(mut c, inner, [gs.messages[i].clone() for i in newest(gs, 5)..gs.messages.len()], 14)
+            footer(mut c, inner, "[Esc] Close")
+        }
+        .DirPrompt(_) => {
+            let strip = Rect { x: area.x, y: area.y, w: area.w, h: std.num.min(area.h, 130) }
+            let inner = open_panel(mut c, atlas, strip, "Which direction?", 420, 90)
+            c.text_centred(inner, inner.y + 6, "Arrows, 1-9 or hjklyubn", BONE, 1)
+            footer(mut c, inner, "[Esc] Cancel")
+        }
+        .QuitConfirm => {
+            let inner = open_panel(mut c, atlas, area, "Quit?", 380, 110)
+            c.text_centred(inner, inner.y + 10, "Leave the dungeon for now?", BONE, 1)
+            footer(mut c, inner, "[Y] Yes   [N] No")
+        }
+        .Death => draw_death(mut c, gs, atlas, area)
+        .Victory => draw_victory(mut c, gs, atlas, area)
+    }
+}
+
+/// The index of the `n`-th newest message, or 0.
+priv fn newest(gs: umoria_core.GameState, n: u64) -> u64 {
+    let len = gs.messages.len()
+    if len > n { len - n } else { 0 }
+}
+
+priv fn draw_inventory(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, area: Rect, title: str, hint: str) {
+    let p = gs.player
+    let count = std.num.min(p.pack_count.to_u64(), std.num.min(umoria_core.EQUIP_WIELD, p.inventory.len()))
+    let inner = open_panel(mut c, atlas, area, title, 580, 76 + std.num.max(count.to_i32(), 1) * 20)
+    if inner.h <= 0 { return }
+    if count == 0 { c.text_centred(inner, inner.y + 4, "Your pack is empty.", DIM, 1) }
+    // Squeeze the rows rather than lose any when the frame is short.
+    let step = std.num.clamp((inner.h - 14) / std.num.max(count.to_i32(), 1), 9, 20)
+    for i in 0..count {
+        let r = Rect { x: inner.x, y: inner.y + i.to_i32() * step, w: inner.w, h: step - 1 }
+        if r.y + r.h > inner.y + inner.h - 10 { break }
+        item_row(mut c, atlas, r, letter(i), p.inventory[i], weight_text(p.inventory[i]))
+    }
+    footer(mut c, inner, "Carrying ${p.pack_weight / 10} lb   $hint")
+}
+
+priv fn draw_equipment(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, area: Rect) {
+    let p = gs.player
+    let inner = open_panel(mut c, atlas, area, "Equipment", 620, 80 + 12 * 24)
+    if inner.h <= 0 { return }
+    let step = std.num.clamp((inner.h - 14) / 12, 9, 24)
+    for i in 0..12u64 {
+        let slot = umoria_core.EQUIP_WIELD + i
+        if slot >= p.inventory.len() { break }
+        let r = Rect { x: inner.x, y: inner.y + i.to_i32() * step, w: inner.w, h: step - 2 }
+        let label = "${letter(i)}${WORN[i]}"
+        while label.len() < 17 { label.push(" ") }
+        let item = p.inventory[slot]
+        item_row(mut c, atlas, r, label, item, if item.is_empty() { "" } else { weight_text(item) })
+    }
+    footer(mut c, inner, "Armour class ${p.display_ac}   [Esc] Close")
+}
+
+priv fn draw_store(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, area: Rect, store_id: u8) {
+    let title = if store_id < 6 { STORES[store_id.to_u64()].clone() } else { "Store" }
+    let inner = open_panel(mut c, atlas, area, title, 620, 560)
+    if inner.h <= 0 { return }
+    c.sprite(atlas.entities, 12, Rect { x: inner.x, y: inner.y - 4, w: 40, h: 40 }, NO_TINT, c.bounds())
+    c.text(inner.x + 48, inner.y + 4, "What would you like to buy?", BONE, 1, inner.w - 48)
+    c.text(inner.x + 48, inner.y + 20, "Your gold: ${gs.player.gold}", GOLD, 1, inner.w - 48)
+    let top = inner.y + 42
+    if gs.stores.get_view(store_id.to_u64()) is .Some(store) {
+        let n = store.stock.len().to_i32()
+        if n == 0 { c.text_centred(inner, top + 6, "The shelves are empty.", DIM, 1) }
+        let step = std.num.clamp((inner.y + inner.h - 14 - top) / std.num.max(n, 1), 9, 20)
+        for i in 0..store.stock.len() {
+            let r = Rect { x: inner.x, y: top + i.to_i32() * step, w: inner.w, h: step - 1 }
+            if r.y + r.h > inner.y + inner.h - 10 { break }
+            // A negative cost only marks a price that is still open to haggling.
+            let cost = store.stock[i].cost
+            let price = if cost < 0 { 0 - cost } else { cost }
+            item_row(mut c, atlas, r, letter(i), store.stock[i].item, "$price gp")
+        }
+    } else {
+        c.text_centred(inner, top + 6, "The doors are locked.", DIM, 1)
+    }
+    footer(mut c, inner, "[a-x] Select   [Esc] Leave")
+}
+
+priv fn draw_character(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, area: Rect) {
+    let p = gs.player
+    let title = if gs.screen is .CharacterCreation { "Create Your Hero" } else { "Character" }
+    let inner = open_panel(mut c, atlas, area, title, 560, 400)
+    if inner.h <= 0 { return }
+    c.sprite(atlas.entities, 0, Rect { x: inner.x, y: inner.y, w: 96, h: 96 }, NO_TINT, inner)
+    let sex = if p.male { "Male" } else { "Female" }
+    let about = [
+        p.name.clone(),
+        "$sex ${race_name(p.race_id)} ${class_name(p.class_id)}",
+        "Age ${p.age}   Height ${p.height}   Weight ${p.weight}",
+        "Level ${p.level}   Experience ${p.exp}",
+        "Hit points ${p.hp}/${p.max_hp}   Mana ${p.mana}/${p.max_mana}",
+        "Gold ${p.gold}   Deepest ${depth_text(p.max_dungeon_depth.to_i32())}",
+    ]
+    for i in 0..about.len() {
+        let col = if i == 0 { GOLD } else { BONE }
+        c.text(inner.x + 110, inner.y + 4 + i.to_i32() * 16, about[i], col, 1, inner.w - 110)
+    }
+    let left: Vec<str> = []
+    for i in 0..6u64 { left.push("${STATS[i]}  ${stat_text(p.stats_used[i])}") }
+    let right = [
+        "Armour class  ${p.display_ac}",
+        "To hit        ${signed(p.display_to_hit)}",
+        "To damage     ${signed(p.display_to_damage)}",
+        "Saving throw  ${p.saving_throw}",
+        "Stealth       ${p.stealth}",
+        "Disarming     ${p.disarm}",
+    ]
+    let y = inner.y + 112
+    lines(mut c, Rect { x: inner.x, y, w: 150, h: inner.y + inner.h - y }, left, 16)
+    lines(mut c, Rect { x: inner.x + 170, y, w: inner.w - 170, h: inner.y + inner.h - y }, right, 16)
+    let story = y + 108
+    lines(mut c, Rect { x: inner.x, y: story, w: inner.w, h: inner.y + inner.h - story }, p.history, 14)
+    footer(mut c, inner, if gs.screen is .CharacterCreation { "[Enter] Accept" } else { "[Esc] Close" })
+}
+
+/// `GameState` holds spell ids but no names, so this lists what the book holds by number.
+priv fn draw_spells(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, area: Rect, book: u8) {
+    let p = gs.player
+    let inner = open_panel(mut c, atlas, area, "Spells", 520, 360)
+    if inner.h <= 0 { return }
+    if p.inventory.get_view(book.to_u64()) is .Some(item) {
+        item_row(mut c, atlas, Rect { x: inner.x, y: inner.y, w: inner.w, h: 22 }, "", item, "")
+        let rows: Vec<str> = []
+        for id in p.spells_order {
+            if id < 32 && (p.spells_learnt & item.flags) >> id.to_u32() & 1 == 1 {
+                let spell = umoria_core.get_spell(p.class_id, id)
+                rows.push("${letter(rows.len())}${spell.name}  (level ${spell.level}, mana ${spell.mana})")
+            }
+        }
+        if rows.is_empty() { rows.push("You know no spells from this book.") }
+        lines(mut c, Rect { x: inner.x, y: inner.y + 32, w: inner.w, h: inner.h - 32 }, rows, 14)
+    }
+    footer(mut c, inner, "Mana ${p.mana}/${p.max_mana}   [a-z] Cast   [Esc] Close")
+}
+
+priv fn draw_help(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, area: Rect) {
+    let inner = open_panel(mut c, atlas, area, "Help", 580, 400)
+    let rows: Vec<str> = match gs.controls {
+        .ClassicVi => [
+            "Controls: Classic Vi",
+            "",
+            "h j k l     Move west, south, north, east",
+            "y u b n     Move diagonally",
+            "Shift+move  Run",
+        ],
+        .ArrowsNumpad => [
+            "Controls: Arrows + Numpad",
+            "",
+            "Arrows      Move",
+            "1-9         Move, diagonals included (5 waits)",
+            "Shift+move  Run",
+        ],
+        .Wasd3D => [
+            "Controls: WASD",
+            "",
+            "W S         Step forward, back",
+            "A D         Step left, right",
+            "Q E         Turn left, right",
+        ],
+    }
+    let shared = [
+        "",
+        "< >         Take stairs up, down",
+        "g           Pick up",
+        "i           Inventory",
+        "o c         Open, close a door",
+        "Shift+E     Eat",
+        "r           Read a scroll",
+        "m p z       Cast, pray, aim a wand",
+        "Shift+C     Character sheet",
+        "Shift+M     Map",
+        "Shift+R     Rest",
+        "Ctrl+S      Save",
+        "",
+        "F1 ASCII   F2 Tiles   F3 First person   F4 Next controls",
+    ]
+    for row in shared { rows.push(row.clone()) }
+    lines(mut c, inner, rows, 15)
+    footer(mut c, inner, "[Esc] Close")
+}
+
+priv fn draw_options(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, area: Rect) {
+    let o = gs.options
+    let inner = open_panel(mut c, atlas, area, "Options", 520, 240)
+    let y = inner.y
+    for (label, on) in [
+        ("Run: cut known corners", o.run_cut_corners),
+        ("Run: examine potential corners", o.run_examine_corners),
+        ("Run: print self during run", o.run_print_self),
+        ("Stop when map sector changes", o.find_bound),
+        ("Treat open doors as empty space", o.run_ignore_doors),
+        ("Prompt to pick up objects", o.prompt_to_pickup),
+        ("Show weights in inventory", o.show_inventory_weights),
+        ("Highlight mineral seams", o.highlight_seams),
+        ("Beep for invalid keys", o.error_beep_sound),
+        ("Display rest and repeat counts", o.display_counts),
+    ] {
+        if y + 8 > inner.y + inner.h - 12 { break }
+        c.text(inner.x, y, label, BONE, 1, inner.w - 40)
+        c.text_right(inner.x + inner.w, y, if on { "Yes" } else { "No" }, if on { GOLD } else { DIM })
+        y += 16
+    }
+    footer(mut c, inner, "[Esc] Close")
+}
+
+priv fn draw_death(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, area: Rect) {
+    let p = gs.player
+    c.fill(area, BLACK, 190)
+    // A tombstone: a slab with a rounded top, standing on the ground.
+    let w = std.num.min(340, area.w - 8)
+    let h = std.num.min(400, area.h - 8)
+    if w < 60 || h < 60 { return }
+    let r = Rect { x: area.x + (area.w - w) / 2, y: area.y + (area.h - h) / 2, w, h }
+    let behind = c.px.clone()
+    let stone = Tint { r: 210, g: 214, b: 224, grey: 170 }
+    c.texture(atlas.terrain, 4, r, stone)
+    c.fill(r.inset(10), rgb(0x3A3C42), 170)
+    let bend = std.num.min(w / 3, h / 3)
+    for y in 0..bend {
+        for x in 0..bend {
+            let dx = bend - x
+            let dy = bend - y
+            if dx * dx + dy * dy > bend * bend {
+                for px in [r.x + x, r.x + w - 1 - x] {
+                    let at = c.offset(px, r.y + y)
+                    for i in 0..3u64 { c.px[at + i] = behind[at + i] }
+                }
+            }
+        }
+    }
+    let inner = r.inset(16)
+    let y = r.y + h / 10
+    c.text_centred(inner, y, "RIP", BONE, 5)
+    y += 60
+    c.text_centred(inner, y, p.name, GOLD, 2)
+    let killer = if gs.died_from.is_empty() { "unknown causes" } else { gs.died_from.clone() }
+    let rows = [
+        "the ${race_name(p.race_id)} ${class_name(p.class_id)}",
+        "Level ${p.level}",
+        "${p.exp} experience",
+        "${p.gold} gold",
+        "",
+        "Killed on ${depth_text(gs.dungeon.level)}",
+        "by $killer",
+    ]
+    y += 30
+    for row in rows {
+        c.text_centred(inner, y, row, BONE, 1)
+        y += 18
+    }
+    c.sprite(atlas.entities, 3, Rect { x: r.x + w / 2 - 40, y: r.y + h - 94, w: 80, h: 80 }, stone, r)
+}
+
+priv fn draw_victory(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, area: Rect) {
+    let p = gs.player
+    let inner = open_panel(mut c, atlas, area, "Victory", 520, 330)
+    if inner.h <= 0 { return }
+    c.text_centred(inner, inner.y + 8, "All hail", BONE, 2)
+    c.text_centred(inner, inner.y + 32, p.name, GOLD, 3)
+    c.text_centred(inner, inner.y + 66, "The Balrog is slain. The dungeon is free.", BONE, 1)
+    let mid = inner.x + inner.w / 2
+    let y = inner.y + 90
+    c.sprite(atlas.items, 15, Rect { x: mid - 156, y: y + 16, w: 80, h: 80 }, NO_TINT, inner)
+    c.sprite(atlas.entities, 0, Rect { x: mid - 56, y, w: 112, h: 112 }, NO_TINT, inner)
+    c.sprite(atlas.items, 15, Rect { x: mid + 76, y: y + 16, w: 80, h: 80 }, NO_TINT, inner)
+    c.text_centred(inner, y + 122, "Level ${p.level}   ${p.exp} experience   ${p.gold} gold", GOLD, 1)
+    footer(mut c, inner, "Retire in glory")
+}
+
+/// The title fills the whole frame, without the HUD or the bars.
+priv fn draw_title(mut c: Canvas, atlas: TileAtlas) {
+    let all = c.bounds()
+    c.fill(all, FOG, 256)
+    c.texture(atlas.terrain, 0, all, Tint { r: 96, g: 78, b: 66, grey: 0 })
+    let floor = c.h * 2 / 3
+    c.texture(atlas.terrain, 4, Rect { x: 0, y: floor, w: c.w, h: c.h - floor }, Tint { r: 130, g: 104, b: 84, grey: 0 })
+    let scale = std.num.clamp(std.num.min(c.w / 72, c.h / 50), 1, 14)
+    c.text_centred(all, c.h / 10, "UMORIA", rgb(0x7A1C10), scale)
+    c.text_centred(all, c.h / 10 - scale / 2, "UMORIA", GOLD, scale)
+    let sub = c.h / 10 + scale * 9
+    let small = std.num.max(scale / 5, 1)
+    c.text_centred(all, sub, "The Dungeons of Moria", BONE, small)
+    let hero = std.num.min(c.w / 5, c.h / 3)
+    let feet = floor + c.h / 10
+    // Keep the Balrog's horns below the subtitle.
+    let boss = std.num.min(hero * 3 / 2, feet - sub - small * 14)
+    let mid = c.w / 2
+    let hero_at = Rect { x: mid - hero - hero / 2, y: feet - hero, w: hero, h: hero }
+    let boss_at = Rect { x: mid + hero / 8, y: feet - boss, w: boss, h: boss }
+    c.shadow(Rect { x: hero_at.x, y: feet - hero / 8, w: hero, h: hero / 5 }, all)
+    c.shadow(Rect { x: boss_at.x, y: feet - boss / 8, w: boss, h: boss / 5 }, all)
+    c.sprite(atlas.entities, 0, hero_at, NO_TINT, all)
+    c.sprite(atlas.entities, 14, boss_at, NO_TINT, all)
+    c.text_centred(all, c.h * 9 / 10, "Press Enter to begin", GOLD, small)
+    c.text_centred(all, c.h * 9 / 10 + small * 12, "After UMoria by Robert A. Koeneke and James E. Wilson", DIM, 1)
+}

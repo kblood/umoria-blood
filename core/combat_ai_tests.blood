@@ -1,0 +1,642 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_core
+
+const CT_KOBOLD: u16 = 16
+const CT_BASTARD_SWORD: u16 = 34
+const CT_CLOSED_DOOR: u16 = 368
+
+/// A lit open room inside boundary walls, with a healthy average warrior at (10, 10).
+fn ct_game(seed: u64) -> GameState {
+    let gs = GameState.new(seed)
+    for y in 0..gs.dungeon.height {
+        for x in 0..gs.dungeon.width {
+            let c = Coord.new(y, x)
+            let t = Tile.of_feature(if gs.dungeon.is_interior(c) { TILE_LIGHT_FLOOR } else { TILE_BOUNDARY_WALL })
+            t.permanent_light = true
+            gs.dungeon.set_tile(c, t)
+        }
+    }
+    gs.player.pos = Coord.new(10, 10)
+    let at = gs.dungeon.tile_idx(gs.player.pos)
+    gs.dungeon.tiles[at].creature_id = PLAYER_CREATURE_INDEX
+    for i in 0u64..6 {
+        gs.player.stats_max[i] = 16
+        gs.player.stats_current[i] = 16
+    }
+    calc_player_bonuses(mut gs)
+    gs
+}
+
+/// Makes blows land and hurt.
+fn ct_arm(mut gs: GameState) {
+    let sword = Item.from_template(get_item_template(CT_BASTARD_SWORD))
+    sword.to_hit = 60
+    sword.to_damage = 40
+    gs.player.inventory[EQUIP_WIELD] = sword
+    gs.player.stats_current[A_STR] = 118
+    calc_player_bonuses(mut gs)
+}
+
+fn ct_wall(mut gs: GameState, y: i32, x: i32) {
+    let t = Tile.of_feature(TILE_GRANITE_WALL)
+    t.permanent_light = true
+    gs.dungeon.set_tile(Coord.new(y, x), t)
+}
+
+fn ct_said(gs: GameState, msg: str) -> bool {
+    for i in 0..gs.messages.len() { if gs.messages[i] == msg { return true } }
+    false
+}
+
+/// Every live monster is marked on exactly its own tile, and no tile marks a missing one.
+fn ct_markers_agree(gs: GameState) -> bool {
+    let marked: u64 = 0
+    for i in 0..gs.dungeon.tiles.len() { if gs.dungeon.tiles[i].creature_id > PLAYER_CREATURE_INDEX { marked += 1 } }
+    let alive: u64 = 0
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        if !gs.monsters[i].alive { continue }
+        alive += 1
+        if gs.dungeon.get_tile(gs.monsters[i].pos).creature_id.to_u64() != i { return false }
+    }
+    marked == alive
+}
+
+fn ct_turns(mut gs: GameState, turns: i32) {
+    for _ in 0..turns {
+        gs.turn += 1
+        update_monsters(mut gs)
+    }
+}
+
+// ----------------------------------------------------------------- bonuses
+
+test "message log keeps the newest 64" {
+    let gs = ct_game(1)
+    for i in 0..70 { add_message(mut gs, "m $i") }
+    assert gs.messages.len() == MESSAGE_HISTORY_MAX
+    assert gs.messages[0] == "m 6"
+    assert gs.messages[63] == "m 69"
+}
+
+test "bonuses come from stats and worn items and are idempotent" {
+    let gs = ct_game(2)
+    let hp = gs.player.max_hp
+    assert hp > 0
+    assert gs.player.hp == hp
+    let bare_hit = gs.player.to_hit
+    let bare_ac = gs.player.ac
+    let sword = Item.from_template(get_item_template(CT_BASTARD_SWORD))
+    sword.to_hit = 5
+    sword.to_damage = 7
+    gs.player.inventory[EQUIP_WIELD] = sword
+    let mail = Item.empty()
+    mail.tval = TV_SOFT_ARMOR
+    mail.count = 1
+    mail.ac = 12
+    mail.to_ac = 3
+    mail.flags = ITF_SPEED | 1
+    mail.p1 = 1
+    gs.player.inventory[EQUIP_BODY] = mail
+    calc_player_bonuses(mut gs)
+    calc_player_bonuses(mut gs)
+    assert gs.player.to_hit == bare_hit + 5
+    assert gs.player.to_damage >= 7
+    assert gs.player.ac == bare_ac + 12
+    assert gs.player.magical_ac >= 3
+    assert gs.player.stats_used[A_STR] == 17
+    assert gs.player.status.speed == -1
+    // Unidentified plusses stay hidden.
+    assert gs.player.display_to_hit == bare_hit
+    gs.player.inventory[EQUIP_WIELD] = Item.empty()
+    gs.player.inventory[EQUIP_BODY] = Item.empty()
+    calc_player_bonuses(mut gs)
+    assert gs.player.to_hit == bare_hit
+    assert gs.player.stats_used[A_STR] == 16
+    assert gs.player.status.speed == 0
+    assert gs.player.max_hp == hp
+    assert gs.player.hp == hp
+}
+
+test "constitution changes keep the share of hit points" {
+    let gs = ct_game(3)
+    gain_experience(mut gs, 5000)
+    gs.player.hp = gs.player.max_hp / 2
+    let old = gs.player.max_hp
+    gs.player.stats_current[A_CON] = 118
+    calc_player_bonuses(mut gs)
+    assert gs.player.max_hp == old + 4 * gs.player.level.to_i32()
+    let diff = gs.player.hp * 2 - gs.player.max_hp
+    assert diff >= -3 && diff <= 3
+}
+
+// -------------------------------------------------------------- experience
+
+test "experience raises levels with messages and hit points" {
+    let gs = ct_game(4)
+    let hp = gs.player.max_hp
+    gain_experience(mut gs, 0)
+    assert gs.player.level == 1
+    let need = cb_exp_to_leave(gs.player, 1)
+    gain_experience(mut gs, need - 1)
+    assert gs.player.level == 1
+    gain_experience(mut gs, 1)
+    assert gs.player.level == 2
+    assert gs.player.max_hp > hp
+    assert ct_said(gs, "Welcome to level 2.")
+    assert gs.player.max_exp == gs.player.exp
+}
+
+test "level stops at 40 and experience is capped" {
+    let gs = ct_game(5)
+    for _ in 0..60 { gain_experience(mut gs, 2000000000) }
+    assert gs.player.level.to_u64() <= PLAYER_MAX_LEVEL
+    assert gs.player.level >= 38
+    assert gs.player.exp <= PLAYER_MAX_EXP
+    // A low factor makes 40 reachable below the cap.
+    for i in 0..PLAYER_MAX_LEVEL { gs.player.base_exp_levels[i] = (i + 1).to_u32() }
+    for _ in 0..60 { gain_experience(mut gs, 100000) }
+    assert gs.player.level == 40
+}
+
+test "losing experience lowers the level and regaining it restores hit points" {
+    let gs = ct_game(6)
+    gain_experience(mut gs, 2000)
+    let level = gs.player.level
+    let hp = gs.player.max_hp
+    let exp = gs.player.exp
+    assert level > 5
+    lose_experience(mut gs, exp)
+    assert gs.player.level == 1
+    assert gs.player.exp == 0
+    assert gs.player.max_exp == exp
+    for _ in 0..2000 { if gs.player.level < level { gain_experience(mut gs, 1) } }
+    assert gs.player.level == level
+    assert gs.player.max_hp == hp
+}
+
+test "casters gain mana once they know a spell" {
+    let gs = ct_game(7)
+    gs.player.class_id = 1
+    calc_player_bonuses(mut gs)
+    assert gs.player.max_mana == 0
+    gs.player.spells_learnt = 1
+    calc_player_bonuses(mut gs)
+    assert gs.player.max_mana == 2
+    assert gs.player.mana == 2
+    gain_experience(mut gs, 100)
+    assert gs.player.max_mana > 2
+}
+
+// --------------------------------------------------------- spawn and place
+
+test "spawning fills slots from 2, marks the tile and reuses the dead" {
+    let gs = ct_game(8)
+    let a = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(5, 5), true)
+    let b = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(5, 7), false)
+    assert a == 2 && b == 3
+    let m = gs.monsters[2]
+    assert m.alive && m.hp >= 3 && m.hp <= 21 && m.hp == m.max_hp
+    assert m.speed == 1 && m.sleep_count > 0
+    assert gs.monsters[3].sleep_count == 0
+    assert ct_markers_agree(gs)
+    assert spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(5, 5), false) == 0
+    assert spawn_monster_at(mut gs, CT_KOBOLD, gs.player.pos, false) == 0
+    assert spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(-1, 5), false) == 0
+    assert spawn_monster_at(mut gs, 279, Coord.new(6, 5), false) == 0
+    remove_monster(mut gs, a)
+    assert ct_markers_agree(gs)
+    assert spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(6, 6), false) == 2
+}
+
+test "spawning and placing stop when the level is full" {
+    let gs = ct_game(9)
+    let monsters: u64 = 0
+    let items: u64 = 0
+    let gold = make_gold_item(mut gs.rng, 1)
+    for y in 1i32..19 {
+        for x in 20i32..60 {
+            if spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(y, x), true) != 0 { monsters += 1 }
+            if place_item_at(mut gs, gold, Coord.new(y, x)) != 0 { items += 1 }
+        }
+    }
+    assert monsters == MON_TOTAL_ALLOCATIONS - MON_MIN_INDEX_ID
+    assert items == LEVEL_MAX_OBJECTS - MIN_TREASURE_LIST_ID
+}
+
+test "placed items are found through the tile" {
+    let gs = ct_game(10)
+    let at = Coord.new(5, 5)
+    let gold = make_gold_item(mut gs.rng, 1)
+    assert place_item_at(mut gs, gold, at) == 1
+    assert gs.dungeon.get_tile(at).treasure_id == 1
+    assert gs.items[1].tval == gold.tval
+    assert place_item_at(mut gs, gold, at) == 0
+    assert place_item_at(mut gs, Item.empty(), Coord.new(5, 6)) == 0
+    remove_item_at(mut gs, at)
+    assert gs.dungeon.get_tile(at).treasure_id == 0
+    assert place_item_at(mut gs, gold, Coord.new(5, 6)) == 1
+}
+
+// ------------------------------------------------------------ player attack
+
+test "attacking damages and wakes a Kobold" {
+    let gs = ct_game(11)
+    ct_arm(mut gs)
+    let k = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(10, 11), true)
+    gs.monsters[2].hp = 30000
+    gs.monsters[2].max_hp = 30000
+    for _ in 0..5 { assert !player_attack_monster(mut gs, k) }
+    assert gs.monsters[2].hp < 30000
+    assert gs.monsters[2].sleep_count == 0
+    assert gs.monsters[2].alive
+    assert ct_said(gs, "You hit the Kobold.")
+}
+
+test "killing Kobolds awards experience, clears the tile and levels up" {
+    let gs = ct_game(12)
+    ct_arm(mut gs)
+    let at = Coord.new(10, 11)
+    let kills: i32 = 0
+    for _ in 0..40 {
+        if gs.player.level > 1 { break }
+        let before = gs.player.exp
+        let k = spawn_monster_at(mut gs, CT_KOBOLD, at, true)
+        assert k == 2
+        let dead = false
+        for _ in 0..50 { if !dead { dead = player_attack_monster(mut gs, k) } }
+        assert dead
+        kills += 1
+        assert !gs.monsters[2].alive
+        assert gs.dungeon.get_tile(at).creature_id == 0
+        if gs.player.level == 1 { assert gs.player.exp == before + 5 }
+    }
+    assert kills >= 2
+    assert gs.player.level == 2
+    assert ct_said(gs, "You have slain the Kobold.")
+    assert ct_said(gs, "Welcome to level 2.")
+    assert !gs.total_winner
+}
+
+test "experience remainders add up" {
+    let gs = ct_game(13)
+    gs.player.level = 10
+    // Kobold: 5 * 1 / 10 is half a point.
+    let tmpl = get_creature(CT_KOBOLD)
+    cb_gain_kill_exp(mut gs, tmpl)
+    assert gs.player.exp == 0
+    cb_gain_kill_exp(mut gs, tmpl)
+    assert gs.player.exp == 1
+}
+
+test "creatures that carry treasure drop it nearby on open floor" {
+    let gs = ct_game(14)
+    ct_wall(mut gs, 9, 20)
+    let at = Coord.new(10, 20)
+    cb_drop_treasure(mut gs, CM_CARRY_OBJ | CM_CARRY_GOLD | CM_4D2_OBJ, at)
+    let found: i32 = 0
+    for y in 0..gs.dungeon.height {
+        for x in 0..gs.dungeon.width {
+            let c = Coord.new(y, x)
+            let slot = gs.dungeon.get_tile(c).treasure_id.to_u64()
+            if slot == 0 { continue }
+            found += 1
+            assert !gs.items[slot].is_empty()
+            assert gs.dungeon.get_tile(c).is_open()
+            assert y >= 8 && y <= 12 && x >= 18 && x <= 22
+        }
+    }
+    assert found >= 4 && found <= 8
+    let empty = ct_game(14)
+    cb_drop_treasure(mut empty, CM_4D2_OBJ, at)
+    assert empty.items.len() <= 1 || empty.items[1].is_empty()
+}
+
+test "a frightened player cannot attack" {
+    let gs = ct_game(15)
+    ct_arm(mut gs)
+    let k = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(10, 11), true)
+    let hp = gs.monsters[2].hp
+    gs.player.status.afraid = 5
+    assert !player_attack_monster(mut gs, k)
+    assert gs.monsters[2].hp == hp
+    assert ct_said(gs, "You are too afraid!")
+    assert !player_attack_monster(mut gs, 0)
+    assert !player_attack_monster(mut gs, 99)
+}
+
+test "killing the Balrog wins the game" {
+    let gs = ct_game(16)
+    ct_arm(mut gs)
+    let b = spawn_monster_at(mut gs, BALROG_CREATURE_ID, Coord.new(10, 11), false)
+    assert gs.monsters[2].hp == 3000
+    gs.monsters[2].hp = 1
+    let dead = false
+    for _ in 0..200 { if !dead { dead = player_attack_monster(mut gs, b) } }
+    assert dead
+    assert gs.total_winner
+    assert gs.screen == .Victory
+    assert ct_said(gs, "*** CONGRATULATIONS *** You have defeated the Balrog!")
+    assert !gs.is_dead
+}
+
+// ----------------------------------------------------------- monster attack
+
+test "a Kobold hurts and finally kills the player" {
+    let gs = ct_game(17)
+    let k = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(10, 11), false)
+    gs.player.hp = 20
+    let hurt = false
+    for _ in 0..500 {
+        if gs.is_dead { break }
+        monster_attack_player(mut gs, k)
+        if !gs.is_dead && gs.player.hp < 20 { hurt = true }
+    }
+    assert hurt
+    assert gs.is_dead
+    assert gs.player.hp <= 0
+    assert gs.screen == .Death
+    assert gs.died_from == "Kobold"
+    assert !gs.total_winner
+    // Nothing more happens to the dead.
+    let hp = gs.player.hp
+    monster_attack_player(mut gs, k)
+    assert gs.player.hp == hp
+}
+
+test "exactly 0 hit points is death, and invulnerability prevents it" {
+    let gs = ct_game(18)
+    gs.player.hp = 5
+    gs.player.status.invulnerability = 1
+    assert !damage_player(mut gs, 100, "a test")
+    assert gs.player.hp == 5
+    gs.player.status.invulnerability = 0
+    assert !damage_player(mut gs, 4, "a test")
+    assert damage_player(mut gs, 1, "a test")
+    assert gs.player.hp == 0
+    assert gs.died_from == "a test"
+}
+
+test "armour lowers damage and makes hits rarer" {
+    let bare = ct_game(19)
+    let clad = ct_game(19)
+    clad.player.ac = 60
+    let a = spawn_monster_at(mut bare, CT_KOBOLD, Coord.new(10, 11), false)
+    let b = spawn_monster_at(mut clad, CT_KOBOLD, Coord.new(10, 11), false)
+    bare.player.hp = 30000
+    clad.player.hp = 30000
+    for _ in 0..300 {
+        monster_attack_player(mut bare, a)
+        monster_attack_player(mut clad, b)
+    }
+    assert bare.player.hp < clad.player.hp
+    assert clad.player.hp < 30000
+}
+
+test "attack effects apply their status" {
+    let gs = ct_game(20)
+    let k = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(10, 11), false)
+    gs.player.hp = 30000
+    gs.player.saving_throw = -200
+    for _ in 0..30 {
+        let _ = cb_attack_effect(mut gs, k, 3, 1, "x", 5)
+        let _ = cb_attack_effect(mut gs, k, 4, 1, "x", 5)
+        let _ = cb_attack_effect(mut gs, k, 10, 1, "x", 5)
+        let _ = cb_attack_effect(mut gs, k, 14, 1, "x", 5)
+    }
+    let _ = cb_attack_effect(mut gs, k, 11, 1, "x", 5)
+    assert gs.player.status.confused > 0
+    assert gs.player.status.afraid > 0
+    assert gs.player.status.blind > 0
+    assert gs.player.status.poisoned > 0
+    assert gs.player.status.paralysis > 0
+    gs.player.status.paralysis = 0
+    gs.player.status.free_action = true
+    let _ = cb_attack_effect(mut gs, k, 11, 1, "x", 5)
+    assert gs.player.status.paralysis == 0
+}
+
+test "strength drain lowers the stat unless sustained" {
+    let gs = ct_game(21)
+    let k = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(10, 11), false)
+    gs.player.hp = 30000
+    gs.player.status.sustain_str = true
+    for _ in 0..20 { let _ = cb_attack_effect(mut gs, k, 2, 0, "x", 5) }
+    assert gs.player.stats_current[A_STR] == 16
+    gs.player.status.sustain_str = false
+    for _ in 0..20 { let _ = cb_attack_effect(mut gs, k, 2, 0, "x", 5) }
+    assert gs.player.stats_current[A_STR] < 16
+    assert gs.player.stats_used[A_STR] == gs.player.stats_current[A_STR]
+}
+
+test "thieves take gold and may vanish" {
+    let gs = ct_game(22)
+    let k = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(10, 11), false)
+    gs.player.gold = 1000
+    gs.player.stats_used[A_DEX] = 3
+    let fled = false
+    for _ in 0..40 { if cb_attack_effect(mut gs, k, 12, 0, "x", 5) { fled = true } }
+    assert fled
+    assert gs.player.gold < 1000 && gs.player.gold >= 0
+    assert gs.monsters[2].alive
+    assert ct_markers_agree(gs)
+}
+
+test "a stolen pack item closes the gap" {
+    let gs = ct_game(23)
+    for i in 0u64..3 {
+        gs.player.inventory[i] = Item.from_template(get_item_template(CT_BASTARD_SWORD + i.to_u16()))
+        gs.player.pack_weight += gs.player.inventory[i].weight.to_i32()
+    }
+    gs.player.pack_count = 3
+    let last = gs.player.inventory[2].sval
+    cb_destroy_pack_item(mut gs, 1)
+    assert gs.player.pack_count == 2
+    assert gs.player.inventory[1].sval == last
+    assert gs.player.inventory[2].is_empty()
+    assert gs.player.pack_weight == gs.player.inventory[0].weight.to_i32() + gs.player.inventory[1].weight.to_i32()
+}
+
+test "resistance cuts elemental damage to a third" {
+    let gs = ct_game(24)
+    gs.player.hp = 1000
+    let _ = damage_player_element(mut gs, .Fire, 90, "x")
+    assert gs.player.hp == 910
+    gs.player.status.resistant_to_fire = true
+    let _ = damage_player_element(mut gs, .Fire, 90, "x")
+    assert gs.player.hp == 880
+    gs.player.status.heat_resistance = 5
+    let _ = damage_player_element(mut gs, .Fire, 90, "x")
+    assert gs.player.hp == 870
+}
+
+// ---------------------------------------------------------------------- ai
+
+test "an awake Kobold closes in and attacks" {
+    let gs = ct_game(25)
+    let _ = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(10, 18), false)
+    let start = gs.monsters[2].distance
+    ct_turns(mut gs, 3)
+    assert gs.monsters[2].distance < start
+    assert gs.monsters[2].lit
+    assert ct_markers_agree(gs)
+    gs.player.hp = 30000
+    ct_turns(mut gs, 60)
+    assert gs.player.hp < 30000
+    assert gs.monsters[2].pos != gs.player.pos
+    assert gs.dungeon.get_tile(gs.player.pos).creature_id == PLAYER_CREATURE_INDEX
+}
+
+test "monsters walk round walls and never into them" {
+    let gs = ct_game(26)
+    // A wall between the two with a gap one row up.
+    for y in 1i32..21 { if y != 9 { ct_wall(mut gs, y, 14) } }
+    gs.player.hp = 30000
+    let _ = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(9, 18), false)
+    for _ in 0..200 {
+        ct_turns(mut gs, 1)
+        let pos = gs.monsters[2].pos
+        assert gs.dungeon.get_tile(pos).is_open()
+        assert ct_markers_agree(gs)
+    }
+    assert gs.monsters[2].pos.x < 14
+    assert gs.player.hp < 30000
+}
+
+test "a sealed wall keeps monsters out" {
+    let gs = ct_game(27)
+    for y in 1i32..21 { ct_wall(mut gs, y, 14) }
+    let hp = gs.player.hp
+    let _ = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(10, 18), false)
+    for _ in 0..200 {
+        ct_turns(mut gs, 1)
+        assert gs.monsters[2].pos.x > 14
+        assert !gs.monsters[2].lit
+    }
+    assert gs.player.hp == hp
+}
+
+test "door openers open closed doors, others do not" {
+    for id in [CT_KOBOLD, 8u16] {
+        let gs = ct_game(28)
+        for y in 1i32..21 { ct_wall(mut gs, y, 14) }
+        let door = Coord.new(10, 14)
+        gs.dungeon.set_tile(door, Tile.of_feature(TILE_BLOCKED_FLOOR))
+        let slot = place_item_at(mut gs, Item.from_template(get_item_template(CT_CLOSED_DOOR)), door)
+        assert slot == 1
+        gs.player.hp = 30000
+        let _ = spawn_monster_at(mut gs, id, Coord.new(10, 15), false)
+        ct_turns(mut gs, 60)
+        if id == CT_KOBOLD {
+            assert gs.items[1].tval == TV_OPEN_DOOR
+            assert gs.dungeon.get_tile(door).is_open()
+            assert gs.player.hp < 30000
+        } else {
+            assert gs.items[1].tval == TV_CLOSED_DOOR
+            assert gs.monsters[2].pos == Coord.new(10, 15)
+        }
+    }
+}
+
+test "sleepers stay put until they notice the player" {
+    let gs = ct_game(29)
+    let _ = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(10, 14), true)
+    gs.monsters[2].sleep_count = 30000
+    gs.player.stealth = 40
+    ct_turns(mut gs, 5)
+    assert gs.monsters[2].pos == Coord.new(10, 14)
+    gs.player.stealth = 0
+    gs.player.hp = 30000
+    gs.monsters[2].sleep_count = 40
+    ct_turns(mut gs, 200)
+    assert gs.monsters[2].sleep_count == 0
+    assert gs.monsters[2].pos != Coord.new(10, 14)
+}
+
+test "speed decides how often a monster moves" {
+    let gs = ct_game(30)
+    assert ai_moves_this_turn(gs, 1) == 1
+    assert ai_moves_this_turn(gs, 3) == 3
+    let moves: i32 = 0
+    for t in 0i32..30 {
+        gs.turn = t
+        moves += ai_moves_this_turn(gs, -1)
+    }
+    assert moves == 10
+}
+
+test "a spell caster at range uses its spells with a message" {
+    let gs = ct_game(31)
+    gs.player.hp = 30000
+    gs.player.saving_throw = -200
+    // Rooted, so all the damage comes from afar.
+    let k = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(10, 16), false)
+    let tmpl = CreatureTemplate { spells: CS_LGHT_WND | 1, movement: CM_ONLY_MAGIC, ..get_creature(CT_KOBOLD) }
+    assert ai_cast_spell(mut gs, k, tmpl)
+    assert gs.player.hp < 30000
+    assert ct_said(gs, "The Kobold casts a spell.")
+    for spell in [CS_BLIND, CS_CONFUSE, CS_FEAR, CS_SLOW_PER, CS_HOLD_PER] { ai_execute_spell(mut gs, k, tmpl, spell) }
+    assert gs.player.status.blind > 0
+    assert gs.player.status.confused > 0
+    assert gs.player.status.afraid > 0
+    assert gs.player.status.slow > 0
+    assert gs.player.status.speed == 1
+    assert gs.player.status.paralysis > 0
+    // A wall stops spells.
+    for y in 1i32..21 { ct_wall(mut gs, y, 13) }
+    assert !ai_cast_spell(mut gs, k, tmpl)
+}
+
+test "breath, mana drain, summons and teleports" {
+    let gs = ct_game(32)
+    gs.player.hp = 1000
+    let k = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(10, 16), false)
+    let tmpl = get_creature(CT_KOBOLD)
+    gs.monsters[2].hp = 90
+    ai_execute_spell(mut gs, k, tmpl, CS_BR_FIRE)
+    assert gs.player.hp == 970
+    gs.player.mana = 1
+    ai_execute_spell(mut gs, k, tmpl, CS_DRAIN_MANA)
+    assert gs.player.mana == 0
+    assert gs.monsters[2].hp == 96
+    ai_execute_spell(mut gs, k, tmpl, CS_SUMMON_MON)
+    ai_execute_spell(mut gs, k, tmpl, CS_SUMMON_UND)
+    assert gs.monsters.len() == 5
+    assert (get_creature(gs.monsters[4].creature_id).defenses & CD_UNDEAD) != 0
+    ai_execute_spell(mut gs, k, tmpl, CS_TEL_LONG)
+    ai_execute_spell(mut gs, k, tmpl, CS_TEL_TO)
+    assert ct_markers_agree(gs)
+    assert gs.dungeon.get_tile(gs.player.pos).creature_id == PLAYER_CREATURE_INDEX
+}
+
+test "monsters stop after the player's death or victory" {
+    let gs = ct_game(33)
+    let _ = spawn_monster_at(mut gs, CT_KOBOLD, Coord.new(10, 14), false)
+    gs.is_dead = true
+    ct_turns(mut gs, 5)
+    assert gs.monsters[2].pos == Coord.new(10, 14)
+    gs.is_dead = false
+    gs.total_winner = true
+    gs.screen = .Victory
+    ct_turns(mut gs, 5)
+    assert gs.monsters[2].pos == Coord.new(10, 14)
+}
+
+test "a crowd of every creature keeps the level consistent" {
+    for seed in 0u64..4 {
+        let gs = ct_game(100 + seed)
+        gs.dungeon.level = 20
+        for y in 2i32..20 { if y % 4 != 0 { ct_wall(mut gs, y, 24) } }
+        for n in 0i32..70 {
+            let id = ((seed * 70 + n.to_u64()) % MON_MAX_CREATURES).to_u16()
+            let _ = spawn_monster_at(mut gs, id, Coord.new(2 + n % 14, 12 + n % 11), false)
+        }
+        for _ in 0..60 {
+            gs.player.hp = 1000000
+            ct_turns(mut gs, 1)
+            assert ct_markers_agree(gs)
+            assert gs.dungeon.get_tile(gs.player.pos).creature_id == PLAYER_CREATURE_INDEX
+        }
+        assert !gs.is_dead
+    }
+}

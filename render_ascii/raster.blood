@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Rasterizes an `AsciiFrame` with the glyphs in `font.blood`.
+
+namespace umoria_ascii
+
+/// RGBA8, row-major, `out_w * out_h * 4` bytes. The grid is stretched to fill the buffer with
+/// nearest-neighbour sampling; glyphs stay sharp when `out_w` is a multiple of `cols * 8` and
+/// `out_h` of `rows * 8` (640x384 suits 80x24).
+pub fn render_ascii_to_rgba(frame: AsciiFrame, out_w: u32, out_h: u32) -> Vec<u8> {
+    let w = out_w.to_u64()
+    let h = out_h.to_u64()
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0u8)
+    let grid_w = frame.cols.to_u64() * 8
+    let grid_h = frame.rows.to_u64() * 8
+    let i: u64 = 0
+    for py in 0u64..h {
+        let gy = if grid_h > 0 { py * grid_h / h } else { 0 }
+        for px in 0u64..w {
+            out[i + 3] = 255
+            if grid_w > 0 && grid_h > 0 {
+                let gx = px * grid_w / w
+                let c = frame.cell((gx / 8).to_u32(), (gy / 8).to_u32())
+                let bits = glyph(c.ch)
+                let on = ((bits >> ((gy % 8) * 8 + gx % 8)) & 1) != 0
+                out[i] = if on { c.fg_r } else { c.bg_r }
+                out[i + 1] = if on { c.fg_g } else { c.bg_g }
+                out[i + 2] = if on { c.fg_b } else { c.bg_b }
+            }
+            i = i + 4
+        }
+    }
+    out
+}

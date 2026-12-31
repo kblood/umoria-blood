@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The first-person HUD: compass, minimap, messages, status bar and the hands.
+
+namespace umoria_3d
+
+const INK: u32 = 0xE8DCC0
+const INK_DIM: u32 = 0xA08C6C
+const GOLD: u32 = 0xF0C050
+const BLOOD_RED: u32 = 0xD8382C
+const KEY_HINT: str = "[F1:ASCII F2:2D F3:3D | WASD/QE]"
+
+/// Height of the status bar, always enough for four lines of text.
+priv fn hud_height(cv: Canvas) -> i32 { std.num.clamp<i32>(cv.h * 14 / 100, 70, 96) }
+
+priv fn draw_hud(mut cv: Canvas, gs: umoria_core.GameState, atlas: Atlas3D, view_h: i32) {
+    draw_messages(mut cv, gs)
+    draw_compass(mut cv, gs)
+    draw_minimap(mut cv, gs)
+    draw_here(mut cv, gs, view_h)
+    draw_status_bar(mut cv, gs, atlas, view_h)
+}
+
+/// A line cut to fit `width` pixels, ending in `~` when it was cut.
+priv fn fit_text(s: str, width: i32) -> str {
+    let room = std.num.max(width / GLYPH_W, 1).to_u64()
+    if s.len() <= room { return s.clone() }
+    let cut = s[0..s.floor_char_boundary(room - 1)].clone()
+    cut.push("~")
+    cut
+}
+
+/// The last two messages, newest last and brightest.
+priv fn draw_messages(mut cv: Canvas, gs: umoria_core.GameState) {
+    let n = gs.messages.len()
+    if n == 0 { return }
+    let first = if n > 2 { n - 2 } else { 0 }
+    let width = cv.w - minimap_width(cv) - 28
+    let longest: i32 = 0
+    for i in first..n { longest = std.num.max(longest, text_width(gs.messages[i], 1)) }
+    let lines = (n - first).to_i32()
+    fill_rect(mut cv, 8, 8, std.num.min(longest + 12, width), lines * 15 + 6, 0x08070A, 150)
+    let y: i32 = 11
+    for i in first..n {
+        draw_text(mut cv, 14, y, fit_text(gs.messages[i], width - 12), if i + 1 == n { INK } else { INK_DIM }, 1)
+        y += 15
+    }
+}
+
+/// Names what the player is standing on.
+priv fn draw_here(mut cv: Canvas, gs: umoria_core.GameState, view_h: i32) {
+    if gs.player.status.blind > 0 {
+        draw_centered(mut cv, cv.w / 2, view_h / 2, "You are blind.", INK, 1)
+        return
+    }
+    let t = gs.dungeon.get_tile(gs.player.pos)
+    let id = t.treasure_id.to_u64()
+    if id == 0 || id >= gs.items.len() { return }
+    let tv = gs.items[id].tval
+    if tv == umoria_core.TV_NOTHING || tv == umoria_core.TV_INVIS_TRAP || tv == umoria_core.TV_SECRET_DOOR { return }
+    let label = if tv == umoria_core.TV_UP_STAIR { "Stairs up  <" }
+        else if tv == umoria_core.TV_DOWN_STAIR { "Stairs down  >" }
+        else if tv == umoria_core.TV_OPEN_DOOR { "An open doorway" }
+        else { item_label(gs.items[id]) }
+    let w = text_width(label, 1) + 20
+    fill_rect(mut cv, cv.w / 2 - w / 2, view_h - 26, w, 19, 0x08070A, 170)
+    draw_centered(mut cv, cv.w / 2, view_h - 23, label, GOLD, 1)
+}
+
+// -------------------------------------------------------------------- compass
+
+const COMPASS_H: i32 = 50
+
+/// A tilted compass ring: the direction ahead is at the far side of the ellipse.
+priv fn draw_compass(mut cv: Canvas, gs: umoria_core.GameState) {
+    let w = minimap_width(cv)
+    let x = cv.w - w - 8
+    fill_rect(mut cv, x, 8, w, COMPASS_H, 0x08070A, 160)
+    frame_rect(mut cv, x, 8, w, COMPASS_H, 0x7A5C34)
+    let cx = x + w / 2
+    let cy: i32 = 8 + COMPASS_H / 2
+    let rx = std.f32.min(w.to_f32() * 0.5 - 18.0, 58.0)
+    let ry: f32 = 15.0
+    for i in 0..96 {
+        let a = i.to_f32() * std.f32.TAU / 96.0
+        fill_rect(mut cv, cx + (std.f32.sin(a) * rx).to_i32(), cy - (std.f32.cos(a) * ry).to_i32(), 1, 1, 0x6A563C, 256)
+    }
+    let facing = compass_index(gs.player.facing)
+    // Near letters last, so they cover the far ones.
+    for step in 1..8i32 {
+        let turn = if step % 2 == 1 { (step + 1) / 2 } else { 8 - step / 2 }
+        let i = (facing + turn) % 8
+        let a = turn.to_f32() * std.f32.PI / 4.0
+        let near = 0.5 - 0.5 * std.f32.cos(a)
+        let c = if i == 0 { 0xE0604Cu32 } else { scale_rgb(0xD8C8A0, 120 + (near * 90.0).to_u32()) }
+        let label = COMPASS[i.to_u64()]
+        let lx = cx + (std.f32.sin(a) * rx).to_i32() - text_width(label, 1) / 2
+        let ly = cy - (std.f32.cos(a) * ry).to_i32() - GLYPH_H / 2
+        // The ordinals are ticks, which keeps the ring readable.
+        if i % 2 == 0 { draw_text(mut cv, lx, ly, label, c, 1) }
+        else { fill_rect(mut cv, cx + (std.f32.sin(a) * rx).to_i32() - 1, cy - (std.f32.cos(a) * ry).to_i32() - 1, 3, 3, c, 256) }
+    }
+    let ahead = COMPASS[facing.to_u64()]
+    let big = text_width(ahead, 2)
+    fill_rect(mut cv, cx - big / 2 - 4, 10, big + 8, 27, 0x08070A, 200)
+    draw_centered(mut cv, cx, 11, ahead, if facing == 0 { 0xFF7058 } else { GOLD }, 2)
+}
+
+// -------------------------------------------------------------------- minimap
+
+priv fn minimap_width(cv: Canvas) -> i32 { std.num.clamp<i32>(cv.w * 18 / 100, 74, 180) }
+
+/// The map colour of a tile, or .None when the player has not seen it.
+priv fn map_color(gs: umoria_core.GameState, t: umoria_core.Tile) -> Option<u32> {
+    if !is_known(t) { return .None }
+    let tv = tile_tval(gs, t)
+    if tv == umoria_core.TV_UP_STAIR || tv == umoria_core.TV_DOWN_STAIR { return .Some(0x7CE0F0) }
+    if tv == umoria_core.TV_STORE_DOOR { return .Some(0xF0A040) }
+    if tv == umoria_core.TV_OPEN_DOOR || tv == umoria_core.TV_CLOSED_DOOR { return .Some(0xC07830) }
+    if tv == umoria_core.TV_RUBBLE { return .Some(0x8C8478) }
+    if tv == umoria_core.TV_VIS_TRAP { return .Some(0xE050C0) }
+    let f = t.feature_id
+    if f == umoria_core.TILE_MAGMA_WALL { return .Some(0xA04C28) }
+    if f == umoria_core.TILE_QUARTZ_WALL { return .Some(0xA8C8D4) }
+    if f == umoria_core.TILE_NULL_WALL || f > umoria_core.MAX_CAVE_FLOOR || tv == umoria_core.TV_SECRET_DOOR {
+        return .Some(0x8A8070)
+    }
+    if tv != umoria_core.TV_NOTHING && tv <= umoria_core.TV_MAX_PICK_UP { return .Some(0xF0D850) }
+    .Some(0x3E352C)
+}
+
+/// Draws the known map into a box, `scale` pixels per tile, centred on `(cx, cy)` in tiles.
+priv fn draw_map(mut cv: Canvas, gs: umoria_core.GameState, x: i32, y: i32, w: i32, h: i32, scale: i32,
+                 cx: i32, cy: i32) {
+    let across = w / scale
+    let down = h / scale
+    let x0 = cx - across / 2
+    let y0 = cy - down / 2
+    for ty in 0..down {
+        for tx in 0..across {
+            let c = umoria_core.Coord { y: y0 + ty, x: x0 + tx }
+            if !gs.dungeon.in_bounds(c) { continue }
+            if map_color(gs, gs.dungeon.get_tile(c)) is .Some(color) {
+                fill_rect(mut cv, x + tx * scale, y + ty * scale, scale, scale, color, 226)
+            }
+        }
+    }
+    for n in umoria_core.MON_MIN_INDEX_ID..gs.monsters.len() {
+        let m = gs.monsters[n]
+        let tx = m.pos.x - x0
+        let ty = m.pos.y - y0
+        if m.alive && m.lit && tx >= 0 && ty >= 0 && tx < across && ty < down {
+            fill_rect(mut cv, x + tx * scale, y + ty * scale, scale, scale, 0xFF3828, 256)
+        }
+    }
+    let px = x + (gs.player.pos.x - x0) * scale + scale / 2
+    let py = y + (gs.player.pos.y - y0) * scale + scale / 2
+    if px >= x && py >= y && px < x + across * scale && py < y + down * scale {
+        draw_arrow(mut cv, px, py, facing_vector(gs.player.facing))
+    }
+}
+
+/// A small arrow head pointing along `d`.
+priv fn draw_arrow(mut cv: Canvas, cx: i32, cy: i32, d: (f32, f32)) {
+    for oy in -6i32..=6 {
+        for ox in -6i32..=6 {
+            let fx = ox.to_f32()
+            let fy = oy.to_f32()
+            let along = fx * d.0 + fy * d.1
+            let across = std.f32.abs(fy * d.0 - fx * d.1)
+            if along < -3.5 || along > 5.5 || across > (5.5 - along) * 0.45 { continue }
+            let rim = along < -2.5 || across > (5.5 - along) * 0.45 - 1.0
+            fill_rect(mut cv, cx + ox, cy + oy, 1, 1, if rim { 0x3A2410 } else { 0xFFF4C0 }, 256)
+        }
+    }
+}
+
+priv fn draw_minimap(mut cv: Canvas, gs: umoria_core.GameState) {
+    let w = minimap_width(cv)
+    let x = cv.w - w - 8
+    let h = w * 7 / 10
+    let y = 8 + COMPASS_H + 4
+    fill_rect(mut cv, x, y, w, h, 0x08070A, 150)
+    let scale = if w >= 150 { 4 } else { 3 }
+    draw_map(mut cv, gs, x + 2, y + 2, w - 4, h - 4, scale, gs.player.pos.x, gs.player.pos.y)
+    frame_rect(mut cv, x, y, w, h, 0x7A5C34)
+}
+
+// ----------------------------------------------------------------- status bar
+
+/// Active afflictions and boons, worst first.
+priv fn status_words(gs: umoria_core.GameState) -> Vec<(str, u32)> {
+    let s = gs.player.status
+    let out: Vec<(str, u32)> = []
+    // UMoria's PLAYER_FOOD_WEAK and PLAYER_FOOD_ALERT.
+    if s.food < 1000 { out.push(("Weak", BLOOD_RED)) } else if s.food < 2000 { out.push(("Hungry", 0xF0A030)) }
+    if s.paralysis > 0 { out.push(("Paralysed", BLOOD_RED)) }
+    if s.blind > 0 { out.push(("Blind", BLOOD_RED)) }
+    if s.poisoned > 0 { out.push(("Poisoned", 0x80D040)) }
+    if s.confused > 0 { out.push(("Confused", 0xE080E0)) }
+    if s.afraid > 0 { out.push(("Afraid", 0xF0D050)) }
+    if s.speed > 0 { out.push(("Slow", 0xF0A030)) } else if s.speed < 0 { out.push(("Fast", 0x70E0A0)) }
+    if s.blessed > 0 { out.push(("Blessed", 0x90C8FF)) }
+    if s.heroism > 0 || s.super_heroism > 0 { out.push(("Heroic", 0x90C8FF)) }
+    if s.protect_evil > 0 || s.invulnerability > 0 { out.push(("Warded", 0x90C8FF)) }
+    if s.rest != 0 { out.push(("Resting", INK_DIM)) }
+    out
+}
+
+priv fn depth_label(level: i32) -> str {
+    if level == 0 { return "Town level" }
+    let feet = level * 50
+    "$feet ft (L$level)"
+}
+
+priv fn draw_status_bar(mut cv: Canvas, gs: umoria_core.GameState, atlas: Atlas3D, y: i32) {
+    let p = gs.player
+    let h = cv.h - y
+    // Dark stone with a bronze lip.
+    for i in 0..h { fill_rect(mut cv, 0, y + i, cv.w, 1, scale_rgb(0x2A241E, (300 - i * 150 / h).to_u32()), 256) }
+    fill_rect(mut cv, 0, y, cv.w, 1, 0xA87C40, 256)
+    fill_rect(mut cv, 0, y + 1, cv.w, 2, 0x4A3420, 256)
+    let line: i32 = 16
+    let top = y + (h - line * 4) / 2 + 1
+    let x: i32 = 8
+    // Portrait, in the red when badly hurt.
+    if cv.w >= 420 {
+        let size = h - 14
+        fill_rect(mut cv, x, y + 7, size, size, 0x14100E, 256)
+        blit_cell(mut cv, atlas.entities, E_HERO, x + 2, y + 9, size - 4, .Keep, 256)
+        if p.hp * 4 < p.max_hp { fill_rect(mut cv, x, y + 7, size, size, 0xC01010, 90) }
+        frame_rect(mut cv, x, y + 7, size, size, 0x8A6838)
+        x += size + 8
+    }
+    let gauge = std.num.clamp<i32>(cv.w * 21 / 100, 112, 210)
+    let hp_color = if p.hp * 4 < p.max_hp { 0xFF4030u32 } else { 0xC83028u32 }
+    draw_gauge(mut cv, x, top, gauge, "HP", p.hp, p.max_hp, hp_color)
+    draw_gauge(mut cv, x, top + line, gauge, "MP", p.mana, p.max_mana, 0x3468D8)
+    draw_gauge(mut cv, x, top + line * 2, gauge, "Food", p.status.food.to_i32(), 10000, 0x9A7C30)
+    draw_status_line(mut cv, gs, x, top + line * 3)
+    x += gauge + 12
+    let ac = p.display_ac
+    let col1 = ["Lev  ${p.level}", "AC   $ac", "Gold ${p.gold}"]
+    let col2 = [depth_label(gs.dungeon.level), "Exp ${p.exp}", "Facing ${COMPASS[compass_index(p.facing).to_u64()]}"]
+    for i in 0..3u64 { draw_text(mut cv, x, top + i.to_i32() * line + 1, col1[i], if i == 2 { GOLD } else { INK }, 1) }
+    x += 104
+    if x + 116 <= cv.w {
+        for i in 0..3u64 { draw_text(mut cv, x, top + i.to_i32() * line + 1, col2[i], INK, 1) }
+        x += 124
+    }
+    // What the hands hold, as in Dungeon Master.
+    let box_size = line * 3 - 2
+    let slots = [umoria_core.EQUIP_WIELD, umoria_core.EQUIP_ARM, umoria_core.EQUIP_LIGHT, umoria_core.EQUIP_BODY]
+    let bx = cv.w - 8 - (box_size + 5) * 4
+    if bx >= x {
+        for slot in slots {
+            fill_rect(mut cv, bx, top, box_size, box_size, 0x14100E, 256)
+            if slot < p.inventory.len() && !p.inventory[slot].is_empty() {
+                let it = p.inventory[slot]
+                blit_cell(mut cv, atlas.items, item_cell(it.tval, it.sval), bx + 3, top + 3, box_size - 6, .Keep, 256)
+            }
+            frame_rect(mut cv, bx, top, box_size, box_size, 0x6A5030)
+            bx += box_size + 5
+        }
+    }
+    draw_text(mut cv, cv.w - 8 - text_width(KEY_HINT, 1), top + line * 3 + 1, KEY_HINT, INK_DIM, 1)
+}
+
+/// Status words from `x` until they would meet the key hint.
+priv fn draw_status_line(mut cv: Canvas, gs: umoria_core.GameState, x: i32, y: i32) {
+    let limit = cv.w - 16 - text_width(KEY_HINT, 1)
+    let at = x
+    for word in status_words(gs) {
+        let w = text_width(word.0, 1)
+        if at + w > limit { return }
+        draw_text(mut cv, at, y + 1, word.0, word.1, 1)
+        at += w + GLYPH_W
+    }
+}
+
+// ---------------------------------------------------------------------- hands
+
+/// The wielded weapon at the lower right and the burning light at the lower left. They swing
+/// a little from turn to turn.
+priv fn draw_hands(mut cv: Canvas, gs: umoria_core.GameState, atlas: Atlas3D, view_h: i32) {
+    let p = gs.player
+    let sway = (hash2(gs.turn.to_u32(), 5) % 7).to_i32() - 3
+    let size = std.num.min(view_h * 46 / 100, cv.w * 30 / 100)
+    if umoria_core.EQUIP_WIELD < p.inventory.len() && !p.inventory[umoria_core.EQUIP_WIELD].is_empty() {
+        let it = p.inventory[umoria_core.EQUIP_WIELD]
+        let cell = item_cell(it.tval, it.sval)
+        // The sword is painted point down, the rest head up: both end up pointing ahead.
+        let turn = if cell == I_SWORD { Turn.MirrorY } else { Turn.MirrorX }
+        blit_clipped(mut cv, atlas.items, cell, cv.w - size * 118 / 100, view_h - size * 78 / 100 + sway, size, turn, 226, view_h)
+    }
+    if torch_strength(gs) > 0.5 && gs.dungeon.level > 0 || (is_night(gs.turn) && torch_strength(gs) > 0.5) {
+        let s = size * 82 / 100
+        let x = size * 12 / 100
+        let y = view_h - s * 84 / 100 - sway
+        draw_glow(mut cv, x + s * 62 / 100, y + s * 26 / 100, s * 70 / 100, view_h, torch_strength(gs))
+        blit_clipped(mut cv, atlas.items, I_TORCH, x, y, s, .Keep, 272, view_h)
+    }
+}
+
+/// `blit_cell` above the status bar, which is painted later and covers any overlap.
+priv fn blit_clipped(mut cv: Canvas, atlas: [u8], cell: u8, x: i32, y: i32, size: i32, turn: Turn, k: u32, bottom: i32) {
+    let full = cv.h
+    cv.h = std.num.min(bottom, full)
+    blit_cell(mut cv, atlas, cell, x, y, size, turn, k)
+    cv.h = full
+}
+
+/// Adds a warm halo that fades to nothing at `radius`.
+priv fn draw_glow(mut cv: Canvas, cx: i32, cy: i32, radius: i32, bottom: i32, strength: f32) {
+    if radius <= 0 { return }
+    let r2 = (radius * radius).to_f32()
+    for y in std.num.max(cy - radius, 0)..std.num.min(cy + radius, bottom) {
+        for x in std.num.max(cx - radius, 0)..std.num.min(cx + radius, cv.w) {
+            let dx = (x - cx).to_f32()
+            let dy = (y - cy).to_f32()
+            let k = 1.0 - (dx * dx + dy * dy) / r2
+            if k <= 0.0 { continue }
+            let a = k * k * strength * 256.0
+            let i = (y.to_u64() * cv.w.to_u64() + x.to_u64()) * 4
+            cv.px[i] = lit_channel(cv.px[i], 256, (a * 0.34).to_u32())
+            cv.px[i + 1] = lit_channel(cv.px[i + 1], 256, (a * 0.18).to_u32())
+            cv.px[i + 2] = lit_channel(cv.px[i + 2], 256, (a * 0.05).to_u32())
+        }
+    }
+}

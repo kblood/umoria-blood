@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" font-family="monospace" font-size="15" role="img" aria-label="Arkitekturdiagram">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#d4a24c"/></marker></defs>
+<rect width="900" height="470" rx="10" fill="#14110f"/>
+<g fill="#221c18" stroke="#6b5a45" stroke-width="1.5">
+<rect x="350" y="25" width="200" height="60" rx="6"/>
+<rect x="40" y="150" width="200" height="60" rx="6"/>
+<rect x="350" y="150" width="200" height="60" rx="6" stroke="#b33a2b" stroke-width="3"/>
+<rect x="40" y="375" width="200" height="60" rx="6"/>
+<rect x="100" y="270" width="200" height="60" rx="6"/>
+<rect x="350" y="270" width="200" height="60" rx="6"/>
+<rect x="600" y="270" width="200" height="60" rx="6"/>
+</g>
+<g fill="#f0d9a8" text-anchor="middle">
+<text x="450" y="50">app</text><text x="140" y="175">input</text><text x="450" y="175">core</text><text x="140" y="400">window_linux</text><text x="200" y="295">render_ascii</text><text x="450" y="295">render_2d</text><text x="700" y="295">render_3d</text>
+</g>
+<g fill="#a8998a" text-anchor="middle" font-size="12">
+<text x="450" y="70">hovedløkke, valg</text><text x="140" y="195">tast/mus → Action</text><text x="450" y="195">GameState, caps: []</text><text x="140" y="420">X11 / GLX</text><text x="200" y="315">terminal</text><text x="450" y="315">tiles → pixels</text><text x="700" y="315">3D → pixels</text>
+</g>
+<g stroke="#d4a24c" stroke-width="1.5" fill="none" marker-end="url(#a)">
+<path d="M240 180H348"/><path d="M200 270L390 212"/><path d="M450 270V212"/><path d="M700 270L510 212"/><path d="M240 405H325V198H348"/>
+<path d="M350 55H140V148"/><path d="M450 85V148"/>
+</g>
+<text x="450" y="452" fill="#a8998a" font-size="12" text-anchor="middle">Pil = "afhænger af". app afhænger også af alle renderers og window_linux.</text>
+</svg>

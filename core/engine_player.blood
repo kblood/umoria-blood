@@ -1,0 +1,1154 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood port of UMoria 5.7.15 player commands: moving, doors, traps, items and spells.
+// Copyright (c) 1981-86 Robert A. Koeneke
+// Copyright (c) 1987-94 James E. Wilson
+
+namespace umoria_core
+
+priv const EG_DIRS: [Dir; 8] = [.N, .NE, .E, .SE, .S, .SW, .W, .NW]
+priv const EG_RUN_MAX: i32 = 200
+priv const EG_REST_MAX: i32 = 500
+priv const EG_THROW_RANGE: i32 = 10
+/// Row per class of UMoria's `class_level_adj` disarm column.
+priv const EG_CLASS_DISARM: [i32; 6] = [2, 3, 3, 4, 3, 2]
+
+/// Handles an action on the `.Playing` screen.
+priv fn eg_play(mut gs: GameState, action: Action) -> EgResult {
+    let here = gs.player.pos
+    let facing = gs.player.facing
+    // Only real-time play gets here paralysed: the turn passes, but the player cannot use it.
+    if gs.player.status.paralysis > 0 && !eg_is_interface(action) { return .Turn }
+    match action {
+        .Move(dir) => if dir == .None { eg_show(mut gs, .DirPrompt(action)) } else { eg_walk(mut gs, dir, true) }
+        .Run(dir) => if dir == .None { eg_show(mut gs, .DirPrompt(action)) } else { eg_run(mut gs, dir) }
+        .StepForward => eg_walk(mut gs, facing, false)
+        .StepBack => eg_walk(mut gs, dir_opposite(facing), false)
+        .StrafeLeft => eg_walk(mut gs, dir_strafe_left(facing), false)
+        .StrafeRight => eg_walk(mut gs, dir_strafe_right(facing), false)
+        .TurnLeft => {
+            gs.player.facing = dir_turn_left(gs.player.facing)
+            .Free
+        }
+        .TurnRight => {
+            gs.player.facing = dir_turn_right(gs.player.facing)
+            .Free
+        }
+        .Stay => .Turn
+        .Rest => eg_rest(mut gs)
+        .Search => {
+            eg_search(mut gs)
+            .Turn
+        }
+        .ToggleSearchMode => {
+            gs.player.status.status = gs.player.status.status ^ CB_PY_SEARCH
+            let on = (gs.player.status.status & CB_PY_SEARCH) != 0
+            eg_say(mut gs, if on { "You start searching." } else { "You stop searching." })
+        }
+        .GoUpStairs => eg_take_stairs(mut gs, true)
+        .GoDownStairs => eg_take_stairs(mut gs, false)
+
+        .OpenDoor(dir) => match eg_find_dir(mut gs, action, dir, TV_CLOSED_DOOR, "You do not see anything you can open there.") {
+            .Some(d) => eg_open_door(mut gs, here.step(d))
+            .None => .Free
+        }
+        .CloseDoor(dir) => match eg_find_dir(mut gs, action, dir, TV_OPEN_DOOR, "You do not see anything you can close there.") {
+            .Some(d) => eg_close_door(mut gs, here.step(d))
+            .None => .Free
+        }
+        .SpikeDoor(dir) => match eg_find_dir(mut gs, action, dir, TV_CLOSED_DOOR, "There is no closed door to spike.") {
+            .Some(d) => eg_spike_door(mut gs, here.step(d))
+            .None => .Free
+        }
+        .Bash(dir) => match eg_find_dir(mut gs, action, dir, TV_CLOSED_DOOR, "You bash at empty space.") {
+            .Some(d) => eg_bash(mut gs, d)
+            .None => .Free
+        }
+        .Disarm(dir) => match eg_find_dir(mut gs, action, dir, TV_VIS_TRAP, "You do not see anything to disarm there.") {
+            .Some(d) => eg_disarm(mut gs, d)
+            .None => .Free
+        }
+        .Tunnel(dir) => {
+            // In first person "this wall" is the one ahead.
+            let ahead = dir == .None && (gs.controls == .Wasd3D || gs.render_mode == .FirstPerson3D)
+            let d = if ahead { gs.player.facing } else { dir }
+            if d == .None { return eg_show(mut gs, .DirPrompt(action)) }
+            eg_tunnel(mut gs, here.step(d))
+        }
+        .Look(_) => eg_look(mut gs)
+
+        .PickUp => eg_pick_up(mut gs)
+        .Drop(slot) => match slot {
+            .None => eg_ask_item(mut gs, action, 1, TV_MAX_PICK_UP, "You have nothing to drop.")
+            .Some(n) => eg_drop(mut gs, n.to_u64())
+        }
+        .Wear(slot) => match slot {
+            .None => eg_ask_item(mut gs, action, TV_MIN_WEAR, TV_MAX_WEAR, "You have nothing to wear or wield.")
+            .Some(n) => eg_wear(mut gs, n.to_u64())
+        }
+        .TakeOff(slot) => match slot {
+            // The equipment screen lists what can come off.
+            .None => if gs.player.equipment_count == 0 {
+                eg_say(mut gs, "You are not using any equipment.")
+            } else {
+                eg_show(mut gs, .Equipment)
+            }
+            .Some(n) => eg_take_off(mut gs, if n.to_u64() < EQUIP_WIELD { n.to_u64() + EQUIP_WIELD } else { n.to_u64() })
+        }
+        .SwapWeapon => eg_swap_weapon(mut gs)
+        .Eat(slot) => match slot {
+            .None => eg_ask_item(mut gs, action, TV_FOOD, TV_FOOD, "You are not carrying any food.")
+            .Some(n) => eg_consume(mut gs, action, n.to_u64())
+        }
+        .Quaff(slot) => match slot {
+            .None => eg_ask_item(mut gs, action, TV_POTION1, TV_POTION2, "You are not carrying any potions.")
+            .Some(n) => eg_consume(mut gs, action, n.to_u64())
+        }
+        .ReadScroll(slot) => match slot {
+            .None => eg_ask_item(mut gs, action, TV_SCROLL1, TV_SCROLL2, "You are not carrying any scrolls.")
+            .Some(n) => eg_consume(mut gs, action, n.to_u64())
+        }
+        .UseStaff(slot) => match slot {
+            .None => eg_ask_item(mut gs, action, TV_STAFF, TV_STAFF, "You are not carrying any staffs.")
+            .Some(n) => eg_consume(mut gs, action, n.to_u64())
+        }
+        .AimWand { slot, dir } => match slot {
+            .None => eg_ask_item(mut gs, action, TV_WAND, TV_WAND, "You are not carrying any wands.")
+            .Some(n) => {
+                if dir == .None && mg_holds(gs, n.to_u64(), TV_WAND, TV_WAND) {
+                    return eg_show(mut gs, .DirPrompt(action))
+                }
+                if aim_wand(mut gs, n.to_u64(), dir) { .Turn } else { .Free }
+            }
+        }
+        .Throw { slot, dir } => match slot {
+            .None => eg_ask_item(mut gs, action, 1, TV_MAX_PICK_UP, "You have nothing to throw.")
+            .Some(n) => {
+                if !eg_in_pack(gs, n.to_u64()) { return eg_say(mut gs, "You have no such item.") }
+                if dir == .None { return eg_show(mut gs, .DirPrompt(action)) }
+                eg_throw(mut gs, n.to_u64(), dir)
+            }
+        }
+        .Refuel => eg_refuel(mut gs)
+        .CastSpell { book, spell, dir } => eg_cast(mut gs, book, spell, dir)
+        .Pray { book, prayer, dir } => eg_cast(mut gs, book, prayer, dir)
+        .GainSpells => eg_gain_spell(mut gs)
+        .BrowseBook(slot) => match slot {
+            .None => eg_choose_book(mut gs, action)
+            .Some(n) => if eg_is_own_book(gs, n.to_u64()) {
+                eg_show(mut gs, .SpellList { book: n })
+            } else {
+                eg_say(mut gs, "You can't read that.")
+            }
+        }
+
+        // The number keys of the first-person controls use a pack item directly.
+        .Select(n) => if eg_in_pack(gs, n.to_u64()) { eg_play(mut gs, eg_use_action(gs, n.to_u64())) } else { .Ignored }
+        .ShowInventory => eg_show(mut gs, .Inventory)
+        .ShowEquipment => eg_show(mut gs, .Equipment)
+        .ShowCharacter => eg_show(mut gs, .CharacterSheet)
+        .ShowMap | .Locate => eg_show(mut gs, .Map)
+        .ShowHelp => eg_show(mut gs, .Help)
+        .ShowMessages => eg_show(mut gs, .Messages)
+        .ShowOptions => eg_show(mut gs, .Options)
+        .ShowRecall | .IdentifySymbol => eg_show(mut gs, .Recall)
+        .Quit => eg_show(mut gs, .QuitConfirm)
+        .Inscribe(_) => eg_say(mut gs, "You have nothing to write with.")
+        _ => .Ignored
+    }
+}
+
+// ----------------------------------------------------------------- helpers
+
+/// Actions that only open a screen or look about.
+priv fn eg_is_interface(action: Action) -> bool {
+    match action {
+        .ShowInventory | .ShowEquipment | .ShowCharacter | .ShowMap | .Locate | .ShowHelp | .ShowMessages => true
+        .ShowOptions | .ShowRecall | .IdentifySymbol | .Look(_) | .Confirm | .Cancel | .Quit => true
+        _ => false
+    }
+}
+
+/// A message that costs no game time.
+priv fn eg_say(mut gs: GameState, msg: str) -> EgResult {
+    add_message(mut gs, msg)
+    .Free
+}
+
+/// The `gs.items` slot of what lies at `c`, or 0.
+priv fn eg_item_at(gs: GameState, c: Coord) -> u64 {
+    let slot = gs.dungeon.get_tile(c).treasure_id.to_u64()
+    if slot < gs.items.len() { slot } else { 0 }
+}
+
+priv fn eg_tval_at(gs: GameState, c: Coord) -> u8 { gs.items[eg_item_at(gs, c)].tval }
+
+/// Something the player can notice at `c`: not a hidden trap or door.
+priv fn eg_visible_item(gs: GameState, c: Coord) -> bool {
+    let tval = eg_tval_at(gs, c)
+    tval != TV_NOTHING && tval != TV_INVIS_TRAP && tval != TV_SECRET_DOOR
+}
+
+priv fn eg_in_pack(gs: GameState, n: u64) -> bool { n < EQUIP_WIELD && !gs.player.inventory[n].is_empty() }
+
+/// UMoria's item names, `& Torch~`, with article and plural. Unknown magic is not named.
+priv fn eg_item_name(item: Item) -> str {
+    let kind = match item.tval {
+        TV_POTION1 | TV_POTION2 => "potion"
+        TV_SCROLL1 | TV_SCROLL2 => "scroll"
+        TV_WAND => "wand"
+        TV_STAFF => "staff"
+        TV_RING => "ring"
+        TV_AMULET => "amulet"
+        TV_FOOD => if item.name.starts_with("& ") { "" } else { "mushroom" }
+        _ => ""
+    }
+    let many = item.count > 1
+    if !kind.is_empty() {
+        let noun = if many { "${item.count} ${kind}s" } else if kind == "amulet" { "an amulet" } else { "a $kind" }
+        return if item.identified { "$noun of ${item.name}" } else { "$noun of unknown magic" }
+    }
+    let article = item.name.starts_with("& ")
+    let name = if article { item.name[2..item.name.len()].clone() } else { item.name.clone() }
+    name = name.replace("ch~", if many { "ches" } else { "ch" }).replace("~", if many { "s" } else { "" })
+    if many { return "${item.count} $name" }
+    if !article { return name }
+    let vowel = name.starts_with("A") || name.starts_with("E") || name.starts_with("I") || name.starts_with("O") || name.starts_with("U")
+        || name.starts_with("a") || name.starts_with("e") || name.starts_with("i") || name.starts_with("o") || name.starts_with("u")
+    if vowel { "an $name" } else { "a $name" }
+}
+
+priv fn eg_letter(slot: u64) -> str {
+    let s = ""
+    s.push_byte('a' + (slot % 26).to_u8())
+    s
+}
+
+/// Puts the slot chosen at a prompt into the waiting action.
+priv fn eg_with_slot(action: Action, n: u8) -> Action {
+    let slot: Option<u8> = .Some(n)
+    match action {
+        .Drop(_) => .Drop(slot)
+        .Wear(_) => .Wear(slot)
+        .TakeOff(_) => .TakeOff(slot)
+        .Eat(_) => .Eat(slot)
+        .Quaff(_) => .Quaff(slot)
+        .ReadScroll(_) => .ReadScroll(slot)
+        .Inscribe(_) => .Inscribe(slot)
+        .UseStaff(_) => .UseStaff(slot)
+        .BrowseBook(_) => .BrowseBook(slot)
+        .AimWand { dir, .. } => .AimWand { slot, dir }
+        .Throw { dir, .. } => .Throw { slot, dir }
+        .Sell { store_id, .. } => .Sell { store_id, slot }
+        .CastSpell { spell, dir, .. } => .CastSpell { book: slot, spell, dir }
+        .Pray { prayer, dir, .. } => .Pray { book: slot, prayer, dir }
+        _ => action
+    }
+}
+
+/// The obvious thing to do with a pack item.
+priv fn eg_use_action(gs: GameState, n: u64) -> Action {
+    if !eg_in_pack(gs, n) { return .NoOp }
+    let slot: Option<u8> = .Some(n.to_u8())
+    let tval = gs.player.inventory[n].tval
+    if tval >= TV_MIN_WEAR && tval <= TV_MAX_WEAR { return .Wear(slot) }
+    match tval {
+        TV_FOOD => .Eat(slot)
+        TV_POTION1 | TV_POTION2 => .Quaff(slot)
+        TV_SCROLL1 | TV_SCROLL2 => .ReadScroll(slot)
+        TV_STAFF => .UseStaff(slot)
+        TV_WAND => .AimWand { slot, dir: .None }
+        TV_MAGIC_BOOK | TV_PRAYER_BOOK => .BrowseBook(slot)
+        TV_FLASK => .Throw { slot, dir: .None }
+        _ => .Drop(slot)
+    }
+}
+
+/// Opens the item prompt if the pack holds a `tval` in `lo..=hi`.
+priv fn eg_ask_item(mut gs: GameState, action: Action, lo: u8, hi: u8, nothing: str) -> EgResult {
+    for i in 0..EQUIP_WIELD {
+        let tval = gs.player.inventory[i].tval
+        if tval >= lo && tval <= hi { return eg_show(mut gs, .ItemPrompt(action)) }
+    }
+    eg_say(mut gs, nothing)
+}
+
+/// The direction for an action aimed at a `want` fixture. Without one from the player it is the
+/// fixture ahead, or else the only one around; if there are several, it asks.
+priv fn eg_find_dir(mut gs: GameState, action: Action, dir: Dir, want: u8, nothing: str) -> Option<Dir> {
+    if dir == .Wait && want != TV_VIS_TRAP {
+        add_message(mut gs, nothing)
+        return .None
+    }
+    if dir != .None {
+        if dir != .Wait { gs.player.facing = dir }
+        return .Some(dir)
+    }
+    if eg_tval_at(gs, gs.player.pos.step(gs.player.facing)) == want { return .Some(gs.player.facing) }
+    let found: Dir = .None
+    let count: i32 = 0
+    for d in EG_DIRS {
+        if eg_tval_at(gs, gs.player.pos.step(d)) != want { continue }
+        found = d
+        count += 1
+    }
+    if count == 1 {
+        gs.player.facing = found
+        return .Some(found)
+    }
+    if count == 0 { add_message(mut gs, nothing) } else { gs.screen = .DirPrompt(action) }
+    .None
+}
+
+// ---------------------------------------------------------------- movement
+
+/// One step, or whatever is in the way: a blow, an opened door or a store. Only a compass move
+/// (`turn`) changes the facing; steps relative to it do not.
+priv fn eg_walk(mut gs: GameState, dir: Dir, turn: bool) -> EgResult {
+    if dir == .None || dir == .Wait { return .Turn }
+    if turn { gs.player.facing = dir }
+    gs.player.prev_dir = dir
+    let d = dir
+    let stumbling = gs.player.status.confused > 0 && gs.rng.random_number(4) > 1
+    if stumbling { d = EG_DIRS[gs.rng.rand_int(8)] }
+
+    let to = gs.player.pos.step(d)
+    let monster = mg_monster_at(gs, to)
+    if monster != 0 {
+        let _ = player_attack_monster(mut gs, monster.to_u16())
+        return .Turn
+    }
+    let tval = eg_tval_at(gs, to)
+    if tval == TV_CLOSED_DOOR { return eg_open_door(mut gs, to) }
+    if tval == TV_STORE_DOOR {
+        disturb_player(mut gs)
+        let store_id = gs.items[eg_item_at(gs, to)].p1.to_u8()
+        return eg_open_store(mut gs, store_id)
+    }
+    if !gs.dungeon.get_tile(to).is_open() {
+        disturb_player(mut gs)
+        add_message(mut gs, if tval == TV_RUBBLE { "There is rubble in your way." } else { "There is a wall in your way." })
+        return if stumbling { .Turn } else { .Free }
+    }
+
+    eg_put_player(mut gs, to)
+    let fos = gs.player.fos.to_i32()
+    if fos <= 1 || gs.rng.random_number(fos) == 1 { eg_search(mut gs) }
+    eg_arrive(mut gs)
+}
+
+priv fn eg_put_player(mut gs: GameState, to: Coord) {
+    if gs.dungeon.get_tile(gs.player.pos).creature_id == PLAYER_CREATURE_INDEX {
+        mg_set_occupant(mut gs.dungeon, gs.player.pos, 0)
+    }
+    gs.player.pos = to
+    mg_set_occupant(mut gs.dungeon, to, PLAYER_CREATURE_INDEX)
+}
+
+/// What the floor does to a player who just stepped on it.
+priv fn eg_arrive(mut gs: GameState) -> EgResult {
+    let pos = gs.player.pos
+    let slot = eg_item_at(gs, pos)
+    let tval = gs.items[slot].tval
+    if tval == TV_GOLD {
+        let value = gs.items[slot].cost
+        let name = gs.items[slot].name.clone()
+        gs.player.gold = if gs.player.gold > std.i32.MAX - value { std.i32.MAX } else { gs.player.gold + value }
+        remove_item_at(mut gs, pos)
+        add_message(mut gs, "You have found $value gold pieces worth of $name.")
+    } else if tval == TV_INVIS_TRAP || tval == TV_VIS_TRAP {
+        return eg_spring_trap(mut gs)
+    } else if tval != TV_NOTHING && tval < TV_MAX_PICK_UP {
+        disturb_player(mut gs)
+        let name = eg_item_name(gs.items[slot])
+        add_message(mut gs, "You see $name here.")
+    }
+    .Turn
+}
+
+/// Runs until something is worth stopping for, following corridors around their bends.
+priv fn eg_run(mut gs: GameState, dir: Dir) -> EgResult {
+    let level = gs.dungeon.level
+    let d = dir
+    let in_corridor = false
+    let left_open = false
+    let right_open = false
+    gs.player.running = 1
+    for n in 0..EG_RUN_MAX {
+        let from = gs.player.pos
+        let result = eg_walk(mut gs, d, true)
+        if n == 0 && result != .Turn {
+            gs.player.running = 0
+            return result
+        }
+        if result == .Arrived { eg_end_turn(mut gs, false, false) }
+        if result != .Turn { break }
+        let moved = gs.player.pos == from.step(d)
+        eg_end_turn(mut gs, false, true)
+        if !moved || gs.player.running == 0 || gs.is_dead || gs.dungeon.level != level { break }
+        if gs.player.status.confused > 0 || eg_threatened(gs, 5) { break }
+
+        let left = gs.dungeon.get_tile(gs.player.pos.step(dir_strafe_left(d))).is_open()
+        let right = gs.dungeon.get_tile(gs.player.pos.step(dir_strafe_right(d))).is_open()
+        if n == 0 {
+            in_corridor = !left && !right
+            left_open = left
+            right_open = right
+        }
+        if in_corridor {
+            match eg_corridor_dir(gs, d) {
+                .Some(next) => { d = next }
+                .None => { break }
+            }
+        } else if left != left_open || right != right_open || eg_run_blocked(gs, d) {
+            break
+        }
+    }
+    gs.player.running = 0
+    .Done
+}
+
+/// Something to look at on this tile or in the three tiles ahead, or a wall ahead.
+priv fn eg_run_blocked(gs: GameState, d: Dir) -> bool {
+    let pos = gs.player.pos
+    eg_visible_item(gs, pos) || eg_visible_item(gs, pos.step(d))
+        || eg_visible_item(gs, pos.step(dir_turn_left(d))) || eg_visible_item(gs, pos.step(dir_turn_right(d)))
+        || !gs.dungeon.get_tile(pos.step(d)).is_open()
+}
+
+/// The one way on, or none at a dead end, a junction or anything worth a look.
+priv fn eg_corridor_dir(gs: GameState, d: Dir) -> Option<Dir> {
+    let pos = gs.player.pos
+    if eg_visible_item(gs, pos) { return .None }
+    let ways: Vec<Dir> = []
+    for w in [dir_strafe_left(d), dir_turn_left(d), d, dir_turn_right(d), dir_strafe_right(d)] {
+        if eg_visible_item(gs, pos.step(w)) { return .None }
+        if gs.dungeon.get_tile(pos.step(w)).is_open() { ways.push(w) }
+    }
+    if ways.len() == 1 { return .Some(ways[0]) }
+    // A bend can be cut diagonally or taken squarely: take it squarely.
+    if ways.len() == 2 && ways[1] == dir_turn_right(ways[0]) {
+        let delta = dir_delta(ways[0])
+        return .Some(if delta.y == 0 || delta.x == 0 { ways[0] } else { ways[1] })
+    }
+    .None
+}
+
+/// An awake monster in view within `range`.
+priv fn eg_threatened(gs: GameState, range: i32) -> bool {
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        let m = gs.monsters[i]
+        if m.alive && m.lit && m.sleep_count == 0 && m.distance.to_i32() <= range { return true }
+    }
+    false
+}
+
+/// Rests until healed or disturbed; a single turn when there is nothing to heal or a monster
+/// is watching.
+priv fn eg_rest(mut gs: GameState) -> EgResult {
+    let level = gs.dungeon.level
+    for _ in 0..EG_REST_MAX {
+        gs.player.status.rest = 1
+        eg_end_turn(mut gs, true, true)
+        if gs.player.status.rest == 0 || gs.is_dead || gs.dungeon.level != level { break }
+        let ailing = gs.player.status.blind > 0 || gs.player.status.confused > 0 || gs.player.status.afraid > 0
+        let whole = gs.player.hp >= gs.player.max_hp && gs.player.mana >= gs.player.max_mana && !ailing
+        if whole || eg_threatened(gs, 255) { break }
+    }
+    gs.player.status.rest = 0
+    .Done
+}
+
+priv fn eg_take_stairs(mut gs: GameState, up: bool) -> EgResult {
+    let tval = eg_tval_at(gs, gs.player.pos)
+    let level = gs.dungeon.level
+    if up {
+        if tval != TV_UP_STAIR { return eg_say(mut gs, "I see no up staircase here.") }
+        enter_level(mut gs, level - 1, false)
+        add_message(mut gs, "You enter a maze of up staircases.")
+    } else {
+        if tval != TV_DOWN_STAIR { return eg_say(mut gs, "I see no down staircase here.") }
+        enter_level(mut gs, level + 1, true)
+        add_message(mut gs, "You enter a maze of down staircases.")
+    }
+    .Arrived
+}
+
+/// Describes the nearest things in view.
+priv fn eg_look(mut gs: GameState) -> EgResult {
+    let seen: i32 = 0
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        if !gs.monsters[i].alive || !gs.monsters[i].lit { continue }
+        let name = get_creature(gs.monsters[i].creature_id).name
+        let state = if gs.monsters[i].sleep_count > 0 { ", asleep" } else { "" }
+        add_message(mut gs, "You see the $name$state.")
+        seen += 1
+        if seen == 5 { break }
+    }
+    if seen == 0 { add_message(mut gs, "You see no monsters.") }
+    .Free
+}
+
+// --------------------------------------------------------- searching, traps
+
+/// One look at the surrounding tiles for hidden traps and doors.
+priv fn eg_search(mut gs: GameState) {
+    let chance = gs.player.search_chance.to_i32()
+    if gs.player.status.confused > 0 || gs.player.status.blind > 0 { chance = chance / 10 }
+    for d in EG_DIRS {
+        let c = gs.player.pos.step(d)
+        let slot = eg_item_at(gs, c)
+        let tval = gs.items[slot].tval
+        if tval != TV_INVIS_TRAP && tval != TV_SECRET_DOOR { continue }
+        if gs.rng.random_number(100) >= chance { continue }
+        eg_reveal(mut gs, c, slot)
+        let name = gs.items[slot].name.clone()
+        disturb_player(mut gs)
+        add_message(mut gs, if tval == TV_SECRET_DOOR { "You have found a secret door." } else { "You have found $name." })
+    }
+}
+
+/// Makes a hidden trap or door visible.
+priv fn eg_reveal(mut gs: GameState, c: Coord, slot: u64) {
+    if gs.items[slot].tval == TV_INVIS_TRAP { gs.items[slot].tval = TV_VIS_TRAP }
+    if gs.items[slot].tval == TV_SECRET_DOOR {
+        let door = Item.from_template(get_item_template(EG_CLOSED_DOOR))
+        door.p1 = gs.items[slot].p1
+        gs.items[slot] = door
+    }
+    let i = gs.dungeon.tile_idx(c)
+    gs.dungeon.tiles[i].field_mark = true
+}
+
+/// UMoria's `playerStepsOnTrap`, for the trap under the player. `sval` is the kind of trap.
+priv fn eg_spring_trap(mut gs: GameState) -> EgResult {
+    let pos = gs.player.pos
+    let slot = eg_item_at(gs, pos)
+    disturb_player(mut gs)
+    eg_reveal(mut gs, pos, slot)
+    let kind = gs.items[slot].sval
+    let name = gs.items[slot].name.clone()
+    let damage = gs.rng.dice_roll(gs.items[slot].damage)
+    match kind {
+        1 | 3 => {
+            add_message(mut gs, "You fell into a pit!")
+            if gs.player.status.free_fall { add_message(mut gs, "You gently float down.") }
+            else { let _ = damage_player(mut gs, damage, name) }
+        }
+        2 => { let _ = eg_missile_trap(mut gs, damage, "An arrow", name) }
+        4 => {
+            add_message(mut gs, "You fell through a trap door!")
+            if gs.player.status.free_fall { add_message(mut gs, "You gently float down.") }
+            else if damage_player(mut gs, damage, name) { return .Turn }
+            let below = gs.dungeon.level + 1
+            eg_enter(mut gs, below, TV_NOTHING)
+            return .Arrived
+        }
+        5 => {
+            add_message(mut gs, "A strange white mist surrounds you!")
+            if gs.player.status.free_action { add_message(mut gs, "You are unaffected.") }
+            else if gs.player.status.paralysis <= 0 {
+                add_message(mut gs, "You fall asleep.")
+                gs.player.status.paralysis = (gs.rng.random_number(10) + 4).to_i16()
+            }
+        }
+        6 => {
+            remove_item_at(mut gs, pos)
+            let found = random_item_for_level(mut gs.rng, gs.dungeon.level)
+            let _ = place_item_at(mut gs, found, pos)
+            add_message(mut gs, "Hmmm, there was something under this rock.")
+        }
+        7 => if eg_missile_trap(mut gs, damage, "A small dart", name) { mg_lose_stat(mut gs, A_STR) }
+        8 => {
+            add_message(mut gs, "You hit a teleport trap!")
+            gs.teleport_player = true
+        }
+        9 => {
+            remove_item_at(mut gs, pos)
+            add_message(mut gs, "You are hit by falling rock.")
+            let _ = damage_player(mut gs, damage, "a falling rock")
+        }
+        10 => {
+            add_message(mut gs, "A strange red gas surrounds you.")
+            let _ = damage_player_element(mut gs, .Acid, damage, "corrosion gas")
+        }
+        11 => {
+            remove_item_at(mut gs, pos)
+            add_message(mut gs, "Something appears around you!")
+            for _ in 0..(2 + gs.rng.random_number(3)) {
+                let c = pos.step(EG_DIRS[gs.rng.rand_int(8)])
+                if !gs.dungeon.get_tile(c).is_open() { continue }
+                let creature = random_creature_for_level(mut gs.rng, gs.dungeon.level)
+                let _ = spawn_monster_at(mut gs, creature, c, false)
+            }
+        }
+        12 => {
+            add_message(mut gs, "You are enveloped in flames!")
+            let _ = damage_player_element(mut gs, .Fire, damage, "a fire trap")
+        }
+        13 => {
+            add_message(mut gs, "You are splashed with acid!")
+            let _ = damage_player_element(mut gs, .Acid, damage, "an acid trap")
+        }
+        14 => {
+            add_message(mut gs, "A pungent green gas surrounds you!")
+            let _ = damage_player_element(mut gs, .PoisonGas, damage, "a poison gas trap")
+        }
+        15 => {
+            add_message(mut gs, "A black gas surrounds you!")
+            gs.player.status.blind = cb_add_turns(gs.player.status.blind, gs.rng.random_number(50) + 50)
+        }
+        16 => {
+            add_message(mut gs, "A gas of scintillating colors surrounds you!")
+            gs.player.status.confused = cb_add_turns(gs.player.status.confused, gs.rng.random_number(15) + 15)
+        }
+        17 => if eg_missile_trap(mut gs, damage, "A small dart", name) {
+            if gs.player.status.free_action { add_message(mut gs, "You are unaffected.") }
+            else { gs.player.status.slow = cb_add_turns(gs.player.status.slow, gs.rng.random_number(20) + 10) }
+        }
+        18 => if eg_missile_trap(mut gs, damage, "A small dart", name) { mg_lose_stat(mut gs, A_CON) }
+        // A glyph of warding only stops monsters.
+        _ => {}
+    }
+    .Turn
+}
+
+/// True when the missile hits and the player survives it.
+priv fn eg_missile_trap(mut gs: GameState, damage: i32, what: str, source: str) -> bool {
+    if !cb_test_hit(mut gs.rng, 125, gs.player.ac.to_i32() + gs.player.magical_ac.to_i32()) {
+        add_message(mut gs, "$what barely misses you.")
+        return false
+    }
+    add_message(mut gs, "$what hits you.")
+    !damage_player(mut gs, damage, source)
+}
+
+priv fn eg_dex_disarm_adj(v: u8) -> i32 {
+    if v < 4 { -8 } else if v == 4 { -6 } else if v == 5 { -4 } else if v == 6 { -2 } else if v == 7 { -1 }
+    else if v < 13 { 0 } else if v < 16 { 1 } else if v < 18 { 2 } else if v < 59 { 4 }
+    else if v < 94 { 5 } else if v < 117 { 6 } else { 8 }
+}
+
+/// The skill used on traps and locks.
+priv fn eg_disarm_skill(gs: GameState) -> i32 {
+    gs.player.disarm.to_i32() + 2 * eg_dex_disarm_adj(gs.player.stats_used[A_DEX])
+        + cb_wis_int_adj(gs.player.stats_used[A_INT])
+        + EG_CLASS_DISARM[gs.player.class_id.to_u64() % 6] * gs.player.level.to_i32() / 3
+}
+
+priv fn eg_disarm(mut gs: GameState, dir: Dir) -> EgResult {
+    let c = gs.player.pos.step(dir)
+    let slot = eg_item_at(gs, c)
+    if gs.items[slot].tval != TV_VIS_TRAP { return eg_say(mut gs, "You do not see anything to disarm there.") }
+    if c != gs.player.pos && mg_monster_at(gs, c) != 0 { return eg_say(mut gs, "Something is in your way!") }
+    let skill = eg_disarm_skill(gs)
+    if gs.player.status.blind > 0 { skill = skill / 10 }
+    if gs.player.status.confused > 0 { skill = skill / 10 }
+    if skill + 100 - gs.items[slot].level.to_i32() > gs.rng.random_number(100) {
+        let reward = gs.items[slot].p1
+        remove_item_at(mut gs, c)
+        add_message(mut gs, "You have disarmed the trap.")
+        gain_experience(mut gs, reward)
+        return .Turn
+    }
+    if skill > 5 && gs.rng.random_number(skill) > 5 {
+        add_message(mut gs, "You failed to disarm the trap.")
+        return .Turn
+    }
+    add_message(mut gs, "You set the trap off!")
+    if c != gs.player.pos { eg_put_player(mut gs, c) }
+    eg_spring_trap(mut gs)
+}
+
+// ------------------------------------------------------------------- doors
+
+/// Opens a closed door. A lock (`p1` above 0) has to be picked first, and a stuck door
+/// (below 0) has to be bashed.
+priv fn eg_open_door(mut gs: GameState, c: Coord) -> EgResult {
+    let slot = eg_item_at(gs, c)
+    if gs.items[slot].tval != TV_CLOSED_DOOR { return eg_say(mut gs, "You do not see anything you can open there.") }
+    if mg_monster_at(gs, c) != 0 { return eg_say(mut gs, "Something is in your way!") }
+    disturb_player(mut gs)
+    let lock = gs.items[slot].p1
+    if lock < 0 {
+        add_message(mut gs, "It appears to be stuck.")
+        return .Turn
+    }
+    if lock > 0 {
+        if gs.player.status.confused > 0 {
+            add_message(mut gs, "You are too confused to pick the lock.")
+            return .Turn
+        }
+        if eg_disarm_skill(gs) - lock <= gs.rng.random_number(100) {
+            add_message(mut gs, "The door is locked. You failed to pick the lock.")
+            return .Turn
+        }
+        add_message(mut gs, "You have picked the lock.")
+        gain_experience(mut gs, 1)
+    }
+    ai_swing_door(mut gs, c, slot, false)
+    .Turn
+}
+
+priv fn eg_close_door(mut gs: GameState, c: Coord) -> EgResult {
+    let slot = eg_item_at(gs, c)
+    if gs.items[slot].tval != TV_OPEN_DOOR { return eg_say(mut gs, "You do not see anything you can close there.") }
+    if gs.dungeon.get_tile(c).creature_id != 0 { return eg_say(mut gs, "Something is in your way!") }
+    if gs.items[slot].p1 != 0 { return eg_say(mut gs, "The door appears to be broken.") }
+    gs.items[slot] = Item.from_template(get_item_template(EG_CLOSED_DOOR))
+    let i = gs.dungeon.tile_idx(c)
+    gs.dungeon.tiles[i].feature_id = TILE_BLOCKED_FLOOR
+    .Turn
+}
+
+priv fn eg_spike_door(mut gs: GameState, c: Coord) -> EgResult {
+    let slot = eg_item_at(gs, c)
+    if gs.items[slot].tval != TV_CLOSED_DOOR { return eg_say(mut gs, "There is no closed door to spike.") }
+    for i in 0..EQUIP_WIELD {
+        if gs.player.inventory[i].tval != TV_SPIKE { continue }
+        mg_take(mut gs.player, i, 1)
+        let jam = gs.items[slot].p1
+        if jam > 0 { jam = -jam }
+        gs.items[slot].p1 = jam - 1 - 190 / (10 - jam)
+        add_message(mut gs, "You jam the door with a spike.")
+        return .Turn
+    }
+    eg_say(mut gs, "But you have no spikes.")
+}
+
+priv fn eg_bash(mut gs: GameState, dir: Dir) -> EgResult {
+    let c = gs.player.pos.step(dir)
+    let monster = mg_monster_at(gs, c)
+    if monster != 0 {
+        let _ = player_attack_monster(mut gs, monster.to_u16())
+        return .Turn
+    }
+    let slot = eg_item_at(gs, c)
+    if gs.items[slot].tval != TV_CLOSED_DOOR {
+        add_message(mut gs, "You bash it, but nothing interesting happens.")
+        return .Turn
+    }
+    add_message(mut gs, "You smash into the door!")
+    let chance = gs.player.stats_used[A_STR].to_i32() + gs.player.weight.to_i32() / 2
+    let lock = gs.items[slot].p1
+    let jam = if lock < 0 { -lock } else { lock }
+    if gs.rng.random_number(chance * (20 + jam)) < 10 * (chance - jam) {
+        ai_swing_door(mut gs, c, slot, false)
+        // Half of the doors that burst are broken for good.
+        gs.items[slot].p1 = gs.rng.random_number(2) - 1
+        add_message(mut gs, "The door crashes open!")
+        eg_put_player(mut gs, c)
+    } else if gs.rng.random_number(150) > gs.player.stats_used[A_DEX].to_i32() {
+        add_message(mut gs, "You are off-balance.")
+        gs.player.status.paralysis = (1 + gs.rng.random_number(2)).to_i16()
+    } else {
+        add_message(mut gs, "The door holds firm.")
+    }
+    .Turn
+}
+
+// --------------------------------------------------------------- tunneling
+
+/// UMoria's `playerDiggingAbility`: strength, and best of all a real digging tool.
+priv fn eg_digging(gs: GameState) -> i32 {
+    let strength = gs.player.stats_used[A_STR].to_i32()
+    let weight = gs.player.inventory[EQUIP_WIELD].weight.to_i32()
+    let skill = strength
+    if (gs.player.inventory[EQUIP_WIELD].flags & ITF_TUNNEL) != 0 {
+        skill += 25 + gs.player.inventory[EQUIP_WIELD].p1 * 50
+    } else {
+        skill += gs.player.inventory[EQUIP_WIELD].damage.max_roll()
+            + gs.player.inventory[EQUIP_WIELD].to_hit.to_i32() + gs.player.inventory[EQUIP_WIELD].to_damage.to_i32()
+        skill = skill / 2
+    }
+    if gs.player.weapon_is_heavy { skill += strength * 15 - weight }
+    if skill < 0 { 0 } else { skill }
+}
+
+priv fn eg_tunnel(mut gs: GameState, c: Coord) -> EgResult {
+    let monster = mg_monster_at(gs, c)
+    if monster != 0 {
+        let _ = player_attack_monster(mut gs, monster.to_u16())
+        return .Turn
+    }
+    let tval = eg_tval_at(gs, c)
+    let feature = gs.dungeon.get_tile(c).feature_id
+    let solid = feature >= MIN_CAVE_WALL || tval == TV_RUBBLE || tval == TV_SECRET_DOOR
+    if !solid {
+        return eg_say(mut gs, if tval == TV_CLOSED_DOOR { "You can't tunnel through a door." } else { "Tunnel through what?  Empty air?!?" })
+    }
+    if feature == TILE_BOUNDARY_WALL || !gs.dungeon.is_interior(c) {
+        return eg_say(mut gs, "This seems to be permanent rock.")
+    }
+    if gs.player.inventory[EQUIP_WIELD].is_empty() {
+        add_message(mut gs, "You dig with your hands, making no progress.")
+        return .Turn
+    }
+    let skill = eg_digging(gs)
+    if tval == TV_RUBBLE {
+        if skill > gs.rng.random_number(180) {
+            remove_item_at(mut gs, c)
+            add_message(mut gs, "You have removed the rubble.")
+            if gs.rng.random_number(10) == 1 {
+                let found = random_item_for_level(mut gs.rng, gs.dungeon.level)
+                if place_item_at(mut gs, found, c) != 0 { add_message(mut gs, "You have found something!") }
+            }
+        } else {
+            add_message(mut gs, "You dig in the rubble with little effect.")
+        }
+        return .Turn
+    }
+    if tval == TV_SECRET_DOOR {
+        add_message(mut gs, "You tunnel into the granite wall.")
+        eg_search(mut gs)
+        return .Turn
+    }
+    let (hardness, base, name) = match feature {
+        TILE_MAGMA_WALL => (600i32, 10i32, "magma intrusion")
+        TILE_QUARTZ_WALL => (400i32, 10i32, "quartz vein")
+        _ => (1200i32, 80i32, "granite wall")
+    }
+    if skill > gs.rng.random_number(hardness) + base {
+        let i = gs.dungeon.tile_idx(c)
+        gs.dungeon.tiles[i].feature_id = TILE_CORR_FLOOR
+        gs.dungeon.tiles[i].permanent_light = false
+        gs.dungeon.tiles[i].field_mark = false
+        add_message(mut gs, "You have finished the tunnel.")
+    } else {
+        add_message(mut gs, "You tunnel into the $name.")
+    }
+    .Turn
+}
+
+// ------------------------------------------------------------------- items
+
+priv fn eg_pick_up(mut gs: GameState) -> EgResult {
+    let pos = gs.player.pos
+    let slot = eg_item_at(gs, pos)
+    let tval = gs.items[slot].tval
+    if tval == TV_NOTHING || tval >= TV_MAX_PICK_UP { return eg_say(mut gs, "There is nothing here to pick up.") }
+    let item = mg_copy_item(gs.items[slot])
+    let into = mg_pack_slot(gs.player, item) ?? EQUIP_WIELD
+    if !mg_pack_add(mut gs.player, item) { return eg_say(mut gs, "You can't carry ${eg_item_name(item)}.") }
+    remove_item_at(mut gs, pos)
+    add_message(mut gs, "You have ${eg_item_name(gs.player.inventory[into])} (${eg_letter(into)}).")
+    .Turn
+}
+
+priv fn eg_is_cursed(item: Item) -> bool { item.cursed || (item.flags & ITF_CURSED) != 0 }
+
+/// Drops a whole stack, or takes off and drops something worn.
+priv fn eg_drop(mut gs: GameState, n: u64) -> EgResult {
+    if n >= gs.player.inventory.len() || gs.player.inventory[n].is_empty() {
+        return eg_say(mut gs, "You have no such item.")
+    }
+    if n >= EQUIP_WIELD && eg_is_cursed(gs.player.inventory[n]) {
+        return eg_say(mut gs, "Hmmm, it seems to be cursed.")
+    }
+    if eg_item_at(gs, gs.player.pos) != 0 { return eg_say(mut gs, "There is something there already.") }
+    let item = mg_copy_item(gs.player.inventory[n])
+    if place_item_at(mut gs, item, gs.player.pos) == 0 { return eg_say(mut gs, "There is no room for it here.") }
+    mg_take(mut gs.player, n, item.count)
+    add_message(mut gs, "You dropped ${eg_item_name(item)}.")
+    .Turn
+}
+
+/// Where a kind of item is worn.
+priv fn eg_equip_slot(tval: u8) -> Option<u64> {
+    if tval >= TV_SLING_AMMO && tval <= TV_SPIKE { return .Some(EQUIP_WIELD) }
+    match tval {
+        TV_BOW | TV_HAFTED | TV_POLEARM | TV_SWORD | TV_DIGGING => .Some(EQUIP_WIELD)
+        TV_LIGHT => .Some(EQUIP_LIGHT)
+        TV_BOOTS => .Some(EQUIP_FEET)
+        TV_GLOVES => .Some(EQUIP_HANDS)
+        TV_CLOAK => .Some(EQUIP_OUTER)
+        TV_HELM => .Some(EQUIP_HEAD)
+        TV_SHIELD => .Some(EQUIP_ARM)
+        TV_HARD_ARMOR | TV_SOFT_ARMOR => .Some(EQUIP_BODY)
+        TV_AMULET => .Some(EQUIP_NECK)
+        TV_RING => .Some(EQUIP_RIGHT)
+        _ => .None
+    }
+}
+
+priv fn eg_wear(mut gs: GameState, n: u64) -> EgResult {
+    if !eg_in_pack(gs, n) { return eg_say(mut gs, "You have no such item.") }
+    let tval = gs.player.inventory[n].tval
+    let slot = eg_equip_slot(tval) ?? 0
+    if slot == 0 { return eg_say(mut gs, "You can't wear or wield that.") }
+    // A second ring goes on the other hand.
+    if tval == TV_RING && !gs.player.inventory[EQUIP_RIGHT].is_empty() && gs.player.inventory[EQUIP_LEFT].is_empty() {
+        slot = EQUIP_LEFT
+    }
+    if !gs.player.inventory[slot].is_empty() && eg_is_cursed(gs.player.inventory[slot]) {
+        return eg_say(mut gs, "Hmmm, what you are already using seems to be cursed.")
+    }
+
+    let item = mg_copy_item(gs.player.inventory[n])
+    let old = mg_copy_item(gs.player.inventory[slot])
+    // Ammunition is wielded by the bundle, everything else one at a time.
+    if !(tval >= TV_SLING_AMMO && tval <= TV_SPIKE) { item.count = 1 }
+    mg_take(mut gs.player, n, item.count)
+    if !old.is_empty() && !mg_pack_add(mut gs.player, old) {
+        let _ = mg_pack_add(mut gs.player, item)
+        return eg_say(mut gs, "You will have to drop something first.")
+    }
+    gs.player.inventory[slot] = mg_copy_item(item)
+    let how = if slot == EQUIP_WIELD { "wielding" } else if slot == EQUIP_LIGHT { "using" } else { "wearing" }
+    add_message(mut gs, "You are $how ${eg_item_name(item)}.")
+    if eg_is_cursed(item) {
+        gs.player.inventory[slot].cursed = true
+        add_message(mut gs, "Oops! It feels deathly cold!")
+    }
+    .Turn
+}
+
+priv fn eg_take_off(mut gs: GameState, slot: u64) -> EgResult {
+    if slot >= gs.player.inventory.len() || gs.player.inventory[slot].is_empty() {
+        return eg_say(mut gs, "You are not wearing anything there.")
+    }
+    if eg_is_cursed(gs.player.inventory[slot]) { return eg_say(mut gs, "Hmmm, it seems to be cursed.") }
+    let item = mg_copy_item(gs.player.inventory[slot])
+    if !mg_pack_add(mut gs.player, item) { return eg_say(mut gs, "You have no room in your pack.") }
+    gs.player.inventory[slot] = Item.empty()
+    add_message(mut gs, "You were using ${eg_item_name(item)}.")
+    .Turn
+}
+
+priv fn eg_swap_weapon(mut gs: GameState) -> EgResult {
+    if gs.player.inventory[EQUIP_WIELD].is_empty() && gs.player.inventory[EQUIP_AUX].is_empty() {
+        return eg_say(mut gs, "But you are wielding no weapons.")
+    }
+    if eg_is_cursed(gs.player.inventory[EQUIP_WIELD]) {
+        return eg_say(mut gs, "Hmmm, the weapon you are wielding seems to be cursed.")
+    }
+    let spare = mg_copy_item(gs.player.inventory[EQUIP_AUX])
+    gs.player.inventory[EQUIP_AUX] = mg_copy_item(gs.player.inventory[EQUIP_WIELD])
+    let msg = if spare.is_empty() { "No primary weapon." } else { "You are wielding ${eg_item_name(spare)}." }
+    gs.player.inventory[EQUIP_WIELD] = move spare
+    add_message(mut gs, msg)
+    .Turn
+}
+
+/// Eats, drinks, reads or zaps, and learns what kind of item it was.
+priv fn eg_consume(mut gs: GameState, action: Action, n: u64) -> EgResult {
+    if n >= gs.player.inventory.len() || gs.player.inventory[n].is_empty() {
+        return eg_say(mut gs, "You have no such item.")
+    }
+    let item = mg_copy_item(gs.player.inventory[n])
+    let used = match action {
+        .Eat(_) => eat_food(mut gs, n)
+        .Quaff(_) => quaff_potion(mut gs, n)
+        .ReadScroll(_) => read_scroll(mut gs, n)
+        _ => use_staff(mut gs, n)
+    }
+    if !used { return .Free }
+    if !item.identified {
+        item.identified = true
+        item.count = 1
+        add_message(mut gs, "That was ${eg_item_name(item)}.")
+        for i in 0..EQUIP_WIELD {
+            if gs.player.inventory[i].template_id == item.template_id && !gs.player.inventory[i].is_empty() {
+                gs.player.inventory[i].identified = true
+            }
+        }
+    }
+    .Turn
+}
+
+priv fn eg_refuel(mut gs: GameState) -> EgResult {
+    let light = gs.player.inventory[EQUIP_LIGHT].tval
+    if light != TV_LIGHT || gs.player.inventory[EQUIP_LIGHT].sval >= 192 {
+        return eg_say(mut gs, "But you are not using a lamp.")
+    }
+    for i in 0..EQUIP_WIELD {
+        if gs.player.inventory[i].tval != TV_FLASK { continue }
+        let fuel = gs.player.inventory[EQUIP_LIGHT].p1 + gs.player.inventory[i].p1
+        mg_take(mut gs.player, i, 1)
+        if fuel > 15000 {
+            fuel = 15000
+            add_message(mut gs, "Your lamp overflows, spilling oil on the ground.")
+        }
+        add_message(mut gs, "Your lamp is full.")
+        gs.player.inventory[EQUIP_LIGHT].p1 = fuel
+        return .Turn
+    }
+    eg_say(mut gs, "You have no oil.")
+}
+
+/// How much a wielded launcher multiplies the damage of this missile, or 0 if it does not fit.
+priv fn eg_launch_power(launcher: Item, missile: u8) -> i32 {
+    if launcher.tval != TV_BOW { return 0 }
+    match launcher.p1 {
+        1 => if missile == TV_SLING_AMMO { 2 } else { 0 }
+        2 => if missile == TV_ARROW { 2 } else { 0 }
+        3 => if missile == TV_ARROW { 3 } else { 0 }
+        4 => if missile == TV_ARROW { 4 } else { 0 }
+        5 => if missile == TV_BOLT { 3 } else { 0 }
+        6 => if missile == TV_BOLT { 4 } else { 0 }
+        _ => 0
+    }
+}
+
+/// Throws or fires one unit. What misses lands on the floor; a third of the hits break.
+priv fn eg_throw(mut gs: GameState, n: u64, dir: Dir) -> EgResult {
+    if dir == .Wait { return .Free }
+    let item = mg_copy_item(gs.player.inventory[n])
+    item.count = 1
+    mg_take(mut gs.player, n, 1)
+    let way = mg_aim(mut gs, dir)
+    let power = eg_launch_power(gs.player.inventory[EQUIP_WIELD], item.tval)
+    let range = if power > 0 { 2 * EG_THROW_RANGE } else { EG_THROW_RANGE }
+    let at = gs.player.pos
+    let broken = false
+    for flown in 1..=range {
+        let next = at.step(way)
+        if !gs.dungeon.get_tile(next).is_open() { break }
+        at = next
+        let id = mg_monster_at(gs, at)
+        if id == 0 { continue }
+
+        let plus = gs.player.to_hit.to_i32() + item.to_hit.to_i32()
+        let chance = gs.player.bth_bows.to_i32() + plus * CB_BTH_PER_PLUS + gs.player.level.to_i32() * 3 - flown
+        if !gs.monsters[id].lit { chance = chance / 2 }
+        let tmpl = get_creature(gs.monsters[id].creature_id)
+        let name = eg_item_name(item)
+        if !cb_test_hit(mut gs.rng, chance, tmpl.ac.to_i32()) {
+            add_message(mut gs, "You miss with $name.")
+            break
+        }
+        let damage = gs.rng.dice_roll(item.damage) + item.to_damage.to_i32()
+        if power > 0 { damage = (damage + gs.player.inventory[EQUIP_WIELD].to_damage.to_i32()) * power }
+        damage = cb_slay_damage(item, damage, tmpl.defenses)
+        damage = cb_critical(mut gs, item.weight.to_i32(), plus, damage)
+        broken = item.tval == TV_FLASK || gs.rng.random_number(3) == 1
+        mg_damage_monster(mut gs, id, std.num.max(damage, 0))
+        break
+    }
+    if !broken {
+        let c = if gs.dungeon.get_tile(at).treasure_id == 0 { at } else { gs.player.pos }
+        if place_item_at(mut gs, item, c) == 0 { add_message(mut gs, "The missile disappears.") }
+    }
+    .Turn
+}
+
+// ------------------------------------------------------------------ spells
+
+priv fn eg_is_own_book(gs: GameState, n: u64) -> bool {
+    match get_class(gs.player.class_id).magic {
+        .NoMagic => false
+        .Mage => mg_holds(gs, n, TV_MAGIC_BOOK, TV_MAGIC_BOOK)
+        .Priest => mg_holds(gs, n, TV_PRAYER_BOOK, TV_PRAYER_BOOK)
+    }
+}
+
+/// The spell on line `n` of a book's spell list: those known, in the order learned.
+pub fn spell_at_book_line(gs: GameState, book: u64, n: u64) -> Option<u8> {
+    if !eg_is_own_book(gs, book) { return .None }
+    let known = gs.player.inventory[book].flags & gs.player.spells_learnt
+    let line: u64 = 0
+    for id in gs.player.spells_order {
+        if id >= 32 || (known & (1u32 << id.to_u32())) == 0 { continue }
+        if line == n { return .Some(id) }
+        line += 1
+    }
+    .None
+}
+
+/// Goes on with the only usable book, or asks which.
+priv fn eg_choose_book(mut gs: GameState, action: Action) -> EgResult {
+    if get_class(gs.player.class_id).magic == .NoMagic { return eg_say(mut gs, "You can't cast spells!") }
+    let count: i32 = 0
+    let found: u64 = 0
+    for i in 0..EQUIP_WIELD {
+        if !eg_is_own_book(gs, i) { continue }
+        found = i
+        count += 1
+    }
+    if count == 0 { return eg_say(mut gs, "But you are not carrying any books you can use!") }
+    if count == 1 { return eg_show(mut gs, .SpellList { book: found.to_u8() }) }
+    eg_show(mut gs, .ItemPrompt(action))
+}
+
+priv fn eg_cast(mut gs: GameState, book: Option<u8>, spell: Option<u8>, dir: Dir) -> EgResult {
+    let action: Action = .CastSpell { book, spell, dir }
+    let .Some(id) = spell else {
+        return match book {
+            .None => eg_choose_book(mut gs, action)
+            .Some(n) => eg_play(mut gs, .BrowseBook(.Some(n)))
+        }
+    }
+    let readable = false
+    for i in 0..EQUIP_WIELD {
+        let chosen = match book {
+            .Some(n) => n.to_u64() == i
+            .None => true
+        }
+        if chosen && id < 32 && eg_is_own_book(gs, i) && (gs.player.inventory[i].flags & (1u32 << id.to_u32())) != 0 {
+            readable = true
+        }
+    }
+    let magic = get_class(gs.player.class_id).magic
+    if magic != .NoMagic && !readable { return eg_say(mut gs, "You need the right book for that.") }
+    if magic != .NoMagic && dir == .None && mg_spell_needs_dir(magic == .Priest, id) {
+        return eg_show(mut gs, .DirPrompt(action))
+    }
+    if cast_spell(mut gs, id, dir) { .Turn } else { .Free }
+}
+
+/// Refreshes `new_spells_to_learn` by UMoria's `playerCalculateAllowedSpellsCount`.
+priv fn eg_count_new_spells(mut gs: GameState) {
+    let class = get_class(gs.player.class_id)
+    if class.magic == .NoMagic { return }
+    let levels = gs.player.level.to_i32() - class.min_spell_level.to_i32() + 1
+    let allowed: i32 = 0
+    if levels > 0 {
+        let stat = if class.magic == .Priest { A_WIS } else { A_INT }
+        allowed = match cb_wis_int_adj(gs.player.stats_used[stat]) {
+            0 => 0
+            1 | 2 | 3 => levels
+            4 | 5 => 3 * levels / 2
+            6 => 2 * levels
+            _ => 5 * levels / 2
+        }
+    }
+    let known: i32 = 0
+    let open: i32 = 0
+    for id in 0u8..31 {
+        if (gs.player.spells_learnt & (1u32 << id.to_u32())) != 0 { known += 1 }
+        else if get_spell(gs.player.class_id, id).level.to_u16() <= gs.player.level { open += 1 }
+    }
+    let count = std.num.clamp(allowed - known, 0, open).to_u8()
+    if count > gs.player.new_spells_to_learn {
+        add_message(mut gs, if class.magic == .Priest { "You can learn some new prayers now." } else { "You can learn some new spells now." })
+    }
+    gs.player.new_spells_to_learn = count
+}
+
+/// Learns the easiest new spell from the books carried.
+priv fn eg_gain_spell(mut gs: GameState) -> EgResult {
+    let magic = get_class(gs.player.class_id).magic
+    if magic == .NoMagic { return eg_say(mut gs, "You can't learn magic.") }
+    if gs.player.new_spells_to_learn == 0 { return eg_say(mut gs, "You can't learn any new spells now.") }
+    if gs.player.status.blind > 0 || gs.player.status.confused > 0 {
+        return eg_say(mut gs, "You are in no condition to study.")
+    }
+    let pages: u32 = 0
+    for i in 0..EQUIP_WIELD { if eg_is_own_book(gs, i) { pages |= gs.player.inventory[i].flags } }
+    let best: Option<u8> = .None
+    let best_level = gs.player.level.to_i32() + 1
+    for id in 0u8..31 {
+        let bit = 1u32 << id.to_u32()
+        if (pages & bit) == 0 || (gs.player.spells_learnt & bit) != 0 { continue }
+        let level = get_spell(gs.player.class_id, id).level.to_i32()
+        if level < best_level {
+            best = .Some(id)
+            best_level = level
+        }
+    }
+    let .Some(id) = best else { return eg_say(mut gs, "You seem to be missing a book.") }
+    gs.player.spells_learnt |= 1u32 << id.to_u32()
+    gs.player.spells_order.push(id)
+    let name = spell_name(magic == .Priest, id)
+    add_message(mut gs, if magic == .Priest { "You have learned the prayer of $name." } else { "You have learned the spell of $name." })
+    .Turn
+}
