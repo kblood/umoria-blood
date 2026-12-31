@@ -247,6 +247,7 @@ class Campaign:
         self.last_action_reason = None
         self.trades = []
         self.equipment = []
+        self.action_log = None
         self.town_shops = list(RECALL_STORES if recall_kit else "1" if basic_loadout else "13425" if poison_kit else "13245")
         if escape_kit and not (recall_kit or basic_loadout):
             self.town_shops.remove("5")
@@ -276,6 +277,14 @@ class Campaign:
         self.last_action_reason = reason
         self.floor_actions.setdefault(self.depth, Counter())[reason] += 1
         hud = parse_screen(self.session.screen)
+        if self.action_log is not None:
+            self.action_log.write(json.dumps({
+                "action": self.actions.total(), "depth": self.depth, "reason": reason, "key": key,
+                "gold": hud["gold"], "food": self.food_remaining, "safe_food": self.safe_food,
+                "town_shops": "".join(self.town_shops), "restocking": self.restocking,
+                "store": next((name for name in STORES.values() if hud["rows"][1][SIDEBAR:].strip().startswith(name)), None),
+                "message": hud["message"][:100],
+            }) + "\n")
         if before_trade is not None:
             self.record_trade(reason, before_trade, hud)
         return hud
@@ -412,7 +421,7 @@ class Campaign:
                 else:
                     shortage = min(5, max(0, 6 - self.safe_food))
                 food_bought = 0
-                reserve = 0 if self.restocking and not self.safe_food else 50
+                reserve = 0 if self.restocking else 50
                 recall_needed = max(0, 2 - self.tactical_counts.get("word_of_recall", 0)) if recall_restock else 1
                 recall_purchase_budget = (self.recall_quote or 0) * recall_needed + cash_hold
                 recall_budget = recall_purchase_budget + max(escape_reserve, RECALL_STARTING_RESERVE)
@@ -1202,7 +1211,9 @@ class Campaign:
             self.town_shops = list("15324")
             if self.recall_kit or self.provision_recall:
                 merchants = sorted(RECALL_STORES, key=lambda door: self.recall_offers.get(door, float("inf")))
-                self.town_shops = merchants + list("132") if self.safe_food else ["1", *merchants, "3", "2"]
+                # Food first: the General Store comes before Recall and escape
+                # purchases, which otherwise spend the gold food needs.
+                self.town_shops = ["1", *merchants, "3", "2"]
             self.outcomes["town_resupply_returns"] += 1
             self.resupply_trips[-1]["town_arrival_action"] = self.actions.total()
             self.resupply_trips[-1]["town_gold"] = hud["gold"]
@@ -1981,6 +1992,7 @@ def main():
     parser.add_argument("--escape-kit", action="store_true", help="shop for escape scrolls before weapons and armor")
     parser.add_argument("--retreat-to-stairs", action="store_true", help="prioritize upstairs escape and recovery during deep fights")
     parser.add_argument("--max-actions", type=int, default=3000)
+    parser.add_argument("--action-log", type=Path, help="write one JSON line per confirmed bot action")
     parser.add_argument("--sample-every", type=int, default=25, help="actions between progress samples in town")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
@@ -2000,6 +2012,8 @@ def main():
                             train=args.train, recall_kit=args.recall_kit, throw_oil=args.throw_oil,
                             poison_kit=args.poison_kit, escape_kit=args.escape_kit, retreat_to_stairs=args.retreat_to_stairs,
                             provision_recall=args.provision_recall)
+        if args.action_log:
+            campaign.action_log = args.action_log.open("w", encoding="utf-8")
         try:
             status, details = campaign.run(args.max_actions)
         except RuntimeError as err:
@@ -2007,6 +2021,8 @@ def main():
             details = {"error": str(err), "final_screen": session.screen.render_text()}
         finally:
             session.close()
+            if campaign.action_log is not None:
+                campaign.action_log.close()
 
     report = {
         "status": status, "binary": str(binary), "seed": args.seed, "generator": args.gen,
