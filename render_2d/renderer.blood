@@ -298,7 +298,7 @@ priv fn draw_hotkeys(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas,
     c.fill(Rect { x: r.x, y: r.y, w: r.w, h: 1 }, BRONZE, 256)
     let slots_x = r.x + r.w - 6 * 34 - 6
     if slots_x < r.x { return }
-    c.text(r.x + 10, r.y + 16, "[F1:ASCII] [F2:2D AMoria] [F3:3D] [F4:Controls]", GOLD, 1, slots_x - r.x - 16)
+    c.text(r.x + 10, r.y + 16, "[F1:ASCII] [F2:2D AMoria] [F3:3D] [F4:Controls] [Space:Act]", GOLD, 1, slots_x - r.x - 16)
     for i in 0..6i32 {
         let slot = Rect { x: slots_x + i * 34, y: r.y + 4, w: 32, h: 32 }
         c.fill(slot, rgb(0x141014), 256)

@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Loads the game, draws its frames on the canvas and passes keys and clicks to it.
+// Loads the game, draws its frames on the canvas and passes keys, clicks, buttons and gamepad
+// input to it. The game decides what each input means; this file only names the inputs.
 'use strict';
 
 const canvas = document.getElementById('view');
 const note = document.getElementById('note');
+const bar = document.getElementById('actions');
+const panel = document.getElementById('choices');
+const wheel = document.getElementById('wheel');
+const ring = document.getElementById('ring');
 const ctx = canvas.getContext('2d');
 const SAVE_KEY = 'umoria-blood.save';
 const NAMED = {
@@ -11,11 +16,38 @@ const NAMED = {
   ArrowUp: 260, ArrowDown: 261, ArrowLeft: 262, ArrowRight: 263,
   F1: 264, F2: 265, F3: 266, F4: 267, F5: 268,
 };
+const KEY = { space: 32, enter: 256, esc: 257, inventory: 105, equipment: 99, help: 63, map: 109, save: 115, quit: 113 };
+// Numpad digit for each step, with y growing downwards.
+const DIGIT = { '-1,1': 49, '0,1': 50, '1,1': 51, '-1,0': 52, '1,0': 54, '-1,-1': 55, '0,-1': 56, '1,-1': 57 };
+// Eight directions in the order of the angle, starting east and turning clockwise on screen.
+const DIRS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+const DRAG_PER_TURN = 24;
+const LONG_PRESS_MS = 500;
+const REPEAT_DELAY_MS = 320;
+const REPEAT_RATE_MS = 120;
+const STICK_DEAD = 0.5;
+const SCREEN_NAMES = {
+  inventory: 'Inventory', equipment: 'Equipment', store: 'Store', item: 'Choose an item',
+  direction: 'Direction', quit: 'Quit?',
+};
 
 let wasm = null;
 let game = 0n;
 let pending = false;
 let dead = false;
+let screen = '';
+let mode = '';
+let context = [];
+let choices = [];
+let choiceIndex = 0;
+let screenKey = '';
+let wheelItems = [];
+let wheelIndex = 0;
+let wheelOpen = false;
+let suppressClick = false;
+let press = null;
+let padPrev = [];
+const repeats = { move: { key: null, at: 0 }, turn: { key: null, at: 0 }, menu: { key: null, at: 0 } };
 
 const bytes = (ptr, len) => new Uint8Array(wasm.memory.buffer, ptr, len);
 
@@ -42,6 +74,29 @@ function guard(work) {
     note.hidden = false;
     throw error;
   }
+}
+
+// Text exports take (game, out, length) and return the full length; they write only if it fits.
+function readText(fn) {
+  return guard(() => {
+    const size = Number(fn(game, 0, 0));
+    if (!size) return '';
+    const ptr = alloc(size);
+    try {
+      const n = Number(fn(game, ptr, size));
+      return n <= size ? new TextDecoder().decode(bytes(ptr, n).slice()) : '';
+    } finally {
+      wasm.blood_free(ptr, size);
+    }
+  }) ?? '';
+}
+
+// "id<TAB>label" lines, as the choice and context exports write them.
+function items(text) {
+  return text.split('\n').filter(Boolean).map((line) => {
+    const tab = line.indexOf('\t');
+    return { id: Number(line.slice(0, tab)), label: line.slice(tab + 1) };
+  });
 }
 
 function frameSize() {
@@ -96,11 +151,197 @@ function handle(flags) {
   if (flags & 1) redraw();
 }
 
-function key(code, shift = false, ctrl = false) {
-  handle(guard(() => wasm.umoria_key(game, code, shift, ctrl)) || 0);
+// Every input goes through here: the game changes, then the page shows the new state.
+function act(work) {
+  if (!game) return;
+  handle(guard(work) || 0);
+  refresh();
 }
 
+function keyAct(code, shift = false, ctrl = false) {
+  act(() => wasm.umoria_key(game, code, shift, ctrl));
+}
+
+function turnBy(steps) {
+  act(() => wasm.umoria_turn(game, steps));
+}
+
+function button(label, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = label;
+  b.addEventListener('click', () => {
+    b.blur();
+    onClick();
+  });
+  return b;
+}
+
+// Reads the game's screen and lists, then redraws the bar and the choice panel.
+function refresh() {
+  if (!game || dead) return;
+  const state = Object.fromEntries(readText(wasm.umoria_state).split('\n').filter(Boolean).map((l) => l.split('\t')));
+  screen = state.screen ?? '';
+  mode = state.mode ?? '';
+  document.body.dataset.screen = screen;
+  document.body.dataset.mode = mode;
+  context = screen === 'playing' ? items(readText(wasm.umoria_context)) : [];
+  choices = items(readText(wasm.umoria_choices));
+  if (screen !== screenKey) {
+    screenKey = screen;
+    // Quit defaults to No, and a direction prompt to waiting, so a stray A does not quit or move.
+    const preferred = screen === 'quit' ? 110 : 53;
+    choiceIndex = Math.max(0, choices.findIndex((c) => c.id === preferred));
+  }
+  if (choiceIndex >= choices.length) choiceIndex = 0;
+  if (wheelOpen && screen !== 'playing') closeWheel();
+  renderBar();
+  renderPanel();
+}
+
+function renderBar() {
+  bar.hidden = screen !== 'playing';
+  if (bar.hidden) {
+    bar.replaceChildren();
+    return;
+  }
+  const buttons = context.map((item) => {
+    const b = button(item.label, () => act(() => wasm.umoria_context_do(game, item.id)));
+    if (item.label.startsWith('Go ')) b.classList.add('stairs');
+    return b;
+  });
+  buttons.push(
+    button('Inventory', () => keyAct(KEY.inventory)),
+    button('Equipment', () => keyAct(KEY.equipment)),
+    button('Actions', () => openWheel()),
+    button('Help', () => keyAct(KEY.help)),
+  );
+  bar.replaceChildren(...buttons);
+}
+
+function renderPanel() {
+  panel.hidden = choices.length === 0;
+  if (panel.hidden) {
+    panel.replaceChildren();
+    return;
+  }
+  const heading = document.createElement('h2');
+  heading.textContent = SCREEN_NAMES[screen] ?? screen;
+  const buttons = choices.map((c, i) => {
+    const b = button(c.label, () => keyAct(c.id));
+    b.classList.toggle('on', i === choiceIndex);
+    return b;
+  });
+  panel.replaceChildren(heading, ...buttons);
+  panel.children[choiceIndex + 1]?.scrollIntoView({ block: 'nearest' });
+}
+
+function moveChoice(delta) {
+  if (!choices.length) return;
+  choiceIndex = (choiceIndex + delta + choices.length) % choices.length;
+  renderPanel();
+}
+
+function addKeyboardFocusGuard() {
+  addEventListener('keydown', (event) => {
+    if (document.activeElement?.tagName === 'BUTTON') document.activeElement.blur();
+  }, true);
+}
+
+// ------------------------------------------------------------------ action wheel
+
+function wheelEntries() {
+  const entries = context.map((item) => ({
+    label: item.label,
+    run: () => act(() => wasm.umoria_context_do(game, item.id)),
+  }));
+  const fixed = [
+    ['Inventory', () => keyAct(KEY.inventory)],
+    ['Equipment', () => keyAct(KEY.equipment)],
+    ['Map', () => keyAct(KEY.map)],
+    ['Save', () => keyAct(KEY.save, false, true)],
+    ['Quit', () => keyAct(KEY.quit, false, true)],
+  ];
+  return entries.concat(fixed.map(([label, run]) => ({ label, run })));
+}
+
+function clampTo(value, lo, hi) {
+  return lo > hi ? (lo + hi) / 2 : Math.min(Math.max(value, lo), hi);
+}
+
+// Opens the wheel centred on (x, y), or on the view when no point is given. Playing only.
+function openWheel(x, y) {
+  if (!game || wheelOpen || screen !== 'playing') return;
+  const box = canvas.getBoundingClientRect();
+  wheelItems = wheelEntries();
+  const n = wheelItems.length;
+  const radius = Math.max(150, n * 22);
+  const half = radius + 80;
+  const cx = clampTo(x ?? (box.left + box.right) / 2, box.left + half, box.right - half);
+  const cy = clampTo(y ?? (box.top + box.bottom) / 2, box.top + half, box.bottom - half);
+  ring.style.left = `${cx}px`;
+  ring.style.top = `${cy}px`;
+  ring.replaceChildren();
+  wheelItems.forEach((item, i) => {
+    const angle = -Math.PI / 2 + (i * 2 * Math.PI) / n;
+    const b = button(item.label, () => {
+      closeWheel();
+      item.run();
+    });
+    b.style.left = `${Math.cos(angle) * radius}px`;
+    b.style.top = `${Math.sin(angle) * radius}px`;
+    b.addEventListener('pointerenter', () => setWheelIndex(i));
+    ring.append(b);
+  });
+  wheelOpen = true;
+  wheel.classList.add('open');
+  setWheelIndex(0);
+}
+
+function closeWheel() {
+  wheelOpen = false;
+  wheel.classList.remove('open');
+  ring.replaceChildren();
+}
+
+function setWheelIndex(i) {
+  const n = wheelItems.length;
+  wheelIndex = ((i % n) + n) % n;
+  [...ring.children].forEach((b, j) => b.classList.toggle('on', j === wheelIndex));
+}
+
+function runWheel() {
+  const item = wheelItems[wheelIndex];
+  closeWheel();
+  item?.run();
+}
+
+wheel.addEventListener('click', (event) => {
+  if (event.target === wheel || event.target === ring) closeWheel();
+});
+wheel.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  closeWheel();
+});
+
+// ------------------------------------------------------------------ keyboard
+
 addEventListener('keydown', (event) => {
+  // Tab opens the action wheel and never moves browser focus.
+  if (event.key === 'Tab') {
+    event.preventDefault();
+    if (wheelOpen) closeWheel();
+    else openWheel();
+    return;
+  }
+  if (wheelOpen) {
+    event.preventDefault();
+    if (event.key === 'Escape') closeWheel();
+    else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') setWheelIndex(wheelIndex - 1);
+    else if (event.key === 'ArrowDown' || event.key === 'ArrowRight') setWheelIndex(wheelIndex + 1);
+    else if (event.key === 'Enter' || event.key === ' ') runWheel();
+    return;
+  }
   if (!game || event.metaKey || (event.altKey && !event.getModifierState('AltGraph'))) return;
   let code = NAMED[event.key];
   if (code === undefined) {
@@ -112,27 +353,13 @@ addEventListener('keydown', (event) => {
   // Leave the browser its own zoom, reload, tab and developer shortcuts.
   if (ctrl && !'gs'.includes(event.key.toLowerCase())) return;
   event.preventDefault();
-  key(code, event.shiftKey, ctrl);
+  keyAct(code, event.shiftKey, ctrl);
 });
 
-function click(event, button) {
-  if (!game) return;
-  const box = canvas.getBoundingClientRect();
-  const x = Math.floor((event.clientX - box.left) * canvas.width / box.width);
-  const y = Math.floor((event.clientY - box.top) * canvas.height / box.height);
-  handle(guard(() => wasm.umoria_click(game, canvas.width, canvas.height, x, y, button)) || 0);
-}
-
-canvas.addEventListener('click', (event) => click(event, 1));
-canvas.addEventListener('contextmenu', (event) => {
-  event.preventDefault();
-  click(event, 3);
-});
-
-for (const button of document.querySelectorAll('button[data-key]')) {
-  button.addEventListener('click', () => {
-    key(Number(button.dataset.key), false, button.dataset.ctrl === '1');
-    button.blur();
+for (const b of document.querySelectorAll('button[data-key]')) {
+  b.addEventListener('click', () => {
+    keyAct(Number(b.dataset.key), false, b.dataset.ctrl === '1');
+    b.blur();
   });
 }
 document.getElementById('new').addEventListener('click', () => {
@@ -141,7 +368,189 @@ document.getElementById('new').addEventListener('click', () => {
   location.reload();
 });
 
+// ------------------------------------------------------------------ pointer
+
+function click(event, button) {
+  if (!game) return;
+  const box = canvas.getBoundingClientRect();
+  const x = Math.floor((event.clientX - box.left) * canvas.width / box.width);
+  const y = Math.floor((event.clientY - box.top) * canvas.height / box.height);
+  act(() => wasm.umoria_click(game, canvas.width, canvas.height, x, y, button));
+}
+
+canvas.addEventListener('click', (event) => {
+  if (suppressClick) {
+    suppressClick = false;
+    return;
+  }
+  click(event, 1);
+});
+canvas.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  openWheel(event.clientX, event.clientY);
+});
+
+// Drag turns in the first-person view. A long press on touch opens the wheel.
+canvas.addEventListener('pointerdown', (event) => {
+  if (!game || event.button !== 0) return;
+  press = { id: event.pointerId, x: event.clientX, y: event.clientY, last: event.clientX, accum: 0, timer: 0 };
+  if (event.pointerType === 'touch') {
+    press.timer = setTimeout(() => {
+      press.timer = 0;
+      suppressClick = true;
+      openWheel(press.x, press.y);
+    }, LONG_PRESS_MS);
+  }
+});
+canvas.addEventListener('pointermove', (event) => {
+  if (!press || event.pointerId !== press.id) return;
+  if (press.timer && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 12) {
+    clearTimeout(press.timer);
+    press.timer = 0;
+  }
+  press.accum += event.clientX - press.last;
+  press.last = event.clientX;
+  if (mode !== '3d' || screen !== 'playing' || press.timer || wheelOpen) return;
+  while (press.accum >= DRAG_PER_TURN) {
+    turnBy(1);
+    press.accum -= DRAG_PER_TURN;
+  }
+  while (press.accum <= -DRAG_PER_TURN) {
+    turnBy(-1);
+    press.accum += DRAG_PER_TURN;
+  }
+});
+function endPress(event) {
+  if (!press || event.pointerId !== press.id) return;
+  clearTimeout(press.timer);
+  press = null;
+}
+canvas.addEventListener('pointerup', endPress);
+canvas.addEventListener('pointercancel', endPress);
+
 addEventListener('resize', redraw);
+
+// ------------------------------------------------------------------ gamepad
+// Standard mapping. Left stick or d-pad: move (2D) or walk (3D). Right stick, LB and RB: turn in
+// 3D. A: context action or the highlighted choice. B: cancel. X: wheel. Y: inventory. View:
+// equipment. Menu: help. RT with a direction runs. Lists and the wheel take the d-pad and stick
+// as a highlight.
+
+function pickPad() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  return Array.from(pads ?? []).find((p) => p && p.buttons) ?? null;
+}
+
+// Fires `fire(key)` once when `key` changes, then, if `repeating`, again while it is held.
+function repeat(name, key, now, repeating, fire) {
+  const r = repeats[name];
+  if (key === null) {
+    r.key = null;
+    return;
+  }
+  if (key !== r.key) {
+    r.key = key;
+    r.at = now + REPEAT_DELAY_MS;
+    fire(key);
+    return;
+  }
+  if (repeating && now >= r.at) {
+    r.at = now + REPEAT_RATE_MS;
+    fire(key);
+  }
+}
+
+function moveKey(key, run) {
+  const [dx, dy] = key.split(',').map(Number);
+  if (mode === '3d') {
+    if (dy) keyAct(dy < 0 ? 119 : 115, run && dy < 0);
+    if (dx) keyAct(dx < 0 ? 97 : 100);
+    return;
+  }
+  const code = DIGIT[key];
+  if (code) keyAct(code, run);
+}
+
+function pollPad(now) {
+  const pad = pickPad();
+  if (!pad || !game || dead) {
+    padPrev = [];
+    for (const name of Object.keys(repeats)) repeat(name, null, now, false, () => {});
+    return;
+  }
+  const down = pad.buttons.map((b) => !!b?.pressed);
+  const was = padPrev;
+  padPrev = down;
+  const fresh = (i) => down[i] && !was[i];
+  const axis = (i) => pad.axes[i] ?? 0;
+
+  // Direction: the d-pad, else the left stick snapped to eight ways.
+  const dx = Number(down[15]) - Number(down[14]);
+  const dy = Number(down[13]) - Number(down[12]);
+  let move = null;
+  if (dx || dy) move = [dx, dy];
+  else if (Math.hypot(axis(0), axis(1)) > STICK_DEAD) {
+    const sector = (Math.round(Math.atan2(axis(1), axis(0)) / (Math.PI / 4)) + 8) % 8;
+    move = DIRS[sector];
+  }
+  const moveKeyNow = move ? move.join(',') : null;
+
+  // X toggles the wheel from any screen where it can open, and is how it is closed with a pad.
+  if (fresh(2)) {
+    if (wheelOpen) closeWheel();
+    else openWheel();
+    return;
+  }
+
+  if (wheelOpen) {
+    repeat('menu', moveKeyNow, now, true, (k) => {
+      const [x, y] = k.split(',').map(Number);
+      setWheelIndex(wheelIndex + ((y || x) > 0 ? 1 : -1));
+    });
+    if (fresh(0)) runWheel();
+    if (fresh(1)) closeWheel();
+    return;
+  }
+
+  if (screen === 'playing') {
+    repeat('move', moveKeyNow, now, true, (k) => moveKey(k, down[7]));
+    const turn = axis(2) > STICK_DEAD ? 'r' : axis(2) < -STICK_DEAD ? 'l' : down[5] ? 'r' : down[4] ? 'l' : null;
+    repeat('turn', turn, now, true, (k) => {
+      if (mode === '3d') turnBy(k === 'r' ? 1 : -1);
+    });
+    if (fresh(0)) keyAct(KEY.space);
+    if (fresh(3)) keyAct(KEY.inventory);
+    if (fresh(8)) keyAct(KEY.equipment);
+    if (fresh(9)) keyAct(KEY.help);
+    return;
+  }
+
+  // Other screens: a direction prompt is a compass, other lists move a highlight, and screens
+  // without a list just take A to confirm and B to back out.
+  if (choices.length && screen === 'direction') {
+    repeat('menu', moveKeyNow, now, false, (k) => {
+      const code = DIGIT[k];
+      if (code) keyAct(code);
+    });
+  } else if (choices.length) {
+    repeat('menu', moveKeyNow, now, true, (k) => {
+      const [x, y] = k.split(',').map(Number);
+      moveChoice((y || x) > 0 ? 1 : -1);
+    });
+  }
+  if (fresh(0)) {
+    if (choices.length) keyAct(choices[choiceIndex].id);
+    else keyAct(KEY.enter);
+  }
+  if (fresh(1)) keyAct(KEY.esc);
+}
+
+function loop(now) {
+  pollPad(now);
+  requestAnimationFrame(loop);
+}
+
+// ------------------------------------------------------------------ start
 
 async function file(name) {
   const response = await fetch(name, { cache: 'no-cache' });
@@ -168,7 +577,10 @@ async function start() {
     wasm.blood_free(ptr, len);
   }
   note.hidden = true;
+  addKeyboardFocusGuard();
+  refresh();
   redraw();
+  requestAnimationFrame(loop);
 }
 
 start().catch((error) => {

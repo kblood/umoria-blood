@@ -12,11 +12,14 @@ test "control schemes cycle and are named" {
     let vi = umoria_core.ControlScheme.ClassicVi
     let arrows = umoria_core.ControlScheme.ArrowsNumpad
     let wasd = umoria_core.ControlScheme.Wasd3D
+    let modern = umoria_core.ControlScheme.Modern
 
+    assert next_control_scheme(modern) == vi
     assert next_control_scheme(vi) == arrows
     assert next_control_scheme(arrows) == wasd
-    assert next_control_scheme(wasd) == vi
-    assert next_control_scheme(next_control_scheme(next_control_scheme(vi))) == vi
+    assert next_control_scheme(wasd) == modern
+    assert next_control_scheme(next_control_scheme(next_control_scheme(next_control_scheme(modern)))) == modern
+    assert control_scheme_name(modern) == "Modern"
 
     assert control_scheme_name(vi) == "Classic Vi"
     assert control_scheme_name(arrows) == "Arrows + Numpad"
@@ -36,13 +39,13 @@ test "F keys switch render mode and control scheme" {
     assert map_key(vi, p, KeyInput.new(.F3)) == umoria_core.Action.SetRenderMode(.FirstPerson3D)
     assert map_key(vi, p, KeyInput.new(.F4)) == umoria_core.Action.SetControlScheme(.ArrowsNumpad)
     assert map_key(arrows, p, KeyInput.new(.F4)) == umoria_core.Action.SetControlScheme(.Wasd3D)
-    assert map_key(wasd, p, KeyInput.new(.F4)) == umoria_core.Action.SetControlScheme(.ClassicVi)
+    assert map_key(wasd, p, KeyInput.new(.F4)) == umoria_core.Action.SetControlScheme(.Modern)
     assert map_key(vi, p, KeyInput.new(.F5)) == umoria_core.Action.CycleRenderMode
 
     // Hotkeys also work while a modal panel is open.
     let inv = umoria_core.UiScreen.Inventory
     assert map_key(wasd, inv, KeyInput.new(.F1)) == umoria_core.Action.SetRenderMode(.Ascii)
-    assert map_key(wasd, inv, KeyInput.new(.F4)) == umoria_core.Action.SetControlScheme(.ClassicVi)
+    assert map_key(wasd, inv, KeyInput.new(.F4)) == umoria_core.Action.SetControlScheme(.Modern)
 }
 
 test "Classic Vi moves and runs in eight directions" {
@@ -206,17 +209,17 @@ test "WASD 3D movement, turning, strafing and interaction" {
     let p = playing()
     let wasd = umoria_core.ControlScheme.Wasd3D
 
-    assert map_key(wasd, p, ch('w')) == umoria_core.Action.StepForward
-    assert map_key(wasd, p, ch('s')) == umoria_core.Action.StepBack
-    assert map_key(wasd, p, ch('a')) == umoria_core.Action.StrafeLeft
-    assert map_key(wasd, p, ch('d')) == umoria_core.Action.StrafeRight
-    assert map_key(wasd, p, ch('q')) == umoria_core.Action.TurnLeft
-    assert map_key(wasd, p, ch('e')) == umoria_core.Action.TurnRight
+    assert map_key_view(wasd, .FirstPerson3D, .N, p, ch('w')) == umoria_core.Action.StepForward
+    assert map_key_view(wasd, .FirstPerson3D, .N, p, ch('s')) == umoria_core.Action.StepBack
+    assert map_key_view(wasd, .FirstPerson3D, .N, p, ch('a')) == umoria_core.Action.StrafeLeft
+    assert map_key_view(wasd, .FirstPerson3D, .N, p, ch('d')) == umoria_core.Action.StrafeRight
+    assert map_key_view(wasd, .FirstPerson3D, .N, p, ch('q')) == umoria_core.Action.TurnLeft
+    assert map_key_view(wasd, .FirstPerson3D, .N, p, ch('e')) == umoria_core.Action.TurnRight
 
-    assert map_key(wasd, p, KeyInput.new(.Up)) == umoria_core.Action.StepForward
-    assert map_key(wasd, p, KeyInput.new(.Down)) == umoria_core.Action.StepBack
-    assert map_key(wasd, p, KeyInput.new(.Left)) == umoria_core.Action.TurnLeft
-    assert map_key(wasd, p, KeyInput.new(.Right)) == umoria_core.Action.TurnRight
+    assert map_key_view(wasd, .FirstPerson3D, .N, p, KeyInput.new(.Up)) == umoria_core.Action.StepForward
+    assert map_key_view(wasd, .FirstPerson3D, .N, p, KeyInput.new(.Down)) == umoria_core.Action.StepBack
+    assert map_key_view(wasd, .FirstPerson3D, .N, p, KeyInput.new(.Left)) == umoria_core.Action.TurnLeft
+    assert map_key_view(wasd, .FirstPerson3D, .N, p, KeyInput.new(.Right)) == umoria_core.Action.TurnRight
 
     assert map_key(wasd, p, KeyInput.new(.Space)) == umoria_core.Action.OpenDoor(.None)
     assert map_key(wasd, p, ch(' ')) == umoria_core.Action.OpenDoor(.None)
@@ -438,4 +441,109 @@ test "unspecified screens ignore ordinary keys but keep hotkeys" {
     assert map_key(vi, help, KeyInput.new(.Escape)) == umoria_core.Action.Cancel
     assert map_key(vi, help, KeyInput.new(.Enter)) == umoria_core.Action.Confirm
     assert map_key(vi, help, ch('h')) == umoria_core.Action.NoOp
+}
+
+test "Modern moves top-down with WASD, arrows and numpad, and runs with Shift" {
+    let p = playing()
+    let modern = umoria_core.ControlScheme.Modern
+
+    assert map_key(modern, p, ch('w')) == umoria_core.Action.Move(.N)
+    assert map_key(modern, p, ch('s')) == umoria_core.Action.Move(.S)
+    assert map_key(modern, p, ch('a')) == umoria_core.Action.Move(.W)
+    assert map_key(modern, p, ch('d')) == umoria_core.Action.Move(.E)
+    assert map_key(modern, p, shifted_ch('d')) == umoria_core.Action.Run(.E)
+    assert map_key(modern, p, shifted_ch('s')) == umoria_core.Action.Run(.S)
+
+    assert map_key(modern, p, KeyInput.new(.Up)) == umoria_core.Action.Move(.N)
+    assert map_key(modern, p, KeyInput.shifted(.Left)) == umoria_core.Action.Run(.W)
+    assert map_key(modern, p, ch('7')) == umoria_core.Action.Move(.NW)
+    assert map_key(modern, p, ch('5')) == umoria_core.Action.Stay
+}
+
+test "Modern in first person walks, strafes and turns relative to the facing" {
+    let p = playing()
+    let modern = umoria_core.ControlScheme.Modern
+    let view = umoria_core.RenderMode.FirstPerson3D
+
+    assert map_key_view(modern, view, .E, p, ch('w')) == umoria_core.Action.StepForward
+    assert map_key_view(modern, view, .E, p, ch('s')) == umoria_core.Action.StepBack
+    assert map_key_view(modern, view, .E, p, ch('a')) == umoria_core.Action.StrafeLeft
+    assert map_key_view(modern, view, .E, p, ch('d')) == umoria_core.Action.StrafeRight
+    assert map_key_view(modern, view, .E, p, ch('q')) == umoria_core.Action.TurnLeft
+    assert map_key_view(modern, view, .E, p, ch('e')) == umoria_core.Action.TurnRight
+    assert map_key_view(modern, view, .E, p, KeyInput.new(.Up)) == umoria_core.Action.StepForward
+    assert map_key_view(modern, view, .E, p, KeyInput.new(.Down)) == umoria_core.Action.StepBack
+    assert map_key_view(modern, view, .E, p, KeyInput.new(.Left)) == umoria_core.Action.TurnLeft
+    assert map_key_view(modern, view, .E, p, KeyInput.new(.Right)) == umoria_core.Action.TurnRight
+    assert map_key_view(modern, view, .E, p, shifted_ch('w')) == umoria_core.Action.Run(.E)
+    assert map_key_view(modern, view, .E, p, shifted_ch('a')) == umoria_core.Action.NoOp
+    assert map_key_view(modern, view, .E, p, shifted_ch('s')) == umoria_core.Action.NoOp
+
+    assert map_key_view(modern, view, .E, p, ch('1')) == umoria_core.Action.Select(0)
+    assert map_key_view(modern, view, .E, p, ch('0')) == umoria_core.Action.NoOp
+}
+
+test "the arrow and WASD keys follow the view in every scheme that uses them" {
+    let p = playing()
+    let view = umoria_core.RenderMode.FirstPerson3D
+    let arrows = umoria_core.ControlScheme.ArrowsNumpad
+    let wasd = umoria_core.ControlScheme.Wasd3D
+
+    assert map_key_view(arrows, view, .N, p, KeyInput.new(.Left)) == umoria_core.Action.TurnLeft
+    assert map_key_view(arrows, view, .N, p, KeyInput.new(.Up)) == umoria_core.Action.StepForward
+    assert map_key(arrows, p, KeyInput.new(.Left)) == umoria_core.Action.Move(.W)
+    assert map_key_view(wasd, view, .N, p, ch('w')) == umoria_core.Action.StepForward
+    assert map_key(wasd, p, ch('w')) == umoria_core.Action.Move(.N)
+    assert map_key(wasd, p, ch('d')) == umoria_core.Action.Move(.E)
+    assert map_key(wasd, p, ch('q')) == umoria_core.Action.TurnLeft
+}
+
+test "Modern Space and Enter do the context action, and the letters keep their commands" {
+    let p = playing()
+    let modern = umoria_core.ControlScheme.Modern
+
+    assert map_key(modern, p, KeyInput.new(.Space)) == umoria_core.Action.Context
+    assert map_key(modern, p, KeyInput.new(.Enter)) == umoria_core.Action.Context
+    assert map_key(modern, p, KeyInput.new(.Tab)) == umoria_core.Action.ShowEquipment
+    assert map_key(modern, p, ch('i')) == umoria_core.Action.ShowInventory
+    assert map_key(modern, p, ch('c')) == umoria_core.Action.ShowEquipment
+    assert map_key(modern, p, shifted_ch('c')) == umoria_core.Action.ShowCharacter
+    assert map_key(modern, p, ch('f')) == umoria_core.Action.Search
+    assert map_key(modern, p, ch('r')) == umoria_core.Action.Rest
+    assert map_key(modern, p, shifted_ch('r')) == umoria_core.Action.Rest
+    assert map_key(modern, p, ch('h')) == umoria_core.Action.ShowHelp
+    assert map_key(modern, p, ch('?')) == umoria_core.Action.ShowHelp
+    assert map_key(modern, p, shifted_ch('l')) == umoria_core.Action.Locate
+    assert map_key(modern, p, ch('<')) == umoria_core.Action.GoUpStairs
+    assert map_key(modern, p, ch('>')) == umoria_core.Action.GoDownStairs
+    assert map_key(modern, p, ch('g')) == umoria_core.Action.PickUp
+    assert map_key(modern, p, shifted_ch('s')) == umoria_core.Action.Run(.S)
+    assert map_key(modern, p, KeyInput.ctrl(.Char('s'))) == umoria_core.Action.Save
+    assert map_key(modern, p, KeyInput.ctrl(.Char('q'))) == umoria_core.Action.Quit
+}
+
+test "Modern keeps the modal screens and the direction prompt" {
+    let modern = umoria_core.ControlScheme.Modern
+    let inv = umoria_core.UiScreen.Inventory
+    let dir = umoria_core.UiScreen.DirPrompt(umoria_core.Action.Bash(.None))
+
+    assert map_key(modern, inv, ch('a')) == umoria_core.Action.Select(0)
+    assert map_key(modern, inv, KeyInput.new(.Escape)) == umoria_core.Action.Cancel
+    assert map_key(modern, inv, KeyInput.new(.Space)) == umoria_core.Action.NoOp
+    assert map_key(modern, umoria_core.UiScreen.QuitConfirm, ch('y')) == umoria_core.Action.Confirm
+    assert map_key(modern, dir, ch('d')) == umoria_core.Action.Bash(.E)
+    assert map_key(modern, dir, ch('a')) == umoria_core.Action.Bash(.W)
+    assert map_key(modern, dir, KeyInput.new(.Left)) == umoria_core.Action.Bash(.W)
+    assert map_key(modern, dir, KeyInput.new(.Escape)) == umoria_core.Action.Cancel
+}
+
+test "map_key_at reads the view and facing from the game" {
+    let gs = umoria_core.GameState.new(1)
+    gs.controls = umoria_core.ControlScheme.Modern
+    gs.screen = umoria_core.UiScreen.Playing
+    gs.player.facing = .E
+    assert map_key_at(gs, ch('w')) == umoria_core.Action.Move(.N)
+    gs.render_mode = .FirstPerson3D
+    assert map_key_at(gs, ch('w')) == umoria_core.Action.StepForward
+    assert map_key_at(gs, shifted_ch('w')) == umoria_core.Action.Run(.E)
 }

@@ -68,16 +68,19 @@ pub fn MouseInput.new(tile_dx: i32, tile_dy: i32, button: u8) -> MouseInput {
 
 // ------------------------------------------------------------- control schemes
 
+/// The order F4 cycles through.
 pub fn next_control_scheme(scheme: umoria_core.ControlScheme) -> umoria_core.ControlScheme {
     match scheme {
+        .Modern => .ClassicVi,
         .ClassicVi => .ArrowsNumpad,
         .ArrowsNumpad => .Wasd3D,
-        .Wasd3D => .ClassicVi,
+        .Wasd3D => .Modern,
     }
 }
 
 pub fn control_scheme_name(scheme: umoria_core.ControlScheme) -> str {
     match scheme {
+        .Modern => "Modern",
         .ClassicVi => "Classic Vi",
         .ArrowsNumpad => "Arrows + Numpad",
         .Wasd3D => "WASD 3D",
@@ -86,8 +89,27 @@ pub fn control_scheme_name(scheme: umoria_core.ControlScheme) -> str {
 
 // --------------------------------------------------------------- key mapping
 
+/// The action for a key in the game as it is now: the view and facing decide how the arrow and
+/// WASD keys move.
+pub fn map_key_at(gs: umoria_core.GameState, ev: KeyInput) -> umoria_core.Action {
+    map_key_view(gs.controls, gs.render_mode, gs.player.facing, gs.screen, ev)
+}
+
+/// `map_key_view` for the top-down view, where keys walk the compass.
 pub fn map_key(
     scheme: umoria_core.ControlScheme,
+    screen: umoria_core.UiScreen,
+    ev: KeyInput,
+) -> umoria_core.Action {
+    map_key_view(scheme, .Tiles2D, .N, screen, ev)
+}
+
+/// The action for a key. In `FirstPerson3D` the arrow and WASD keys move and turn relative to
+/// `facing`, in every scheme that uses them.
+pub fn map_key_view(
+    scheme: umoria_core.ControlScheme,
+    view: umoria_core.RenderMode,
+    facing: umoria_core.Dir,
     screen: umoria_core.UiScreen,
     ev: KeyInput,
 ) -> umoria_core.Action {
@@ -102,7 +124,7 @@ pub fn map_key(
     }
 
     match screen {
-        .Playing => map_playing(scheme, ev),
+        .Playing => map_playing(scheme, view == .FirstPerson3D, facing, ev),
         .Inventory | .Equipment | .StoreView { .. } | .SpellList { .. } | .ItemPrompt(_) => {
             map_modal(ev)
         }
@@ -149,7 +171,9 @@ pub fn map_mouse(
 
 // ------------------------------------------------------------------- playing
 
-priv fn map_playing(scheme: umoria_core.ControlScheme, ev: KeyInput) -> umoria_core.Action {
+priv fn map_playing(
+    scheme: umoria_core.ControlScheme, in3d: bool, facing: umoria_core.Dir, ev: KeyInput,
+) -> umoria_core.Action {
     if ev.ctrl {
         match ev.key {
             .Char(raw) => {
@@ -172,10 +196,100 @@ priv fn map_playing(scheme: umoria_core.ControlScheme, ev: KeyInput) -> umoria_c
     }
 
     match scheme {
+        .Modern => map_modern(ev, in3d, facing),
         .ClassicVi => map_classic_vi(ev),
-        .ArrowsNumpad => map_arrows_numpad(ev),
-        .Wasd3D => map_wasd3d(ev),
+        .ArrowsNumpad => map_arrows_numpad(ev, in3d, facing),
+        .Wasd3D => map_wasd3d(ev, in3d, facing),
     }
+}
+
+/// The default scheme. WASD and the arrows move (top-down) or walk and turn (first person),
+/// Space and Enter do the context action, and the letters that are left keep their usual
+/// commands. Shift runs. Items are used from the inventory screen.
+priv fn map_modern(ev: KeyInput, in3d: bool, facing: umoria_core.Dir) -> umoria_core.Action {
+    let raw = match ev.key {
+        .Space | .Enter => return .Context
+        .Up | .Down | .Left | .Right => return map_arrow(ev, in3d, facing) ?? .NoOp
+        .Char(c) => c
+        _ => return .NoOp
+    }
+    let (ch, shift) = normalize_char(raw, ev.shift)
+
+    if ch >= '1' && ch <= '9' {
+        if in3d {
+            return if shift { .NoOp } else { .Select(ch - '1') }
+        }
+        return match dir_from_numpad(ch) {
+            .Some(dir) => if dir == .Wait { .Stay } else if shift { .Run(dir) } else { .Move(dir) }
+            .None => .NoOp
+        }
+    }
+
+    if ch == 'w' || ch == 'a' || ch == 's' || ch == 'd' {
+        return wasd_move(ch, in3d, facing, shift) ?? .NoOp
+    }
+    if in3d && !shift && (ch == 'q' || ch == 'e') {
+        return if ch == 'q' { .TurnLeft } else { .TurnRight }
+    }
+    if ch == '<' { return .GoUpStairs }
+    if ch == '>' { return .GoDownStairs }
+    if ch == '?' || (ch == 'h' && !shift) { return .ShowHelp }
+    if !shift {
+        match ch {
+            'c' => return .ShowEquipment
+            'i' => return .ShowInventory
+            'f' => return .Search
+            'r' => return .Rest
+            _ => {}
+        }
+    }
+    if shift && ch == 'l' { return .Locate }
+    map_command_char(ch, shift)
+}
+
+/// The move for W, A, S or D. In the first-person view they walk and strafe relative to
+/// `facing`, and only forward runs; top-down they go along the compass. None for other keys.
+priv fn wasd_move(ch: u8, in3d: bool, facing: umoria_core.Dir, run: bool) -> Option<umoria_core.Action> {
+    if in3d {
+        if run { return if ch == 'w' { .Some(.Run(facing)) } else { .None } }
+        return match ch {
+            'w' => .Some(.StepForward)
+            's' => .Some(.StepBack)
+            'a' => .Some(.StrafeLeft)
+            'd' => .Some(.StrafeRight)
+            _ => .None
+        }
+    }
+    let dir: umoria_core.Dir = match ch {
+        'w' => .N
+        's' => .S
+        'a' => .W
+        'd' => .E
+        _ => { return .None }
+    }
+    .Some(if run { .Run(dir) } else { .Move(dir) })
+}
+
+/// The arrow keys: walk the compass top-down; in the first-person view Up walks forward (and
+/// runs with Shift), Down steps back, and Left and Right turn. None for other keys.
+priv fn map_arrow(ev: KeyInput, in3d: bool, facing: umoria_core.Dir) -> Option<umoria_core.Action> {
+    if in3d {
+        return match ev.key {
+            .Up => .Some(if ev.shift { .Run(facing) } else { .StepForward })
+            .Down => .Some(.StepBack)
+            .Left => .Some(.TurnLeft)
+            .Right => .Some(.TurnRight)
+            _ => .None
+        }
+    }
+    let dir: umoria_core.Dir = match ev.key {
+        .Up => .N
+        .Down => .S
+        .Left => .W
+        .Right => .E
+        _ => { return .None }
+    }
+    .Some(if ev.shift { .Run(dir) } else { .Move(dir) })
 }
 
 priv fn map_classic_vi(ev: KeyInput) -> umoria_core.Action {
@@ -214,12 +328,9 @@ priv fn map_classic_vi_char(raw: u8, raw_shift: bool) -> umoria_core.Action {
     map_command_char(ch, shift)
 }
 
-priv fn map_arrows_numpad(ev: KeyInput) -> umoria_core.Action {
+priv fn map_arrows_numpad(ev: KeyInput, in3d: bool, facing: umoria_core.Dir) -> umoria_core.Action {
     match ev.key {
-        .Up => return if ev.shift { .Run(.N) } else { .Move(.N) },
-        .Down => return if ev.shift { .Run(.S) } else { .Move(.S) },
-        .Left => return if ev.shift { .Run(.W) } else { .Move(.W) },
-        .Right => return if ev.shift { .Run(.E) } else { .Move(.E) },
+        .Up | .Down | .Left | .Right => return map_arrow(ev, in3d, facing) ?? .NoOp,
         .Char(raw) => {
             let (ch, shift) = normalize_char(raw, ev.shift);
             if ch >= '1' && ch <= '9' {
@@ -239,12 +350,9 @@ priv fn map_arrows_numpad(ev: KeyInput) -> umoria_core.Action {
     }
 }
 
-priv fn map_wasd3d(ev: KeyInput) -> umoria_core.Action {
+priv fn map_wasd3d(ev: KeyInput, in3d: bool, facing: umoria_core.Dir) -> umoria_core.Action {
     match ev.key {
-        .Up => return .StepForward,
-        .Down => return .StepBack,
-        .Left => return .TurnLeft,
-        .Right => return .TurnRight,
+        .Up | .Down | .Left | .Right => return map_arrow(ev, in3d, facing) ?? .NoOp,
         .Space => return .OpenDoor(.None),
         .Enter => return .PickUp,
         .Char(raw) => {
@@ -271,10 +379,7 @@ priv fn map_wasd3d(ev: KeyInput) -> umoria_core.Action {
 
             if !shift {
                 match ch {
-                    'w' => return .StepForward,
-                    's' => return .StepBack,
-                    'a' => return .StrafeLeft,
-                    'd' => return .StrafeRight,
+                    'w' | 's' | 'a' | 'd' => return wasd_move(ch, in3d, facing, false) ?? .NoOp,
                     'q' => return .TurnLeft,
                     'e' => return .TurnRight,
                     _ => {}
@@ -407,6 +512,13 @@ priv fn map_dir_prompt(ev: KeyInput, action: umoria_core.Action) -> umoria_core.
             match dir_from_numpad(ch) {
                 .Some(dir) => return complete_dir(action, dir),
                 .None => {}
+            }
+            match ch {
+                'w' => return complete_dir(action, .N),
+                's' => return complete_dir(action, .S),
+                'a' => return complete_dir(action, .W),
+                'd' => return complete_dir(action, .E),
+                _ => {}
             }
             .NoOp
         }

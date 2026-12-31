@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_core
+
+priv fn ec_has(list: Vec<(Action, str)>, action: Action) -> bool {
+    for entry in list { if entry.0 == action { return true } }
+    false
+}
+
+priv fn ec_label(list: Vec<(Action, str)>, action: Action) -> str {
+    for entry in list { if entry.0 == action { return entry.1.clone() } }
+    ""
+}
+
+/// A closed door, an open door and a shop door around (10, 10): north is a shop, east a closed
+/// door, west an open one.
+priv fn ec_doors() -> GameState {
+    let gs = et_arena(0)
+    et_put(mut gs, EG_STORE_DOOR, Coord.new(9, 10))
+    et_put(mut gs, EG_CLOSED_DOOR, Coord.new(10, 11))
+    let i = gs.dungeon.tile_idx(Coord.new(10, 11))
+    gs.dungeon.tiles[i].feature_id = TILE_BLOCKED_FLOOR
+    et_put(mut gs, EG_OPEN_DOOR, Coord.new(10, 9))
+    gs
+}
+
+test "context actions on an empty floor are search and rest" {
+    let gs = et_arena(0)
+    let list = context_actions(gs)
+    assert list.len() == 2
+    assert list[0].0 == .Search && list[1].0 == .Rest
+    assert list[0].1 == "Search" && list[1].1 == "Rest"
+}
+
+test "context actions offer the stairs underfoot" {
+    let gs = et_game(5, 0, .ClassicMoria)
+    enter_level(mut gs, 3, true)
+    et_no_monsters(mut gs)
+    eg_put_player(mut gs, et_find(gs, TV_DOWN_STAIR))
+    let list = context_actions(gs)
+    assert list[0].0 == .GoDownStairs && list[0].1 == "Go down stairs"
+    assert !ec_has(list, .GoUpStairs)
+
+    eg_put_player(mut gs, et_find(gs, TV_UP_STAIR))
+    let up = context_actions(gs)
+    assert up[0].0 == .GoUpStairs && !ec_has(up, .GoDownStairs)
+}
+
+test "context actions name the item underfoot and PickUp takes it" {
+    let gs = et_arena(0)
+    et_put(mut gs, 34, Coord.new(10, 10))
+    let list = context_actions(gs)
+    assert list[0].0 == .PickUp
+    assert list[0].1.starts_with("Pick up ") && list[0].1.len() > 8
+    assert step(mut gs, .Context)
+    assert eg_tval_at(gs, gs.player.pos) == TV_NOTHING
+    assert context_actions(gs).len() == 2
+}
+
+test "context actions give open, close and bash by direction, and shops" {
+    let gs = ec_doors()
+    let list = context_actions(gs)
+    assert ec_has(list, .Move(.N)) && ec_has(list, .OpenDoor(.E)) && ec_has(list, .Bash(.E))
+    assert ec_has(list, .CloseDoor(.W))
+    assert ec_label(list, .Move(.N)) == "Enter General Store"
+    assert ec_label(list, .OpenDoor(.E)) == "Open door E"
+    assert ec_label(list, .CloseDoor(.W)) == "Close door W"
+    assert list[list.len() - 2].0 == .Search && list[list.len() - 1].0 == .Rest
+}
+
+test "Space and Enter perform the first context action" {
+    let gs = ec_doors()
+    assert context_actions(gs)[0].0 == .Move(.N)
+    assert step(mut gs, .Context) && gs.screen == .StoreView { store_id: 0 }
+
+    let door = et_arena(0)
+    et_put(mut door, EG_CLOSED_DOOR, Coord.new(10, 11))
+    let i = door.dungeon.tile_idx(Coord.new(10, 11))
+    door.dungeon.tiles[i].feature_id = TILE_BLOCKED_FLOOR
+    assert context_actions(door)[0].0 == .OpenDoor(.E)
+    assert step(mut door, .Context) && eg_tval_at(door, Coord.new(10, 11)) == TV_OPEN_DOOR
+}
+
+test "a monster in a doorway is not offered as a door" {
+    let gs = ec_doors()
+    let id = spawn_monster_at(mut gs, 50, Coord.new(10, 11), true)
+    assert id != 0
+    assert !ec_has(context_actions(gs), .OpenDoor(.E))
+    assert !ec_has(context_actions(gs), .Bash(.E))
+}
+
+test "the item screens list their choices under the letters the actions take" {
+    let gs = et_arena(0)
+    assert step(mut gs, .ShowInventory) && gs.screen == .Inventory
+    let pack = screen_choices(gs)
+    assert pack.len() > 0 && pack[0].select == 0
+    assert pack[0].label.starts_with("a) ")
+    for c in pack { assert !gs.player.inventory[c.select.to_u64()].is_empty() }
+    assert step(mut gs, .Cancel)
+
+    assert step(mut gs, .ShowEquipment) && gs.screen == .Equipment
+    let worn = screen_choices(gs)
+    assert worn.len() > 0
+    for c in worn { assert !gs.player.inventory[c.select.to_u64() + EQUIP_WIELD].is_empty() }
+    assert step(mut gs, .Cancel)
+
+    assert screen_choices(gs).is_empty()
+}
+
+test "an item prompt lists only the items its action takes" {
+    let gs = et_arena(0)
+    assert step(mut gs, .Wear(.None)) && gs.screen == .ItemPrompt(.Wear(.None))
+    let wearable = screen_choices(gs)
+    assert wearable.len() > 0
+    for c in wearable {
+        let tval = gs.player.inventory[c.select.to_u64()].tval
+        assert tval >= TV_MIN_WEAR && tval <= TV_MAX_WEAR
+    }
+    assert step(mut gs, .Cancel)
+}
+
+test "a store lists its stock with prices" {
+    let gs = ec_doors()
+    assert step(mut gs, .Move(.N)) && gs.screen == .StoreView { store_id: 0 }
+    let stock = screen_choices(gs)
+    assert stock.len() == gs.stores[0].stock.len()
+    assert stock[0].select == 0
+    assert stock[0].label.starts_with("a) ") && stock[0].label.ends_with(" gp")
+}
+
+test "screen names say what is on screen" {
+    assert screen_name(.Playing) == "playing"
+    assert screen_name(.Inventory) == "inventory"
+    assert screen_name(.DirPrompt(.Bash(.None))) == "direction"
+    assert screen_name(.QuitConfirm) == "quit"
+}
+
+test "a saved game keeps Modern, and older saves still load" {
+    let gs = new_game(9, 0, 0, "Modern", .ClassicMoria, .Tiles2D, .Modern)
+    let back = deserialize_save(serialize_save(gs))
+    let .Some(m) = move back else { assert false; return }
+    assert m.controls == .Modern
+
+    let old = serialize_save(gs).replace("control_scheme=3", "control_scheme=1")
+    let .Some(a) = deserialize_save(old) else { assert false; return }
+    assert a.controls == .ArrowsNumpad
+    let older = serialize_save(gs).replace("control_scheme=3", "control_scheme=2")
+    let .Some(w) = deserialize_save(older) else { assert false; return }
+    assert w.controls == .Wasd3D
+}
+
+test "turning the player changes the facing and costs no time" {
+    let gs = et_arena(0)
+    let turn = gs.turn
+    assert step(mut gs, .TurnLeft) && gs.player.facing == .NE
+    assert step(mut gs, .TurnRight) && gs.player.facing == .E
+    assert gs.turn == turn
+}

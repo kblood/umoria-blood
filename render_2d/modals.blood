@@ -291,6 +291,16 @@ priv fn draw_spells(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, 
 priv fn draw_help(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, area: Rect) {
     let inner = open_panel(mut c, atlas, area, "Help", 580, 400)
     let rows: Vec<str> = match gs.controls {
+        .Modern => [
+            "Controls: Modern",
+            "",
+            "WASD / arrows  Move (3D: walk, and turn)",
+            "Space / Enter  Do the first action listed",
+            "Shift+move     Run",
+            "Q E            Turn, in 3D",
+            "I   inventory  C / Tab  equipment",
+            "F / R          Search, rest",
+        ]
         .ClassicVi => [
             "Controls: Classic Vi",
             "",
@@ -318,9 +328,7 @@ priv fn draw_help(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, ar
         "< >         Take stairs up, down",
         "g           Pick up",
         "i           Inventory",
-        "o c         Open, close a door",
         "Shift+E     Eat",
-        "r           Read a scroll",
         "m p z       Cast, pray, aim a wand",
         "Shift+C     Character sheet",
         "Shift+M     Map",
@@ -329,6 +337,12 @@ priv fn draw_help(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, ar
         "",
         "F1 ASCII   F2 Tiles   F3 First person   F4 Next controls",
     ]
+    if gs.controls == .Modern {
+        rows.push("Use an item from the inventory: I, then its letter")
+    } else {
+        rows.push("o c         Open, close a door")
+        rows.push("r           Read a scroll")
+    }
     for row in shared { rows.push(row.clone()) }
     lines(mut c, inner, rows, 15)
     footer(mut c, inner, "[Esc] Close")

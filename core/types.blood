@@ -772,7 +772,8 @@ pub enum WorldGenKind { ClassicMoria, CavernBsp }
 pub enum RenderMode { Ascii, Tiles2D, FirstPerson3D }
 
 @derive(Copy, Eq)
-pub enum ControlScheme { ClassicVi, ArrowsNumpad, Wasd3D }
+/// `Modern` is the default: WASD or arrows, with Space or Enter for the context action.
+pub enum ControlScheme { Modern, ClassicVi, ArrowsNumpad, Wasd3D }
 
 /// In `RealTime` the host also calls `step_realtime_tick` every `GameState.realtime_tick_ms`.
 @derive(Copy, Eq)
@@ -803,6 +804,8 @@ pub enum Action {
     ToggleSearchMode
     GoUpStairs
     GoDownStairs
+    /// The first of `context_actions`, the one Space and Enter perform.
+    Context
     Tunnel(Dir)
     OpenDoor(Dir)
     CloseDoor(Dir)

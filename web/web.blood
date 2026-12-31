@@ -30,7 +30,7 @@ pub fn web_new(seed: u32, terrain: [u8], entities: [u8], items: [u8]) -> u64 {
 }
 
 priv fn fresh(seed: u32) -> umoria_core.GameState {
-    umoria_core.new_game_at_title(seed, 0, 0, "Adventurer", .ClassicMoria, .Tiles2D, .ArrowsNumpad)
+    umoria_core.new_game_at_title(seed, 0, 0, "Adventurer", .ClassicMoria, .Tiles2D, .Modern)
 }
 
 priv fn copy_of(bytes: [u8]) -> Vec<u8> {
@@ -106,7 +106,7 @@ priv fn press(mut s: Session, k: umoria_input.KeyInput) -> u32 {
             _ => {}
         }
     }
-    let action = umoria_input.map_key(s.gs.controls, s.gs.screen, k)
+    let action = umoria_input.map_key_at(s.gs, k)
     apply(mut s, action)
 }
 
@@ -183,5 +183,118 @@ pub fn web_save(h: u64, mut out: [u8]) -> u64 {
             }
         }
         n
+    }) ?? 0
+}
+
+// ------------------------------------------------------- what the page can show
+
+/// Copies `text` into `out` if it fits, and returns its length either way, as `umoria_save` does.
+priv fn write_text(text: str, mut out: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    let n = bytes.len()
+    if n <= out.len() {
+        let i: u64 = 0
+        while i < n {
+            out[i] = bytes[i]
+            i += 1
+        }
+    }
+    n
+}
+
+/// The context actions as lines "index<TAB>label", for `umoria_context_do`. Empty unless the
+/// game is being played. Returns the length of the text, which is written to `out` if it fits.
+@export("umoria_context")
+pub fn web_context(h: u64, mut out: [u8]) -> u64 {
+    let text = std.hot.try_with_box(h, |s: Session| {
+        let lines = ""
+        if s.gs.screen is .Playing {
+            let list = umoria_core.context_actions(s.gs)
+            for i in 0..list.len() { lines.push("$i\t${list[i].1}\n") }
+        }
+        lines
+    }) ?? ""
+    write_text(text, mut out)
+}
+
+/// Performs context action `n` from `umoria_context`. Same bits as `umoria_key`.
+@export("umoria_context_do")
+pub fn web_context_do(h: u64, n: u32) -> u32 {
+    std.hot.try_with_box_mut(h, |mut s: Session| {
+        if !(s.gs.screen is .Playing) { return 0 }
+        let list = umoria_core.context_actions(s.gs)
+        if n.to_u64() >= list.len() { return 0 }
+        apply(mut s, list[n.to_u64()].0)
+    }) ?? 0
+}
+
+/// The choices on the current screen as lines "keycode<TAB>label". Pass the keycode to
+/// `umoria_key` to choose it. Letters a.. are pack or stock lines, `257` cancels, and direction
+/// prompts list the eight directions by numpad digit, `53` waiting.
+@export("umoria_choices")
+pub fn web_choices(h: u64, mut out: [u8]) -> u64 {
+    let text = std.hot.try_with_box(h, |s: Session| choice_lines(s.gs)) ?? ""
+    write_text(text, mut out)
+}
+
+priv fn choice_lines(gs: umoria_core.GameState) -> str {
+    let text = ""
+    match gs.screen {
+        .DirPrompt(_) => {
+            text.push("55\tNorthwest\n")
+            text.push("56\tNorth\n")
+            text.push("57\tNortheast\n")
+            text.push("52\tWest\n")
+            text.push("54\tEast\n")
+            text.push("49\tSouthwest\n")
+            text.push("50\tSouth\n")
+            text.push("51\tSoutheast\n")
+            text.push("53\tHere (wait)\n")
+            text.push("257\tCancel\n")
+        }
+        .QuitConfirm => {
+            text.push("121\tYes, quit\n")
+            text.push("110\tNo\n")
+        }
+        .Inventory | .Equipment | .ItemPrompt(_) | .StoreView { .. } => {
+            for c in umoria_core.screen_choices(gs) {
+                if c.select < 26 { text.push("${c.select.to_u32() + 97}\t${c.label}\n") }
+            }
+            if gs.screen is .StoreView { text.push("256\tSell an item\n") }
+            text.push("257\tCancel\n")
+        }
+        _ => {}
+    }
+    text
+}
+
+/// The current screen, render mode and control scheme, as lines "name<TAB>value". The screen is
+/// `playing`, `inventory`, `store`, `direction`, `item`, `quit` and so on; the mode is `ascii`,
+/// `2d` or `3d`.
+@export("umoria_state")
+pub fn web_state(h: u64, mut out: [u8]) -> u64 {
+    let text = std.hot.try_with_box(h, |s: Session| {
+        let mode = match s.gs.render_mode {
+            .Ascii => "ascii"
+            .Tiles2D => "2d"
+            .FirstPerson3D => "3d"
+        }
+        "screen\t${umoria_core.screen_name(s.gs.screen)}\nmode\t$mode\ncontrols\t${umoria_input.control_scheme_name(s.gs.controls)}\n"
+    }) ?? ""
+    write_text(text, mut out)
+}
+
+/// Turns the player: `steps` quarter turns right if positive, left if negative, at most eight
+/// in one call. Only on the playing screen. Same bits as `umoria_key`.
+@export("umoria_turn")
+pub fn web_turn(h: u64, steps: i32) -> u32 {
+    std.hot.try_with_box_mut(h, |mut s: Session| {
+        if !(s.gs.screen is .Playing) { return 0 }
+        let count: i32 = if steps < 0 { 0 - steps } else { steps }
+        if count > 8 { count = 8 }
+        let action = if steps < 0 { umoria_core.Action.TurnLeft } else { umoria_core.Action.TurnRight }
+        let bits: u32 = 0
+        for _ in 0..count.to_u64() { bits |= apply(mut s, action) }
+        bits
     }) ?? 0
 }

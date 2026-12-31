@@ -396,6 +396,7 @@ fn draw_status(mut f: AsciiFrame, gs: umoria_core.GameState) {
     text(mut f, col + 21, row, "]", c_dim())
 
     let keys: str = match gs.controls {
+        .Modern => "Modern"
         .ClassicVi => "Vi-keys"
         .ArrowsNumpad => "Arrows"
         .Wasd3D => "WASD"
@@ -538,12 +539,28 @@ fn draw_help(mut f: AsciiFrame, gs: umoria_core.GameState) {
     clear_view(mut f)
     text(mut f, SIDEBAR_WIDTH + 1, 1, "Commands", c_white())
     let move_help: str = match gs.controls {
+        .Modern => "WASD or arrows  move   Space  first action   (shift: run)"
         .ClassicVi => "h j k l y u b n  move   (shift: run)"
         .ArrowsNumpad => "Arrows / numpad  move   (shift: run)"
         .Wasd3D => "W/S forward/back  A/D strafe  Q/E turn"
     }
     text(mut f, SIDEBAR_WIDTH + 1, 2, move_help, c_text())
-    let lines: [str; 14] = [
+    let lines: [str; 14] = if gs.controls == .Modern { [
+        "i  inventory        c  equipment"
+        "Space  do the first action listed"
+        "f  search           r  rest"
+        "o  open door        Tab  equipment"
+        "< >  stairs         g  pick up"
+        "Shift+C  character   Shift+M  map"
+        "Shift+E  eat        Shift+R  rest"
+        "Ctrl+S  save        Ctrl+Q  quit"
+        "Use an item from i, then its letter"
+        "h or ?  this help   Esc  close a screen"
+        ""
+        ""
+        ""
+        "F1 ASCII  F2 2D  F3 3D  F4 key layout"
+    ] } else { [
         "i  inventory        e  equipment"
         "w  wear/wield       t  take off"
         "d  drop             g  pick up"
@@ -558,7 +575,7 @@ fn draw_help(mut f: AsciiFrame, gs: umoria_core.GameState) {
         "<  go up stairs     >  go down stairs"
         "C  character        ?  this help"
         "F1 ASCII  F2 2D  F3 3D  (switch view)"
-    ]
+    ] }
     for i in 0u64..14u64 {
         let row = 4 + i.to_u32()
         if row < list_bottom(f) { text(mut f, SIDEBAR_WIDTH + 1, row, lines[i], c_text()) }

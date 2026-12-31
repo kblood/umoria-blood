@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What a player can do where they stand, and what the item screens offer. Hosts show these as
+// buttons or lists; the rules are the same ones `engine_player.blood` applies to each action.
+
+namespace umoria_core
+
+/// A numbered line on an item screen. `select` is the number `Action.Select` takes there.
+pub struct Choice { pub select: u8, pub label: str }
+
+/// The actions possible on this tile and beside it, the first one first: the stairs, the item
+/// underfoot, the doors and shops around, and then Search and Rest, which are always there.
+/// Each action can be passed to `step` as it is. Space and Enter perform the first.
+pub fn context_actions(gs: GameState) -> Vec<(Action, str)> {
+    let out: Vec<(Action, str)> = []
+    let here = gs.player.pos
+    let under = eg_tval_at(gs, here)
+    if under == TV_UP_STAIR { out.push((.GoUpStairs, "Go up stairs")) }
+    if under == TV_DOWN_STAIR { out.push((.GoDownStairs, "Go down stairs")) }
+    if under != TV_NOTHING && under < TV_MAX_PICK_UP {
+        let item = gs.items[eg_item_at(gs, here)]
+        if mg_pack_slot(gs.player, item).is_some() {
+            out.push((.PickUp, "Pick up ${eg_item_name(item)}"))
+        }
+    }
+    for d in EG_DIRS {
+        let at = here.step(d)
+        // A monster in the doorway is in the way, so the door cannot be used.
+        if mg_monster_at(gs, at) != 0 { continue }
+        let tval = eg_tval_at(gs, at)
+        if tval == TV_CLOSED_DOOR {
+            out.push((.OpenDoor(d), "Open door ${eg_dir_name(d)}"))
+            out.push((.Bash(d), "Bash door ${eg_dir_name(d)}"))
+        } else if tval == TV_OPEN_DOOR {
+            out.push((.CloseDoor(d), "Close door ${eg_dir_name(d)}"))
+        } else if tval == TV_STORE_DOOR {
+            let store_id = gs.items[eg_item_at(gs, at)].p1.to_u8()
+            out.push((.Move(d), "Enter ${store_name(store_id)}"))
+        }
+    }
+    out.push((.Search, "Search"))
+    out.push((.Rest, "Rest"))
+    out
+}
+
+/// The numbered lines of the current item screen: the pack, the worn equipment, the items a
+/// prompt accepts, or a store's stock. Empty on other screens.
+pub fn screen_choices(gs: GameState) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    match gs.screen {
+        .Inventory => {
+            for i in 0..EQUIP_WIELD {
+                if gs.player.inventory[i].is_empty() { continue }
+                out.push(Choice { select: i.to_u8(), label: "${eg_letter(i)}) ${eg_item_name(gs.player.inventory[i])}" })
+            }
+        }
+        .Equipment => {
+            for i in EQUIP_WIELD..gs.player.inventory.len() {
+                if gs.player.inventory[i].is_empty() { continue }
+                let n = i - EQUIP_WIELD
+                out.push(Choice { select: n.to_u8(), label: "${eg_letter(n)}) ${eg_item_name(gs.player.inventory[i])}" })
+            }
+        }
+        .ItemPrompt(pending) => {
+            let (lo, hi) = eg_item_range(pending)
+            for i in 0..EQUIP_WIELD {
+                let tval = gs.player.inventory[i].tval
+                if gs.player.inventory[i].is_empty() || tval < lo || tval > hi { continue }
+                out.push(Choice { select: i.to_u8(), label: "${eg_letter(i)}) ${eg_item_name(gs.player.inventory[i])}" })
+            }
+        }
+        .StoreView { store_id } => {
+            if store_id.to_u64() < gs.stores.len() {
+                let s = store_id.to_u64()
+                for i in 0..gs.stores[s].stock.len() {
+                    let item = gs.stores[s].stock[i].item
+                    let cost = gs.stores[s].stock[i].cost
+                    out.push(Choice { select: i.to_u8(), label: "${eg_letter(i)}) ${eg_item_name(item)} for $cost gp" })
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// What the screen is called, for hosts that show or announce it.
+pub fn screen_name(screen: UiScreen) -> str {
+    match screen {
+        .Title => "title"
+        .CharacterCreation => "character"
+        .Playing => "playing"
+        .Inventory => "inventory"
+        .Equipment => "equipment"
+        .CharacterSheet => "character sheet"
+        .SpellList { .. } => "spells"
+        .StoreView { .. } => "store"
+        .Map => "map"
+        .Help => "help"
+        .Messages => "messages"
+        .Options => "options"
+        .Recall => "recall"
+        .DirPrompt(_) => "direction"
+        .ItemPrompt(_) => "item"
+        .QuitConfirm => "quit"
+        .Death => "death"
+        .Victory => "victory"
+    }
+}
+
+priv fn eg_dir_name(d: Dir) -> str {
+    match d {
+        .N => "N"
+        .NE => "NE"
+        .E => "E"
+        .SE => "SE"
+        .S => "S"
+        .SW => "SW"
+        .W => "W"
+        .NW => "NW"
+        _ => ""
+    }
+}

@@ -46,6 +46,7 @@ priv fn eg_play(mut gs: GameState, action: Action) -> EgResult {
         }
         .GoUpStairs => eg_take_stairs(mut gs, true)
         .GoDownStairs => eg_take_stairs(mut gs, false)
+        .Context => eg_context(mut gs)
 
         .OpenDoor(dir) => match eg_find_dir(mut gs, action, dir, TV_CLOSED_DOOR, "You do not see anything you can open there.") {
             .Some(d) => eg_open_door(mut gs, here.step(d))
@@ -78,11 +79,11 @@ priv fn eg_play(mut gs: GameState, action: Action) -> EgResult {
 
         .PickUp => eg_pick_up(mut gs)
         .Drop(slot) => match slot {
-            .None => eg_ask_item(mut gs, action, 1, TV_MAX_PICK_UP, "You have nothing to drop.")
+            .None => eg_ask_item(mut gs, action, "You have nothing to drop.")
             .Some(n) => eg_drop(mut gs, n.to_u64())
         }
         .Wear(slot) => match slot {
-            .None => eg_ask_item(mut gs, action, TV_MIN_WEAR, TV_MAX_WEAR, "You have nothing to wear or wield.")
+            .None => eg_ask_item(mut gs, action, "You have nothing to wear or wield.")
             .Some(n) => eg_wear(mut gs, n.to_u64())
         }
         .TakeOff(slot) => match slot {
@@ -96,23 +97,23 @@ priv fn eg_play(mut gs: GameState, action: Action) -> EgResult {
         }
         .SwapWeapon => eg_swap_weapon(mut gs)
         .Eat(slot) => match slot {
-            .None => eg_ask_item(mut gs, action, TV_FOOD, TV_FOOD, "You are not carrying any food.")
+            .None => eg_ask_item(mut gs, action, "You are not carrying any food.")
             .Some(n) => eg_consume(mut gs, action, n.to_u64())
         }
         .Quaff(slot) => match slot {
-            .None => eg_ask_item(mut gs, action, TV_POTION1, TV_POTION2, "You are not carrying any potions.")
+            .None => eg_ask_item(mut gs, action, "You are not carrying any potions.")
             .Some(n) => eg_consume(mut gs, action, n.to_u64())
         }
         .ReadScroll(slot) => match slot {
-            .None => eg_ask_item(mut gs, action, TV_SCROLL1, TV_SCROLL2, "You are not carrying any scrolls.")
+            .None => eg_ask_item(mut gs, action, "You are not carrying any scrolls.")
             .Some(n) => eg_consume(mut gs, action, n.to_u64())
         }
         .UseStaff(slot) => match slot {
-            .None => eg_ask_item(mut gs, action, TV_STAFF, TV_STAFF, "You are not carrying any staffs.")
+            .None => eg_ask_item(mut gs, action, "You are not carrying any staffs.")
             .Some(n) => eg_consume(mut gs, action, n.to_u64())
         }
         .AimWand { slot, dir } => match slot {
-            .None => eg_ask_item(mut gs, action, TV_WAND, TV_WAND, "You are not carrying any wands.")
+            .None => eg_ask_item(mut gs, action, "You are not carrying any wands.")
             .Some(n) => {
                 if dir == .None && mg_holds(gs, n.to_u64(), TV_WAND, TV_WAND) {
                     return eg_show(mut gs, .DirPrompt(action))
@@ -121,7 +122,7 @@ priv fn eg_play(mut gs: GameState, action: Action) -> EgResult {
             }
         }
         .Throw { slot, dir } => match slot {
-            .None => eg_ask_item(mut gs, action, 1, TV_MAX_PICK_UP, "You have nothing to throw.")
+            .None => eg_ask_item(mut gs, action, "You have nothing to throw.")
             .Some(n) => {
                 if !eg_in_pack(gs, n.to_u64()) { return eg_say(mut gs, "You have no such item.") }
                 if dir == .None { return eg_show(mut gs, .DirPrompt(action)) }
@@ -155,6 +156,13 @@ priv fn eg_play(mut gs: GameState, action: Action) -> EgResult {
         .Inscribe(_) => eg_say(mut gs, "You have nothing to write with.")
         _ => .Ignored
     }
+}
+
+/// The first context action, as if the player had chosen it.
+priv fn eg_context(mut gs: GameState) -> EgResult {
+    let list = context_actions(gs)
+    if list.is_empty() { return .Ignored }
+    eg_play(mut gs, list[0].0)
 }
 
 // ----------------------------------------------------------------- helpers
@@ -263,8 +271,23 @@ priv fn eg_use_action(gs: GameState, n: u64) -> Action {
     }
 }
 
-/// Opens the item prompt if the pack holds a `tval` in `lo..=hi`.
-priv fn eg_ask_item(mut gs: GameState, action: Action, lo: u8, hi: u8, nothing: str) -> EgResult {
+/// The tvals an item prompt for `action` accepts, as `lo..=hi`.
+priv fn eg_item_range(action: Action) -> (u8, u8) {
+    match action {
+        .Wear(_) => (TV_MIN_WEAR, TV_MAX_WEAR)
+        .Eat(_) => (TV_FOOD, TV_FOOD)
+        .Quaff(_) => (TV_POTION1, TV_POTION2)
+        .ReadScroll(_) => (TV_SCROLL1, TV_SCROLL2)
+        .UseStaff(_) => (TV_STAFF, TV_STAFF)
+        .AimWand { .. } => (TV_WAND, TV_WAND)
+        .Sell { .. } => (0, 255)
+        _ => (1, TV_MAX_PICK_UP)
+    }
+}
+
+/// Opens the item prompt if the pack holds an item the action takes.
+priv fn eg_ask_item(mut gs: GameState, action: Action, nothing: str) -> EgResult {
+    let (lo, hi) = eg_item_range(action)
     for i in 0..EQUIP_WIELD {
         let tval = gs.player.inventory[i].tval
         if tval >= lo && tval <= hi { return eg_show(mut gs, .ItemPrompt(action)) }

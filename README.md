@@ -28,6 +28,8 @@ Kør fra projektets rod, så `assets/` findes (ellers brug `--assets DIR`).
 
 I vinduet: `F1`/`F2`/`F3` vælger visning, `F5` skifter cyklisk, `F4` skifter taster, `Ctrl+G` skifter banegenerator, `Ctrl+S` gemmer, `?` viser hjælp.
 
+Standardtasterne er *Modern*: WASD eller piletaster bevæger, i 3D går og drejer de i forhold til blikretningen (Q/E drejer). `Space` eller `Enter` udfører den første handling i listen (trappe, samle op, dør, butik; ellers søg og hvil). `I`, `C` og `Tab` viser beholdning og udstyr. Gamle tastevalg findes stadig med `F4` og `--controls vi|arrows|wasd`.
+
 ## Eksportér til Bloodshot
 
 ```sh

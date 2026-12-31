@@ -18,16 +18,16 @@ test "no arguments give the documented defaults" {
     assert c.mode.is_none() && c.seed == 42 && c.width == 960 && c.height == 600
     assert c.save == "umoria_save.txt" && c.assets == "assets" && c.name == "Adventurer"
     let gs = provide { std.sys.MemFs } { start_game(c, false)? }
-    assert gs.screen == .Title && gs.render_mode == .Tiles2D && gs.controls == .ArrowsNumpad
+    assert gs.screen == .Title && gs.render_mode == .Tiles2D && gs.controls == .Modern
 }
 
-test "options are read, and the 3D view defaults to WASD" {
+test "options are read, and the 3D view uses the Modern scheme" {
     let c = parse_args(["--mode", "3d", "--gen", "cavern", "--depth", "2", "--seed", "77", "--name", "Åse"])?
     let gs = provide { std.sys.MemFs } { start_game(c, false)? }
     assert gs.screen == .Playing && gs.dungeon.level == 2 && gs.world_gen == .CavernBsp
     // Seed 77 arrives with a wall to the north.
     assert gs.dungeon.get_tile(gs.player.pos.step(gs.player.facing)).is_open()
-    assert gs.render_mode == .FirstPerson3D && gs.controls == .Wasd3D && gs.player.name == "Åse"
+    assert gs.render_mode == .FirstPerson3D && gs.controls == .Modern && gs.player.name == "Åse"
 }
 
 test "bad command lines are refused" {

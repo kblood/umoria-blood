@@ -50,7 +50,6 @@ priv fn run(cli: Cli) -> u8
             if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
                 fail Failed { msg: "ingen terminal at spille i / no terminal to play in; try --screenshot FILE.png" }
             }
-            if cli.controls.is_none() && cli.load.is_none() { gs.controls = .ClassicVi }
             umoria_core.add_message(mut gs, "No X11 display: playing in the terminal.")
             run_terminal(mut gs, cli.save)?
         }
@@ -73,7 +72,7 @@ fn start_game(cli: Cli, headless: bool) -> umoria_core.GameState needs { std.sys
     }
     let mode = cli.mode ?? .Tiles2D
     let gen_kind = cli.gen_kind ?? .ClassicMoria
-    let controls = cli.controls ?? default_controls(mode)
+    let controls = cli.controls ?? .Modern
     let depth = cli.depth ?? 0
     if depth == 0 && !headless {
         return umoria_core.new_game_at_title(

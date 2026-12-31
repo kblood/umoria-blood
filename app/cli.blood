@@ -64,10 +64,11 @@ fn parse_args(args: Vec<str>) -> Cli fails { Usage } {
             })
         } else if flag == "--controls" {
             cli.controls = .Some(match value {
+                "modern" => .Modern
                 "vi" => .ClassicVi
                 "arrows" => .ArrowsNumpad
                 "wasd" => .Wasd3D
-                _ => { fail one_of(flag, "vi, arrows, wasd", value) }
+                _ => { fail one_of(flag, "modern, vi, arrows, wasd", value) }
             })
         } else if flag == "--seed" {
             cli.seed = number(flag, value, 0, 4294967295)?.to_u32()
@@ -124,13 +125,6 @@ fn render_mode_of(m: Mode) -> umoria_core.RenderMode {
     }
 }
 
-fn default_controls(m: Mode) -> umoria_core.ControlScheme {
-    match m {
-        .Ascii | .Tui => .ClassicVi
-        .Tiles2D => .ArrowsNumpad
-        .FirstPerson3D => .Wasd3D
-    }
-}
 
 const HELP: str = r#"UMoria-Blood - The Dungeons of Moria
 
@@ -145,7 +139,8 @@ Visning / View:
 
 Spil / Game:
   --gen classic|cavern       Banegenerator / Level generator  [classic]
-  --controls vi|arrows|wasd  Taster / Keys  [vi: ascii, tui; arrows: 2d; wasd: 3d]
+  --controls modern|vi|arrows|wasd  Taster / Keys  [modern]
+                             modern: WASD/arrows, Space acts; vi, arrows, wasd are the old layouts
   --seed N                   Tilfældighedsfrø / Random seed  [42]
   --depth N                  Start på dybde N, 0 = byen / Start at depth N, 0 = town  [0]
   --race 0..7                0 Human, 1 Half-Elf, 2 Elf, 3 Halfling,
@@ -163,7 +158,11 @@ Uden skærm / Without a display:
 
 Taster / Keys:
   F1 ASCII   F2 2D   F3 3D   F5 næste visning / next view   F4 taster / key layout
+  WASD / arrows         Gå / walk (3D: frem, tilbage, sidelæns / forward, back, strafe)
+  Q E / ←  →          Drej i 3D / turn in 3D
+  Space / Enter       Første handling: trappe, løft, dør, butik / first action: stairs, pick up, door, shop
+  I / C / Tab         Beholdning, udstyr / inventory, equipment
   Ctrl+G, Shift+F5           Skift banegenerator / Switch level generator (new levels)
-  Ctrl+S, Shift+S            Gem / Save
+  Ctrl+S                     Gem / Save
   ?                          Hjælp i spillet / Help in the game
 "#

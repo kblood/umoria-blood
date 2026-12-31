@@ -155,6 +155,14 @@ priv fn draw_store(mut cv: Canvas, atlas: Atlas3D, gs: umoria_core.GameState, id
 /// Keys as the input mapper reads them, for the player's chosen layout.
 priv fn draw_help(mut cv: Canvas, atlas: Atlas3D, gs: umoria_core.GameState) {
     let rows: Vec<Row> = match gs.controls {
+        .Modern => [
+            plain("W S / A D    walk ahead and back / sidestep (arrows too)")
+            plain("Q / E        turn left / right (Left, Right too)")
+            plain("Space / Enter  do the first action listed")
+            plain("Shift+W      run ahead")
+            plain("I / C / Tab  inventory / equipment")
+            plain("F / R        search / rest")
+        ]
         .Wasd3D => [
             plain("W S / A D    step ahead and back / sidestep")
             plain("Q / E        turn left / right 45 degrees")
@@ -176,7 +184,7 @@ priv fn draw_help(mut cv: Canvas, atlas: Atlas3D, gs: umoria_core.GameState) {
     rows.push(plain("z / Shift+Z  aim a wand / use a staff"))
     rows.push(plain("< / >        take stairs up / down"))
     rows.push(plain("Shift+E / R  eat / rest"))
-    rows.push(plain("Shift+M / C  map / character"))
+    rows.push(plain("Shift+M / Shift+C  map / character"))
     rows.push(plain("F1 F2 F3     ASCII, 2D tiles, 3D view   F4  key layout"))
     rows.push(faint("On the map, red is a monster and blue a staircase."))
     draw_list(mut cv, atlas, "Help", rows, "[Esc] close")

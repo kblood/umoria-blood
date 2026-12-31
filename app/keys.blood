@@ -59,7 +59,7 @@ fn command_for(gs: umoria_core.GameState, k: umoria_input.KeyInput) -> Command {
             _ => {}
         }
     }
-    .Play(umoria_input.map_key(gs.controls, gs.screen, k))
+    .Play(umoria_input.map_key_at(gs, k))
 }
 
 /// The action for a click at a window pixel. Only the tile view has a grid to click on, and the
