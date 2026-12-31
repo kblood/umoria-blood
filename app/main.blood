@@ -26,7 +26,7 @@ pub fn main() -> u8 {
 struct Failed { msg: str }
 
 priv fn run(cli: Cli) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, umoria_window.X11Host } fails { Failed } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.sys.Poll, umoria_window.X11Host } fails { Failed } {
     if cli.help {
         print(HELP)?
         return 0
@@ -128,8 +128,18 @@ fn save_game(gs: umoria_core.GameState, path: str) -> bool needs { std.sys.Fs } 
 }
 
 /// Carries out a command. True if there is something new to draw.
-fn perform(mut gs: umoria_core.GameState, cmd: Command, save_path: str) -> bool needs { std.sys.Fs } {
+fn perform(mut gs: umoria_core.GameState, mut auto: umoria_core.Autoplay, cmd: Command, save_path: str) -> bool needs { std.sys.Fs } {
+    // While the demo plays, any input stops it and is not acted on. The player's game is never
+    // saved from the demo, because the demo's game is the one on screen.
+    if auto.is_on() {
+        umoria_core.autoplay_stop(mut auto, mut gs)
+        return true
+    }
     match cmd {
+        .ToggleDemo => {
+            umoria_core.autoplay_start(mut auto, mut gs)
+            true
+        }
         .ToggleWorldGen => {
             let next: umoria_core.WorldGenKind = if gs.world_gen == .ClassicMoria { .CavernBsp } else { .ClassicMoria }
             let _ = umoria_core.step(mut gs, .SetWorldGen(next))
@@ -177,12 +187,15 @@ priv fn read_atlas(dir: str, name: str) -> Vec<u8> needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => [] }
 }
 
-fn draw(gs: umoria_core.GameState, art: Art, size: Size) -> Vec<u8> {
-    match gs.render_mode {
+/// The frame for the current view, with a DEMO badge while the demo plays.
+fn draw(gs: umoria_core.GameState, art: Art, size: Size, demo: bool) -> Vec<u8> {
+    let rgba = match gs.render_mode {
         .Ascii => draw_ascii(gs, size)
         .Tiles2D => umoria_2d.render_2d_frame(gs, art.tiles, size.w, size.h)
         .FirstPerson3D => umoria_3d.render_3d_frame(gs, art.solid, size.w, size.h)
     }
+    if demo { umoria_ascii.stamp_banner(mut rgba, size.w, size.h, "DEMO") }
+    rgba
 }
 
 priv fn draw_ascii(gs: umoria_core.GameState, size: Size) -> Vec<u8> {
@@ -192,14 +205,16 @@ priv fn draw_ascii(gs: umoria_core.GameState, size: Size) -> Vec<u8> {
 // ------------------------------------------------------------------- window
 
 priv fn run_window(mut gs: umoria_core.GameState, win: umoria_window.HostWindow, cli: Cli, opened: Size)
-    needs { std.sys.Fs, std.sys.Stdio, umoria_window.X11Host } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, umoria_window.X11Host } {
     let art = load_art(cli.assets)
     let window = opened
     let dirty = true
+    let auto = umoria_core.Autoplay.new()
+    let pace = std.time.Timer.start()
     while !gs.quit_requested {
         if dirty {
             let frame = frame_size(window)
-            let _ = win.present_rgba(draw(gs, art, frame), frame.w, frame.h)
+            let _ = win.present_rgba(draw(gs, art, frame, auto.is_on()), frame.w, frame.h)
             dirty = false
         }
         let idle = true
@@ -210,12 +225,12 @@ priv fn run_window(mut gs: umoria_core.GameState, win: umoria_window.HostWindow,
             match ev {
                 .Key { code, shift, ctrl } => {
                     if window_key(code, shift, ctrl) is .Some(key) {
-                        if perform(mut gs, command_for(gs, key), cli.save) { dirty = true }
+                        if perform(mut gs, mut auto, command_for(gs, key), cli.save) { dirty = true }
                     }
                 }
                 .Mouse { x, y, button } => {
                     let action = click_action(gs, frame_size(window), window, x, y, button)
-                    if perform(mut gs, .Play(action), cli.save) { dirty = true }
+                    if perform(mut gs, mut auto, .Play(action), cli.save) { dirty = true }
                 }
                 .Resize { w, h } => {
                     window = Size { w, h }
@@ -224,9 +239,20 @@ priv fn run_window(mut gs: umoria_core.GameState, win: umoria_window.HostWindow,
                 .Close => { gs.quit_requested = true }
             }
         }
+        // The demo acts every DEMO_INTERVAL_MS, whatever the frame rate.
+        if !auto.is_on() {
+            pace = std.time.Timer.start()
+        } else if pace.elapsed_ms() >= DEMO_INTERVAL_MS {
+            pace = std.time.Timer.start()
+            if umoria_core.autoplay_tick(mut auto, mut gs) { dirty = true }
+            idle = false
+        }
         if idle { win.sleep_ms(16) }
     }
 }
+
+/// How long the demo waits between two of its actions.
+priv const DEMO_INTERVAL_MS: u64 = 250
 
 // ----------------------------------------------------------------- terminal
 
@@ -236,7 +262,7 @@ priv const LEAVE_SCREEN: str = "\x1b[0m\x1b[?25h\x1b[?1049l"
 
 /// Plays in the terminal. Input that is not a terminal is read to its end.
 fn run_terminal(mut gs: umoria_core.GameState, save_path: str) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.sys.Poll } fails { Failed } {
     gs.render_mode = .Ascii
     let input = std.os.from_raw(0)
     let cooked = (try std.sys.Tty.raw_mode(input)).ok()
@@ -251,23 +277,56 @@ fn run_terminal(mut gs: umoria_core.GameState, save_path: str) -> u8
 }
 
 priv fn terminal_loop(mut gs: umoria_core.GameState, save_path: str)
-    needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Poll } fails { Failed } {
     print(ENTER_SCREEN)?
+    let auto = umoria_core.Autoplay.new()
+    let pace = std.time.Timer.start()
     let chunk = std.bytes.Bytes.new()
     let dirty = true
+    let poller = try {
+        let p = std.sys.Poll.open()?
+        std.sys.Poll.register(mut p, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+        p
+    } catch { std.sys.IoError { .. } => { fail Failed { msg: "cannot read the keyboard" } } }
     while !gs.quit_requested {
-        if dirty { print(umoria_ascii.frame_to_ansi(umoria_ascii.render_ascii_frame(gs, 80, 24, true)))? }
-        dirty = false
-        chunk.clear()
-        let got = try {
-            std.sys.Stdio.read_in(mut chunk)?
-        } catch { std.sys.IoError { .. } => { fail Failed { msg: "cannot read the keyboard" } } }
-        if got == 0 { return }
-        for key in terminal_keys(chunk.view_of()) {
-            if gs.quit_requested { break }
-            if perform(mut gs, terminal_command(gs, key), save_path) { dirty = true }
+        if dirty {
+            print(umoria_ascii.frame_to_ansi(umoria_ascii.render_ascii_frame(gs, 80, 24, true)))?
+            if auto.is_on() { print(DEMO_BADGE)? }
         }
+        dirty = false
+        // Wait for a key, or until the demo's next action is due.
+        let waited = pace.elapsed_ms()
+        let timeout: Option<u64> = if auto.is_on() {
+            .Some(if waited >= DEMO_INTERVAL_MS { 0 } else { (DEMO_INTERVAL_MS - waited) * 1000000 })
+        } else { .None }
+        if key_ready(mut poller, timeout)? {
+            chunk.clear()
+            let got = try {
+                std.sys.Stdio.read_in(mut chunk)?
+            } catch { std.sys.IoError { .. } => { fail Failed { msg: "cannot read the keyboard" } } }
+            if got == 0 { return }
+            for key in terminal_keys(chunk.view_of()) {
+                if gs.quit_requested { break }
+                if perform(mut gs, mut auto, terminal_command(gs, key), save_path) { dirty = true }
+            }
+        } else if auto.is_on() {
+            pace = std.time.Timer.start()
+            if umoria_core.autoplay_tick(mut auto, mut gs) { dirty = true }
+        }
+        if !auto.is_on() { pace = std.time.Timer.start() }
     }
+}
+
+/// White on red, in the top-left corner, over the terminal's frame.
+priv const DEMO_BADGE: str = "\x1b[1;1H\x1b[1;97;41m DEMO \x1b[0m"
+
+/// Whether stdin has a key to read, waiting up to `timeout_ns` (or for ever when None).
+priv fn key_ready(mut p: std.sys.Poller, timeout_ns: Option<u64>) -> bool needs { std.sys.Poll } fails { Failed } {
+    let events: Vec<std.sys.PollEvent> = []
+    let n = try {
+        std.sys.Poll.wait(mut p, mut events, timeout_ns)?
+    } catch { std.sys.IoError { .. } => { fail Failed { msg: "cannot read the keyboard" } } }
+    n > 0
 }
 
 /// `command_for`, without the views a terminal cannot show. Ctrl+C asks to quit, and a second
@@ -297,7 +356,7 @@ priv fn print(s: str) needs { std.sys.Stdio } fails { Failed } {
 priv fn write_screenshot(gs: umoria_core.GameState, cli: Cli, path: str)
     needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let size = Size { w: cli.width, h: cli.height }
-    let rgba = if gs.render_mode == .Ascii { draw_ascii(gs, size) } else { draw(gs, load_art(cli.assets), size) }
+    let rgba = if gs.render_mode == .Ascii { draw_ascii(gs, size) } else { draw(gs, load_art(cli.assets), size, false) }
     make_parent(path)?
     if !umoria_window.save_png(path, rgba, size.w, size.h) { fail Failed { msg: "cannot write $path" } }
     print("$path\n")?

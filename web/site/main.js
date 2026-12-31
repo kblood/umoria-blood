@@ -8,14 +8,19 @@ const note = document.getElementById('note');
 const bar = document.getElementById('actions');
 const panel = document.getElementById('choices');
 const wheel = document.getElementById('wheel');
+const demoButton = document.getElementById('demo');
 const ring = document.getElementById('ring');
 const ctx = canvas.getContext('2d');
 const SAVE_KEY = 'umoria-blood.save';
 const NAMED = {
   Enter: 256, Escape: 257, Backspace: 258, Tab: 259,
   ArrowUp: 260, ArrowDown: 261, ArrowLeft: 262, ArrowRight: 263,
-  F1: 264, F2: 265, F3: 266, F4: 267, F5: 268,
+  F1: 264, F2: 265, F3: 266, F4: 267, F5: 268, F6: 269,
 };
+// The demo plays one action this often, whatever the frame rate.
+const DEMO_MS = 250;
+// Keys that are only held down, so they never stop the demo on their own.
+const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock']);
 const KEY = { space: 32, enter: 256, esc: 257, inventory: 105, equipment: 99, help: 63, map: 109, save: 115, quit: 113 };
 // Numpad digit for each step, with y growing downwards.
 const DIGIT = { '-1,1': 49, '0,1': 50, '1,1': 51, '-1,0': 52, '1,0': 54, '-1,-1': 55, '0,-1': 56, '1,-1': 57 };
@@ -47,6 +52,7 @@ let wheelOpen = false;
 let suppressClick = false;
 let press = null;
 let padPrev = [];
+let demoAt = 0;
 const repeats = { move: { key: null, at: 0 }, turn: { key: null, at: 0 }, menu: { key: null, at: 0 } };
 
 const bytes = (ptr, len) => new Uint8Array(wasm.memory.buffer, ptr, len);
@@ -166,12 +172,26 @@ function turnBy(steps) {
   act(() => wasm.umoria_turn(game, steps));
 }
 
+// Whether the demo is playing. Its game is on screen while it does, and the player's is kept.
+function demoOn() {
+  return !!game && !dead && !!wasm.umoria_demo_on(game);
+}
+
+// Any input stops a running demo, and is not acted on: this is how it stops.
+function stopDemo() {
+  act(() => wasm.umoria_demo_stop(game));
+}
+
 function button(label, onClick) {
   const b = document.createElement('button');
   b.type = 'button';
   b.textContent = label;
   b.addEventListener('click', () => {
     b.blur();
+    if (demoOn()) {
+      stopDemo();
+      return;
+    }
     onClick();
   });
   return b;
@@ -195,6 +215,7 @@ function refresh() {
   }
   if (choiceIndex >= choices.length) choiceIndex = 0;
   if (wheelOpen && screen !== 'playing') closeWheel();
+  demoButton.textContent = demoOn() ? 'Stop demo' : 'Demo';
   renderBar();
   renderPanel();
 }
@@ -261,6 +282,7 @@ function wheelEntries() {
     ['Map', () => keyAct(KEY.map)],
     ['Save', () => keyAct(KEY.save, false, true)],
     ['Quit', () => keyAct(KEY.quit, false, true)],
+    ['Demo mode', () => act(() => wasm.umoria_demo_toggle(game))],
   ];
   return entries.concat(fixed.map(([label, run]) => ({ label, run })));
 }
@@ -271,6 +293,10 @@ function clampTo(value, lo, hi) {
 
 // Opens the wheel centred on (x, y), or on the view when no point is given. Playing only.
 function openWheel(x, y) {
+  if (demoOn()) {
+    stopDemo();
+    return;
+  }
   if (!game || wheelOpen || screen !== 'playing') return;
   const box = canvas.getBoundingClientRect();
   wheelItems = wheelEntries();
@@ -327,6 +353,11 @@ wheel.addEventListener('contextmenu', (event) => {
 // ------------------------------------------------------------------ keyboard
 
 addEventListener('keydown', (event) => {
+  if (demoOn() && event.key !== 'F6' && !MODIFIER_KEYS.has(event.key)) {
+    event.preventDefault();
+    stopDemo();
+    return;
+  }
   // Tab opens the action wheel and never moves browser focus.
   if (event.key === 'Tab') {
     event.preventDefault();
@@ -358,11 +389,24 @@ addEventListener('keydown', (event) => {
 
 for (const b of document.querySelectorAll('button[data-key]')) {
   b.addEventListener('click', () => {
-    keyAct(Number(b.dataset.key), false, b.dataset.ctrl === '1');
     b.blur();
+    if (demoOn()) {
+      stopDemo();
+      return;
+    }
+    keyAct(Number(b.dataset.key), false, b.dataset.ctrl === '1');
   });
 }
+demoButton.addEventListener('click', () => {
+  demoButton.blur();
+  if (demoOn()) stopDemo();
+  else act(() => wasm.umoria_demo_toggle(game));
+});
 document.getElementById('new').addEventListener('click', () => {
+  if (demoOn()) {
+    stopDemo();
+    return;
+  }
   if (!confirm('Delete the saved game and start again?')) return;
   try { localStorage.removeItem(SAVE_KEY); } catch {}
   location.reload();
@@ -392,6 +436,11 @@ canvas.addEventListener('contextmenu', (event) => {
 
 // Drag turns in the first-person view. A long press on touch opens the wheel.
 canvas.addEventListener('pointerdown', (event) => {
+  if (demoOn()) {
+    stopDemo();
+    suppressClick = true;
+    return;
+  }
   if (!game || event.button !== 0) return;
   press = { id: event.pointerId, x: event.clientX, y: event.clientY, last: event.clientX, accum: 0, timer: 0 };
   if (event.pointerType === 'touch') {
@@ -483,6 +532,10 @@ function pollPad(now) {
   padPrev = down;
   const fresh = (i) => down[i] && !was[i];
   const axis = (i) => pad.axes[i] ?? 0;
+  if (demoOn()) {
+    if (down.some((v, i) => v && !was[i]) || Math.hypot(axis(0), axis(1)) > STICK_DEAD) stopDemo();
+    return;
+  }
 
   // Direction: the d-pad, else the left stick snapped to eight ways.
   const dx = Number(down[15]) - Number(down[14]);
@@ -546,6 +599,14 @@ function pollPad(now) {
 }
 
 function loop(now) {
+  if (demoOn()) {
+    if (now - demoAt >= DEMO_MS) {
+      demoAt = now;
+      act(() => wasm.umoria_demo_tick(game));
+    }
+  } else {
+    demoAt = now;
+  }
   pollPad(now);
   requestAnimationFrame(loop);
 }

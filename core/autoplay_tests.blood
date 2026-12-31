@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_core
+
+priv fn ap_game(seed: u32) -> GameState {
+    new_game(seed, 0, 0, "Tester", .ClassicMoria, .Tiles2D, .Modern)
+}
+
+test "stopping the demo gives back the player's game exactly" {
+    let gs = ap_game(42)
+    let before = serialize_save(gs)
+    let ap = Autoplay.new()
+    autoplay_start(mut ap, mut gs)
+    assert ap.is_on() && serialize_save(gs) != before
+    for _ in 0..200 { let _ = autoplay_tick(mut ap, mut gs) }
+    autoplay_stop(mut ap, mut gs)
+    assert !ap.is_on()
+    assert serialize_save(gs) == before
+}
+
+test "a demo that stops at once leaves the player's game as it was" {
+    let gs = ap_game(7)
+    gs.screen = .Map
+    let before = serialize_save(gs)
+    let ap = Autoplay.new()
+    autoplay_start(mut ap, mut gs)
+    autoplay_stop(mut ap, mut gs)
+    assert gs.screen == .Map && serialize_save(gs) == before
+}
+
+test "the demo does nothing while it is off" {
+    let gs = ap_game(3)
+    let before = serialize_save(gs)
+    let ap = Autoplay.new()
+    assert !autoplay_tick(mut ap, mut gs)
+    autoplay_stop(mut ap, mut gs)
+    assert !ap.is_on() && ap.actions == 0 && serialize_save(gs) == before
+}
+
+test "a second start does not restart the demo" {
+    let gs = ap_game(5)
+    let ap = Autoplay.new()
+    autoplay_start(mut ap, mut gs)
+    for _ in 0..10 { let _ = autoplay_tick(mut ap, mut gs) }
+    let games = ap.games
+    autoplay_start(mut ap, mut gs)
+    assert ap.games == games && ap.actions == 10
+}
+
+test "the demo leaves town and goes down" {
+    let gs = ap_game(11)
+    let ap = Autoplay.new()
+    autoplay_start(mut ap, mut gs)
+    let turn = gs.turn
+    let steps: u64 = 0
+    while gs.dungeon.level == 0 && steps < 3000 {
+        let _ = autoplay_tick(mut ap, mut gs)
+        steps += 1
+    }
+    assert gs.dungeon.level >= 1
+    assert gs.turn > turn
+}
+
+test "a dead demo character is replaced by a new demo game" {
+    let gs = ap_game(9)
+    let ap = Autoplay.new()
+    autoplay_start(mut ap, mut gs)
+    gs.is_dead = true
+    assert autoplay_tick(mut ap, mut gs) && ap.games == 2 && !gs.is_dead
+    assert ap.is_on() && serialize_save(gs) != ""
+}
+
+test "the demo acts on every tick and never passes a tick without game time" {
+    let free: u64 = 0
+    let total: u64 = 0
+    let seeds: [u32] = [21, 22, 23]
+    for seed in seeds {
+        let gs = ap_game(seed)
+        let ap = Autoplay.new()
+        ap.seed = seed * 100
+        autoplay_start(mut ap, mut gs)
+        for _ in 0..1500 {
+            let _ = autoplay_tick(mut ap, mut gs)
+            if gs.free_turn { free += 1 }
+            total += 1
+        }
+        assert ap.actions == 1500
+    }
+    assert free == 0 && total == 4500
+}

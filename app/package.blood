@@ -3,7 +3,7 @@
 Package {
     name: "umoria_app"
     entry: "umoria_app.main"
-    caps: [.Fs, .Stdio, .Env, .Tty]
+    caps: [.Fs, .Stdio, .Env, .Tty, .Clock]
     deps: [
         Dep { name: "umoria_core" }
         Dep { name: "umoria_input" }

@@ -336,6 +336,7 @@ priv fn draw_help(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, ar
         "Ctrl+S      Save",
         "",
         "F1 ASCII   F2 Tiles   F3 First person   F4 Next controls",
+        "F6          Demo: a bot plays; any key stops it",
     ]
     if gs.controls == .Modern {
         rows.push("Use an item from the inventory: I, then its letter")

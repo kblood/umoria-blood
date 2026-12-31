@@ -31,3 +31,48 @@ pub fn render_ascii_to_rgba(frame: AsciiFrame, out_w: u32, out_h: u32) -> Vec<u8
     }
     out
 }
+
+/// Draws `text` in white on a red box in the top-left corner of an RGBA frame of `w * h`
+/// pixels, sized to the frame. Used for the DEMO badge, so it shows on every view.
+pub fn stamp_banner(mut out: [u8], w: u32, h: u32, text: str) {
+    let width = w.to_u64()
+    let height = h.to_u64()
+    let scale = std.num.max(1u64, std.num.min(width, height) / 160)
+    let cell = 8 * scale
+    let pad = 4 * scale
+    let x0 = 8 * scale / 2
+    let y0 = x0
+    let box_w = text.len() * cell + 2 * pad
+    let box_h = cell + 2 * pad
+    for py in y0..(y0 + box_h) {
+        for px in x0..(x0 + box_w) {
+            if px >= width || py >= height { continue }
+            let i = (py * width + px) * 4
+            out[i] = 200
+            out[i + 1] = 30
+            out[i + 2] = 30
+            out[i + 3] = 255
+        }
+    }
+    for k in 0..text.len() {
+        let bits = glyph(text.byte(k))
+        let gx0 = x0 + pad + k * cell
+        for gy in 0..8u64 {
+            for gx in 0..8u64 {
+                if ((bits >> (gy * 8 + gx)) & 1) == 0 { continue }
+                for sy in 0..scale {
+                    for sx in 0..scale {
+                        let px = gx0 + gx * scale + sx
+                        let py = y0 + pad + gy * scale + sy
+                        if px >= width || py >= height { continue }
+                        let i = (py * width + px) * 4
+                        out[i] = 255
+                        out[i + 1] = 255
+                        out[i + 2] = 255
+                        out[i + 3] = 255
+                    }
+                }
+            }
+        }
+    }
+}

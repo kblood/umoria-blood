@@ -296,6 +296,7 @@ static int key_code(XKeyEvent *ev) {
     case XK_F3: return 1011;
     case XK_F4: return 1012;
     case XK_F5: return 1013;
+    case XK_F6: return 1014;
     /* Keypad diagonals with Num Lock off. */
     case XK_KP_Home: return '7';
     case XK_KP_Prior: return '9';

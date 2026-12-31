@@ -158,6 +158,7 @@ Uden skærm / Without a display:
 
 Taster / Keys:
   F1 ASCII   F2 2D   F3 3D   F5 næste visning / next view   F4 taster / key layout
+  F6                        Demo: en bot spiller / a bot plays; en tast stopper / any key stops
   WASD / arrows         Gå / walk (3D: frem, tilbage, sidelæns / forward, back, strafe)
   Q E / ←  →          Drej i 3D / turn in 3D
   Space / Enter       Første handling: trappe, løft, dør, butik / first action: stairs, pick up, door, shop

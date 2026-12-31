@@ -8,6 +8,8 @@ namespace umoria_app
 enum Command {
     Play(umoria_core.Action)
     ToggleWorldGen
+    /// Starts or stops the demo (F6).
+    ToggleDemo
 }
 
 /// The key behind a `WinEvent.Key` code. `.None` for codes the game has no use for.
@@ -25,6 +27,7 @@ fn window_key(code: u32, shift: bool, ctrl: bool) -> Option<umoria_input.KeyInpu
         else if code == umoria_window.KEY_F3 { .F3 }
         else if code == umoria_window.KEY_F4 { .F4 }
         else if code == umoria_window.KEY_F5 { .F5 }
+        else if code == umoria_window.KEY_F6 { .F6 }
         else if code == ' ' { .Space }
         else if code > ' ' && code < 127 { .Char(code.to_u8()) }
         else { return .None }
@@ -39,6 +42,7 @@ priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= '
 priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
 fn command_for(gs: umoria_core.GameState, k: umoria_input.KeyInput) -> Command {
+    if k.key == .F6 { return .ToggleDemo }
     let toggle = match k.key {
         .F5 => k.shift
         .Char(c) => k.ctrl && (c == 'g' || c == 'G')
@@ -180,6 +184,7 @@ priv fn escape_key(n: u32, end: u8, linux_f: bool) -> Option<umoria_input.KeyCod
             13 => .Some(.F3)
             14 => .Some(.F4)
             15 => .Some(.F5)
+            17 => .Some(.F6)
             _ => .None
         }
         _ => .None

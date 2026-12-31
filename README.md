@@ -10,7 +10,7 @@ Kræver Linux x86_64, Blood 0.0.28, clang-21 samt X11- og OpenGL-udviklingsfiler
 export PATH="$HOME/.blood/bin:$PATH"
 export BLOOD_CC=clang-21
 blood check
-blood test                                  # 190 tests
+blood test                                  # 223 tests
 blood build umoria_app.main -o ./umoria_app
 ln -sf umoria_app umoria-blood
 ```
@@ -26,7 +26,9 @@ Kør fra projektets rod, så `assets/` findes (ellers brug `--assets DIR`).
 ./umoria-blood --mode tui     # ren terminal, fx over SSH
 ```
 
-I vinduet: `F1`/`F2`/`F3` vælger visning, `F5` skifter cyklisk, `F4` skifter taster, `Ctrl+G` skifter banegenerator, `Ctrl+S` gemmer, `?` viser hjælp.
+I vinduet: `F1`/`F2`/`F3` vælger visning, `F5` skifter cyklisk, `F4` skifter taster, `F6` starter demo-tilstand (en bot spiller et separat spil; en tast stopper den), `Ctrl+G` skifter banegenerator, `Ctrl+S` gemmer, `?` viser hjælp.
+
+På web findes den samme demo som knappen **Demo** i menulinjen og som "Demo mode" i hjulmenuen. Spillerens eget spil bliver ikke ændret eller gemt af demoen. Se [docs/demo-mode.md](docs/demo-mode.md).
 
 Standardtasterne er *Modern*: WASD eller piletaster bevæger, i 3D går og drejer de i forhold til blikretningen (Q/E drejer). `Space` eller `Enter` udfører den første handling i listen (trappe, samle op, dør, butik; ellers søg og hvil). `I`, `C` og `Tab` viser beholdning og udstyr. Gamle tastevalg findes stadig med `F4` og `--controls vi|arrows|wasd`.
 
@@ -38,7 +40,7 @@ Standardtasterne er *Modern*: WASD eller piletaster bevæger, i 3D går og dreje
 
 ## Dokumentation
 
-Åbn [docs/html/index.html](docs/html/index.html). Byg den igen med `python3 docs/build_html.py`.
+Åbn [docs/html/index.html](docs/html/index.html). Byg den igen med `python3 docs/build_html.py`. Demo-tilstanden er beskrevet i [docs/demo-mode.md](docs/demo-mode.md).
 
 ## Licens
 

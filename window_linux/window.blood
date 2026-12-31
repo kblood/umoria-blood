@@ -23,6 +23,7 @@ pub const KEY_F2: u32 = 1010
 pub const KEY_F3: u32 = 1011
 pub const KEY_F4: u32 = 1012
 pub const KEY_F5: u32 = 1013
+pub const KEY_F6: u32 = 1014
 
 /// Largest accepted window or image side.
 pub const MAX_SIDE: u32 = 16384

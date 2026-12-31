@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Demo mode: a bot that plays a character of its own with the actions a player has. It reads
+// only what the player can see or remember: the tiles in `gs.explored` and the monsters in view.
+// The player's own game is kept in `Autoplay.saved` while the demo runs, and comes back exactly
+// as it was when the demo stops. The demo never saves.
+
+namespace umoria_core
+
+/// Directions in the order the bot's neighbour loops use them.
+priv const AP_DIRS: [Dir; 8] = [.N, .NE, .E, .SE, .S, .SW, .W, .NW]
+
+/// What `ap_route` looks for.
+priv const GOAL_FRONTIER: u8 = 0
+priv const GOAL_DOWN: u8 = 1
+priv const GOAL_SPOT: u8 = 2
+
+/// Searches made at one spot before the bot moves on.
+priv const AP_SEARCHES: u32 = 5
+/// Idle actions in a row (no game time passed) before the bot forces one that takes time.
+priv const AP_IDLE_LIMIT: u32 = 6
+/// Actions on one level before the bot stops exploring it and goes down when it can.
+pub const DEMO_LEVEL_PATIENCE: u64 = 800
+/// The first demo game's seed; each new demo game takes the next one.
+priv const AP_FIRST_SEED: u32 = 7001
+
+/// The demo: whether it runs, the player's own game while it does, and the bot's memory of the
+/// level it is on.
+pub struct Autoplay {
+    on: bool
+    /// The player's game, kept exactly as it was when the demo started.
+    saved: GameState
+    /// The seed of the first demo game; each later one takes the next seed.
+    pub seed: u32
+    /// Demo games started so far, including the one being played.
+    pub games: u32
+    /// Actions taken in all demo games.
+    pub actions: u64
+    /// Actions taken on the current level.
+    pub level_actions: u64
+    /// The level the memory below belongs to; -1 means none yet.
+    level: i32
+    /// Tiles the bot has stood on, so a frontier it could not reveal is not chased forever.
+    stood: Vec<bool>
+    /// Walls the bot has searched beside for secret doors.
+    searched: Vec<bool>
+    spot: Coord
+    spot_left: u32
+    /// A tile where picking up failed, so the bot does not try again there.
+    no_pickup: Coord
+    idle: u32
+    /// Hit points at the last choice, to notice a blow from something the player cannot see.
+    last_hp: i32
+    /// The direction to swing at next, when something unseen is hitting the player.
+    swing: u64
+}
+
+pub fn Autoplay.new() -> Autoplay {
+    Autoplay {
+        on: false
+        saved: GameState.new(0)
+        seed: AP_FIRST_SEED
+        games: 0
+        actions: 0
+        level_actions: 0
+        level: -1
+        stood: []
+        searched: []
+        spot: Coord.new(-1, -1)
+        spot_left: 0
+        no_pickup: Coord.new(-1, -1)
+        idle: 0
+        last_hp: 0
+        swing: 0
+    }
+}
+
+/// Whether the demo is running.
+pub fn Autoplay.is_on(ap: Autoplay) -> bool { ap.on }
+
+/// Starts the demo. `gs` (the player's game) is kept in `ap`, and `gs` becomes a new demo game.
+/// Does nothing if the demo is already running.
+pub fn autoplay_start(mut ap: Autoplay, mut gs: GameState) {
+    if ap.on { return }
+    ap.saved = gs.clone()
+    ap.on = true
+    gs = demo_game(mut ap, gs.render_mode, gs.world_gen, gs.controls)
+}
+
+/// Stops the demo: `gs` becomes the player's game again, exactly as it was when the demo started.
+pub fn autoplay_stop(mut ap: Autoplay, mut gs: GameState) {
+    if !ap.on { return }
+    ap.on = false
+    gs = ap.saved.clone()
+}
+
+/// One action of the demo, carried out with `step` like any other. Returns true if the view
+/// changed. A demo character that dies is replaced by a new demo game.
+pub fn autoplay_tick(mut ap: Autoplay, mut gs: GameState) -> bool {
+    if !ap.on { return false }
+    if gs.is_dead || gs.screen is .Death | .Victory {
+        gs = demo_game(mut ap, gs.render_mode, gs.world_gen, gs.controls)
+        return true
+    }
+    let before = gs.player.pos
+    let action = autoplay_choose(mut ap, gs.clone())
+    ap.actions += 1
+    ap.level_actions += 1
+    let changed = step(mut gs, action)
+    if action == .PickUp && gs.free_turn { ap.no_pickup = before }
+    if gs.free_turn { ap.idle += 1 } else { ap.idle = 0 }
+    // Something that passes no time, again and again, would stall the demo: take a turn instead.
+    if ap.idle >= AP_IDLE_LIMIT {
+        ap.idle = 0
+        let _ = step(mut gs, .Search)
+    }
+    changed
+}
+
+/// A new demo game in the same mode, world and controls as the player's. Its own seed.
+priv fn demo_game(mut ap: Autoplay, mode: RenderMode, gen: WorldGenKind, controls: ControlScheme) -> GameState {
+    let seed = ap.seed + ap.games
+    ap.games += 1
+    ap.level = -1
+    ap.last_hp = 0
+    new_game(seed, 0, 0, "Demo", gen, mode, controls)
+}
+
+/// Forgets what the bot knew of the old level.
+priv fn ap_new_level(mut ap: Autoplay, gs: GameState) {
+    let n = gs.dungeon.tiles.len()
+    ap.level = gs.dungeon.level
+    ap.level_actions = 0
+    ap.stood = Vec.filled(n, false)
+    ap.searched = Vec.filled(n, false)
+    ap.spot_left = 0
+    ap.idle = 0
+}
+
+// ------------------------------------------------------------------ the choice
+
+/// The one action the bot takes now. Priorities: heal in danger, fight what is adjacent, eat,
+/// keep the light, pick up useful things, rest when hurt, go down, explore, search.
+/// The action the demo takes now, from what the player can see and remember. Only `ap` changes:
+/// the bot's memory of the level.
+pub fn autoplay_choose(mut ap: Autoplay, gs: GameState) -> Action {
+    if ap.level != gs.dungeon.level { ap_new_level(mut ap, gs.clone()) }
+    let pos = gs.player.pos
+    let here = gs.dungeon.tile_idx(pos)
+    ap.stood[here] = true
+    let hp = gs.player.hp
+    let max = gs.player.max_hp
+    // Lost hit points that no visible monster or poison explains: something unseen is at us.
+    let unseen = hp < ap.last_hp && gs.player.status.poisoned == 0
+    ap.last_hp = hp
+
+    // Danger: drink a healing potion, else fight. A frightened character cannot strike, so it
+    // steps away when it can.
+    if hp * 10 < max * 4 {
+        if ap_find_healing(gs) is .Some(slot) { return .Quaff(.Some(slot.to_u8())) }
+    }
+    if ap_adjacent(gs) is .Some(d) {
+        // Frightened, or nearly dead with no potion: step away, which rests at the next turn.
+        if gs.player.status.afraid > 0 || hp * 10 < max * 3 {
+            if ap_safe_step(gs) is .Some(away) { return .Move(away) }
+        }
+        return .Move(d)
+    }
+    // Hit by something we cannot see (a clear monster, say): swing at the neighbours in turn.
+    // Walking into an unseen monster strikes it.
+    if unseen && !ap_watched(gs) {
+        for _ in 0..8 {
+            let d = AP_DIRS[ap.swing % 8]
+            ap.swing += 1
+            if ap_walkable(gs, pos.step(d)) { return .Move(d) }
+        }
+        return .Stay
+    }
+
+    if gs.player.status.food < PLAYER_FOOD_ALERT {
+        if ap_find_food(gs) is .Some(slot) { return .Eat(.Some(slot.to_u8())) }
+    }
+    if ap_light_action(gs) is .Some(a) { return a }
+    if ap_is_useful(ap_tval(gs, pos)) && ap.no_pickup != pos { return .PickUp }
+    // Hurt: rest. With something in view that is one turn at a time, so the bot still reacts.
+    if hp * 10 < max * 7 { return .Rest }
+
+    let frontier = ap_route(gs, ap, GOAL_FRONTIER)
+    let down = ap_route(gs, ap, GOAL_DOWN)
+    let on_down = ap_tval(gs, pos) == TV_DOWN_STAIR
+    let patient = ap.level_actions < DEMO_LEVEL_PATIENCE
+    // The town is left at once. Below it, the next level waits until the character is deeper
+    // than the level it has reached (depth below character level), unless the bot has been too
+    // long on this level; then it goes down as soon as the stairs are known.
+    let want_down = gs.dungeon.level == 0 || gs.dungeon.level < gs.player.level.to_i32() || !patient
+    let ready = hp * 10 >= max * 6 || !patient
+    if want_down && ready {
+        if on_down { return .GoDownStairs }
+        if down is .Some(d) { return ap_move(gs, d) }
+    }
+    if frontier is .Some(d) { return ap_move(gs, d) }
+    // Explored all it can reach. Below the character's depth it searches on, which also brings
+    // monsters to fight; the stairs are taken once the level is left to wait no longer.
+    if want_down {
+        if on_down { return .GoDownStairs }
+        if down is .Some(d) { return ap_move(gs, d) }
+    }
+
+    // Nothing left to explore and no stairs known: search beside known walls for secret doors.
+    if ap.spot_left == 0 && ap_is_spot(gs, ap, pos) {
+        ap.spot = pos
+        ap.spot_left = AP_SEARCHES
+    }
+    if ap.spot_left > 0 && ap.spot == pos {
+        ap.spot_left -= 1
+        if ap.spot_left == 0 { ap_cover(mut ap, gs, pos) }
+        return .Search
+    }
+    if ap_route(gs, ap, GOAL_SPOT) is .Some(d) { return ap_move(gs, d) }
+    // Every wall has been searched: start again, so the demo never stops for good.
+    ap.searched = Vec.filled(gs.dungeon.tiles.len(), false)
+    .Search
+}
+
+// ------------------------------------------------------------ what is known
+
+/// The item's kind on a tile, or TV_NOTHING.
+priv fn ap_tval(gs: GameState, c: Coord) -> u8 {
+    let slot = gs.dungeon.get_tile(c).treasure_id.to_u64()
+    if slot < gs.items.len() { gs.items[slot].tval } else { TV_NOTHING }
+}
+
+/// A tile the bot may walk on: known to the player, and no trap, rubble, store door or secret
+/// door. A closed door counts, since walking into one opens it; the engine checks it first too.
+priv fn ap_walkable(gs: GameState, c: Coord) -> bool {
+    if !gs.dungeon.in_bounds(c) { return false }
+    let i = gs.dungeon.tile_idx(c)
+    if i >= gs.explored.len() || !gs.explored[i] { return false }
+    let tval = ap_tval(gs, c)
+    if tval == TV_CLOSED_DOOR { return true }
+    if !gs.dungeon.tiles[i].is_open() { return false }
+    tval != TV_RUBBLE && tval != TV_VIS_TRAP && tval != TV_STORE_DOOR && tval != TV_SECRET_DOOR
+}
+
+/// A known tile with an unknown, inside-the-level tile beside it, not yet stood on.
+priv fn ap_is_frontier(gs: GameState, ap: Autoplay, c: Coord) -> bool {
+    if ap.stood[gs.dungeon.tile_idx(c)] || !ap_walkable(gs, c) { return false }
+    for d in AP_DIRS {
+        let n = c.step(d)
+        if !gs.dungeon.is_interior(n) { continue }
+        let i = gs.dungeon.tile_idx(n)
+        if i >= gs.explored.len() || !gs.explored[i] { return true }
+    }
+    false
+}
+
+/// A known tile to search from: it has a known wall beside it that no search has covered yet.
+priv fn ap_is_spot(gs: GameState, ap: Autoplay, c: Coord) -> bool {
+    if !ap_walkable(gs, c) { return false }
+    for d in AP_DIRS {
+        let n = c.step(d)
+        if !gs.dungeon.in_bounds(n) { continue }
+        let i = gs.dungeon.tile_idx(n)
+        if i < gs.explored.len() && gs.explored[i] && gs.dungeon.tiles[i].is_wall() && !ap.searched[i] { return true }
+    }
+    false
+}
+
+/// Marks the walls around `c` as searched: a search from `c` covers them.
+priv fn ap_cover(mut ap: Autoplay, gs: GameState, c: Coord) {
+    for d in AP_DIRS {
+        let n = c.step(d)
+        if gs.dungeon.in_bounds(n) { ap.searched[gs.dungeon.tile_idx(n)] = true }
+    }
+}
+
+/// The id of a monster the player can see on `c`.
+priv fn ap_monster_at(gs: GameState, c: Coord) -> Option<u64> {
+    let id = gs.dungeon.get_tile(c).creature_id.to_u64()
+    if id < MON_MIN_INDEX_ID || id >= gs.monsters.len() { return .None }
+    if gs.monsters[id].alive && gs.monsters[id].lit { .Some(id) } else { .None }
+}
+
+/// Some monster is in view.
+priv fn ap_watched(gs: GameState) -> bool {
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        if gs.monsters[i].alive && gs.monsters[i].lit { return true }
+    }
+    false
+}
+
+/// The direction of a visible monster next to the player.
+priv fn ap_adjacent(gs: GameState) -> Option<Dir> {
+    for d in AP_DIRS {
+        if ap_monster_at(gs, gs.player.pos.step(d)) is .Some(_) { return .Some(d) }
+    }
+    .None
+}
+
+/// A walkable neighbour that no visible monster is next to, for stepping away.
+priv fn ap_safe_step(gs: GameState) -> Option<Dir> {
+    for d in AP_DIRS {
+        let c = gs.player.pos.step(d)
+        if !ap_walkable(gs, c) || ap_monster_at(gs, c) is .Some(_) { continue }
+        let near = false
+        for e in AP_DIRS {
+            if ap_monster_at(gs, c.step(e)) is .Some(_) { near = true }
+        }
+        if !near { return .Some(d) }
+    }
+    .None
+}
+
+// ------------------------------------------------------------------ the pack
+
+/// The pack slot of a healing potion: Cure Light, Cure Serious, Cure Critical or Healing.
+priv fn ap_find_healing(gs: GameState) -> Option<u64> {
+    for i in 0..EQUIP_WIELD {
+        let it = gs.player.inventory[i]
+        if it.tval == TV_POTION1 && it.sval >= 79 && it.sval <= 82 { return .Some(i) }
+    }
+    .None
+}
+
+priv fn ap_find_food(gs: GameState) -> Option<u64> {
+    for i in 0..EQUIP_WIELD {
+        if gs.player.inventory[i].tval == TV_FOOD { return .Some(i) }
+    }
+    .None
+}
+
+/// A pack slot holding a light that still has fuel.
+priv fn ap_find_light(gs: GameState, torch: bool) -> Option<u64> {
+    for i in 0..EQUIP_WIELD {
+        let it = gs.player.inventory[i]
+        let is_torch = it.sval >= 192
+        if it.tval == TV_LIGHT && it.p1 > 500 && is_torch == torch { return .Some(i) }
+    }
+    .None
+}
+
+/// A pack slot holding a flask of oil.
+priv fn ap_find_flask(gs: GameState) -> Option<u64> {
+    for i in 0..EQUIP_WIELD {
+        if gs.player.inventory[i].tval == TV_FLASK { return .Some(i) }
+    }
+    .None
+}
+
+/// Keeps a light burning: wear a light when none is worn, swap a dying torch, fill a lamp.
+priv fn ap_light_action(gs: GameState) -> Option<Action> {
+    let worn = gs.player.inventory[EQUIP_LIGHT]
+    if worn.is_empty() {
+        if ap_find_light(gs, false) is .Some(i) { return .Some(.Wear(.Some(i.to_u8()))) }
+        if ap_find_light(gs, true) is .Some(i) { return .Some(.Wear(.Some(i.to_u8()))) }
+        return .None
+    }
+    if worn.tval != TV_LIGHT { return .None }
+    if worn.sval >= 192 {
+        // A wooden torch: wear a fresh one when this is nearly out.
+        if worn.p1 < 500 && ap_find_light(gs, true) is .Some(i) { return .Some(.Wear(.Some(i.to_u8()))) }
+        return .None
+    }
+    if worn.p1 < 2000 && ap_find_flask(gs).is_some() { return .Some(.Refuel) }
+    .None
+}
+
+/// Whether picking up an item of this kind is worth the room: food, potions, scrolls, oil and
+/// lights.
+priv fn ap_is_useful(tval: u8) -> bool {
+    tval == TV_FOOD || tval == TV_POTION1 || tval == TV_POTION2 || tval == TV_SCROLL1
+        || tval == TV_SCROLL2 || tval == TV_FLASK || tval == TV_LIGHT
+}
+
+// ------------------------------------------------------------------- walking
+
+/// A step toward `d`. A door stuck shut is bashed, since opening it never works.
+priv fn ap_move(gs: GameState, d: Dir) -> Action {
+    let to = gs.player.pos.step(d)
+    let slot = gs.dungeon.get_tile(to).treasure_id.to_u64()
+    if slot < gs.items.len() && gs.items[slot].tval == TV_CLOSED_DOOR && gs.items[slot].p1 < 0 {
+        return .Bash(d)
+    }
+    .Move(d)
+}
+
+/// The first step of the shortest walk through known tiles to the nearest goal, or None.
+/// The bot knows no more of the level than the player does.
+priv fn ap_route(gs: GameState, ap: Autoplay, goal: u8) -> Option<Dir> {
+    let n = gs.dungeon.tiles.len()
+    let start = gs.dungeon.tile_idx(gs.player.pos)
+    // For each tile reached: 1 + the index of the direction that led there. 0 is not reached.
+    let came: Vec<u8> = Vec.filled(n, 0u8)
+    came[start] = 9
+    let queue: Vec<Coord> = [gs.player.pos]
+    let head: u64 = 0
+    while head < queue.len() {
+        let c = queue[head]
+        head += 1
+        for k in 0..8 {
+            let nxt = c.step(AP_DIRS[k])
+            if !gs.dungeon.in_bounds(nxt) { continue }
+            let ni = gs.dungeon.tile_idx(nxt)
+            if came[ni] != 0 || !ap_walkable(gs, nxt) { continue }
+            came[ni] = (k + 1).to_u8()
+            if ap_is_goal(gs, ap, nxt, goal) { return .Some(ap_first_step(gs, came, nxt)) }
+            queue.push(nxt)
+        }
+    }
+    .None
+}
+
+priv fn ap_is_goal(gs: GameState, ap: Autoplay, c: Coord, goal: u8) -> bool {
+    if goal == GOAL_FRONTIER { return ap_is_frontier(gs, ap, c) }
+    if goal == GOAL_DOWN { return ap_tval(gs, c) == TV_DOWN_STAIR }
+    ap_is_spot(gs, ap, c)
+}
+
+/// Walks back from `goal` along `came` to the step out of the player's tile.
+priv fn ap_first_step(gs: GameState, came: Vec<u8>, goal: Coord) -> Dir {
+    let start = gs.dungeon.tile_idx(gs.player.pos)
+    let cur = goal
+    let d = AP_DIRS[(came[gs.dungeon.tile_idx(cur)] - 1).to_u64()]
+    let back = cur.step(dir_opposite(d))
+    while gs.dungeon.tile_idx(back) != start {
+        cur = back
+        d = AP_DIRS[(came[gs.dungeon.tile_idx(cur)] - 1).to_u64()]
+        back = cur.step(dir_opposite(d))
+    }
+    d
+}

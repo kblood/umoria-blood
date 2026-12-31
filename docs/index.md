@@ -2,7 +2,7 @@
 
 UMoria 5.7.15 porteret til **Blood 0.0.28**: den klassiske roguelike med en modulær kerne og tre udskiftelige visninger.
 
-> **Status 31. december 2026:** Porten er færdig og spilbar. Alle 7 pakker består `blood check`, og 190 af 190 tests passerer.
+> **Status 31. december 2026:** Porten er færdig og spilbar. Alle 7 pakker består `blood check`, og 223 af 223 tests passerer.
 
 ![3D-visning i en klassisk Moria-gang](screenshots/05_3d_dungeon_classic.png)
 

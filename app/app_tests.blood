@@ -75,8 +75,8 @@ test "Ctrl+G and Shift+F5 switch the level generator; F5 alone switches the view
     assert command_for(gs, umoria_input.KeyInput.shifted(.F5)) == .ToggleWorldGen
     assert command_for(gs, umoria_input.KeyInput.new(.F5)) == .Play(.CycleRenderMode)
     provide { std.sys.MemFs } {
-        assert perform(mut gs, .ToggleWorldGen, "s") && gs.world_gen == .CavernBsp
-        assert perform(mut gs, .ToggleWorldGen, "s") && gs.world_gen == .ClassicMoria
+        assert perform(mut gs, mut umoria_core.Autoplay.new(), .ToggleWorldGen, "s") && gs.world_gen == .CavernBsp
+        assert perform(mut gs, mut umoria_core.Autoplay.new(), .ToggleWorldGen, "s") && gs.world_gen == .ClassicMoria
     }
 }
 
@@ -118,7 +118,7 @@ test "a saved game loads again, and a damaged one is refused" {
     provide { std.sys.MemFs } {
         let gs = game()
         gs.player.gold = 777
-        assert perform(mut gs, .Play(.Save), "hero.txt")
+        assert perform(mut gs, mut umoria_core.Autoplay.new(), .Play(.Save), "hero.txt")
         assert gs.messages[gs.messages.len() - 1] == "Game saved."
         let back = load_game("hero.txt")?
         assert back.player.gold == 777 && back.player.name == "Tester"
@@ -130,5 +130,64 @@ test "a saved game loads again, and a damaged one is refused" {
             } catch { Failed { .. } => false }
             assert !ok
         }
+    }
+}
+
+test "F6 starts the demo, and the next input stops it without being acted on" {
+    let gs = game()
+    assert command_for(gs, umoria_input.KeyInput.new(.F6)) == .ToggleDemo
+    provide { std.sys.MemFs } {
+        let auto = umoria_core.Autoplay.new()
+        let before = umoria_core.serialize_save(gs)
+        assert perform(mut gs, mut auto, .ToggleDemo, "s") && auto.is_on()
+        for _ in 0..5 { let _ = umoria_core.autoplay_tick(mut auto, mut gs) }
+        assert perform(mut gs, mut auto, .Play(.Quit), "s") && !auto.is_on()
+        assert !gs.quit_requested && gs.screen == .Playing
+        assert umoria_core.serialize_save(gs) == before
+    }
+}
+
+test "F6 comes from the window and from the terminal" {
+    let k = window_key(umoria_window.KEY_F6, false, false) ?? umoria_input.KeyInput.new(.Tab)
+    assert k.key == .F6
+    let t = terminal_keys(std.bytes.of_str("\x1b[17~"))
+    assert t.len() == 1 && t[0].key == .F6
+}
+
+test "the DEMO badge is drawn in the top-left corner" {
+    let out: Vec<u8> = Vec.filled(200 * 100 * 4, 0u8)
+    umoria_ascii.stamp_banner(mut out, 200, 100, "DEMO")
+    let i: u64 = (5 * 200 + 5) * 4
+    assert out[i] == 200 && out[i + 1] == 30
+    let far: u64 = (99 * 200 + 199) * 4
+    assert out[far] == 0
+}
+
+test "demo report over eight seeds: the demo leaves town, never stalls" {
+    provide { std.sys.Host } {
+        let seeds: [u32] = [1, 2, 3, 4, 5, 6, 7, 8]
+        let depth_sum: u64 = 0
+        let deepest_all: i32 = 0
+        let free_all: u64 = 0
+        for seed in seeds {
+            let gs = umoria_core.new_game(seed, 0, 0, "Tester", .ClassicMoria, .Tiles2D, .Modern)
+            let ap = umoria_core.Autoplay.new()
+            ap.seed = seed * 1000
+            umoria_core.autoplay_start(mut ap, mut gs)
+            let deaths: Vec<str> = []
+            let deepest: i32 = 0
+            for _ in 0..3000 {
+                if gs.is_dead { deaths.push("${gs.died_from}@${gs.player.max_dungeon_depth}") }
+                let _ = umoria_core.autoplay_tick(mut ap, mut gs)
+                if gs.free_turn { free_all += 1 }
+                if gs.player.max_dungeon_depth.to_i32() > deepest { deepest = gs.player.max_dungeon_depth.to_i32() }
+            }
+            assert deepest >= 1
+            depth_sum += deepest.to_u64()
+            if deepest > deepest_all { deepest_all = deepest }
+            std.sys.Stdio.eprintln("seed=$seed actions=${ap.actions} games=${ap.games} max_depth=$deepest clvl=${gs.player.level} deaths=${deaths.len()} ${deaths}")
+        }
+        std.sys.Stdio.eprintln("mean max depth ${depth_sum.to_f64() / 8.0}, deepest ${deepest_all}, actions without game time ${free_all}")
+        assert free_all == 0
     }
 }

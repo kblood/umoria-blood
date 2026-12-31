@@ -186,6 +186,7 @@ priv fn draw_help(mut cv: Canvas, atlas: Atlas3D, gs: umoria_core.GameState) {
     rows.push(plain("Shift+E / R  eat / rest"))
     rows.push(plain("Shift+M / Shift+C  map / character"))
     rows.push(plain("F1 F2 F3     ASCII, 2D tiles, 3D view   F4  key layout"))
+    rows.push(plain("F6           demo: a bot plays; any key stops it"))
     rows.push(faint("On the map, red is a monster and blue a staircase."))
     draw_list(mut cv, atlas, "Help", rows, "[Esc] close")
 }

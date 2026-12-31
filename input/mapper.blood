@@ -25,6 +25,7 @@ pub enum KeyCode {
     F3
     F4
     F5
+    F6
     Home
     End
     PageUp

@@ -559,7 +559,7 @@ fn draw_help(mut f: AsciiFrame, gs: umoria_core.GameState) {
         ""
         ""
         ""
-        "F1 ASCII  F2 2D  F3 3D  F4 key layout"
+        "F1 ASCII  F2 2D  F3 3D  F4 key layout  F6 demo"
     ] } else { [
         "i  inventory        e  equipment"
         "w  wear/wield       t  take off"
