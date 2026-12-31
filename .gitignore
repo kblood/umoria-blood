@@ -4,3 +4,7 @@ __pycache__/
 # compiled binary and its symlink
 /umoria_app
 /umoria-blood
+# web build outputs
+/web/site/*.wasm
+/web/site/*.rgba
+/web/site/source.tar.gz

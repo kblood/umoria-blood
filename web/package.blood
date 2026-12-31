@@ -1,0 +1,14 @@
+/// `umoria_web`: the engine and renderers as a WebAssembly library for the browser page in
+/// `web/site/`.
+Package {
+    name: "umoria_web"
+    caps: []
+    ffi: Ffi { symbols: ["umoria_*"] }
+    deps: [
+        Dep { name: "umoria_core" }
+        Dep { name: "umoria_input" }
+        Dep { name: "umoria_ascii" }
+        Dep { name: "umoria_2d" }
+        Dep { name: "umoria_3d" }
+    ]
+}

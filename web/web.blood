@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The browser host: JavaScript owns the canvas, keyboard and storage; this owns the game.
+// Key handling follows app/keys.blood, which cannot be imported because it needs the X11 host.
+
+namespace umoria_web
+
+struct Session {
+    gs: umoria_core.GameState
+    tiles: umoria_2d.TileAtlas
+    solid: umoria_3d.Atlas3D
+    seed: u32
+}
+
+priv const DIRTY: u32 = 1
+priv const SAVE: u32 = 2
+
+/// A new game at the title screen with the baked atlases. 0 if it cannot be stored.
+@export("umoria_new")
+pub fn web_new(seed: u32, terrain: [u8], entities: [u8], items: [u8]) -> u64 {
+    let t = copy_of(terrain)
+    let e = copy_of(entities)
+    let i = copy_of(items)
+    let solid = umoria_3d.Atlas3D { terrain: t.clone(), entities: e.clone(), items: i.clone() }
+    let tiles = umoria_2d.atlas_from_raw(move t, move e, move i)
+    let s = Session { gs: fresh(seed), tiles, solid, seed }
+    match std.hot.try_box_new(move s) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+priv fn fresh(seed: u32) -> umoria_core.GameState {
+    umoria_core.new_game_at_title(seed, 0, 0, "Adventurer", .ClassicMoria, .Tiles2D, .ArrowsNumpad)
+}
+
+priv fn copy_of(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in bytes { out.push(b) }
+    out
+}
+
+/// Replaces the game with a saved one. False if the text is not a saved game.
+@export("umoria_load")
+pub fn web_load(h: u64, text: [u8]) -> bool {
+    let data = try { std.text.from_utf8(copy_of(text))? } catch { std.Malformed { .. } => { return false } }
+    let .Some(gs) = umoria_core.deserialize_save(data) else { return false }
+    let done = std.hot.try_with_box_mut(h, |mut s: Session| { s.gs = gs.clone() })
+    done is .Some(_)
+}
+
+/// Codes below 127 are typed characters; 256 and up are the named keys, in the order below.
+priv fn key_of(code: u32) -> Option<umoria_input.KeyCode> {
+    let key: umoria_input.KeyCode = if code == 256 { .Enter }
+        else if code == 257 { .Escape }
+        else if code == 258 { .Backspace }
+        else if code == 259 { .Tab }
+        else if code == 260 { .Up }
+        else if code == 261 { .Down }
+        else if code == 262 { .Left }
+        else if code == 263 { .Right }
+        else if code == 264 { .F1 }
+        else if code == 265 { .F2 }
+        else if code == 266 { .F3 }
+        else if code == 267 { .F4 }
+        else if code == 268 { .F5 }
+        else if code == ' ' { .Space }
+        else if code > ' ' && code < 127 { .Char(code.to_u8()) }
+        else { return .None }
+    .Some(key)
+}
+
+/// Bit 0: draw again. Bit 1: the player asked to save.
+@export("umoria_key")
+pub fn web_key(h: u64, code: u32, shift: bool, ctrl: bool) -> u32 {
+    let .Some(key) = key_of(code) else { return 0 }
+    let held = shift
+    // The character is already the typed one; Shift only matters for letters and digits.
+    if key is .Char(c) {
+        held = shift && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+    }
+    let input = umoria_input.KeyInput { key, shift: held, ctrl }
+    std.hot.try_with_box_mut(h, |mut s: Session| press(mut s, input)) ?? 0
+}
+
+priv fn press(mut s: Session, k: umoria_input.KeyInput) -> u32 {
+    let toggle = match k.key {
+        .F5 => k.shift
+        .Char(c) => k.ctrl && (c == 'g' || c == 'G')
+        _ => false
+    }
+    if toggle {
+        let next: umoria_core.WorldGenKind = if s.gs.world_gen == .ClassicMoria { .CavernBsp } else { .ClassicMoria }
+        let _ = umoria_core.step(mut s.gs, .SetWorldGen(next))
+        let name = if next == .CavernBsp { "Cavern BSP" } else { "Classic Moria" }
+        umoria_core.add_message(mut s.gs, "New levels: $name.")
+        return DIRTY
+    }
+    if s.gs.screen is .Title | .CharacterCreation | .Death | .Victory {
+        match k.key {
+            .Enter | .Space => { return apply(mut s, .Confirm) }
+            .Escape => { return 0 }
+            .Char(c) => {
+                if c == 'q' || c == 'Q' { return 0 }
+                if s.gs.screen is .Title && !k.ctrl { return apply(mut s, .Confirm) }
+            }
+            _ => {}
+        }
+    }
+    let action = umoria_input.map_key(s.gs.controls, s.gs.screen, k)
+    apply(mut s, action)
+}
+
+priv fn apply(mut s: Session, action: umoria_core.Action) -> u32 {
+    if action is .Save {
+        umoria_core.add_message(mut s.gs, "Game saved in this browser.")
+        return DIRTY | SAVE
+    }
+    if action is .SetControlScheme(scheme) {
+        let _ = umoria_core.step(mut s.gs, action)
+        umoria_core.add_message(mut s.gs, "Controls: ${umoria_input.control_scheme_name(scheme)}.")
+        return DIRTY
+    }
+    let changed = umoria_core.step(mut s.gs, action)
+    if s.gs.quit_requested {
+        // A page cannot close itself; quitting goes back to the title with a new town.
+        s.seed = s.seed.wrapping_add(1)
+        s.gs = fresh(s.seed)
+        return DIRTY
+    }
+    if changed { DIRTY } else { 0 }
+}
+
+/// A click at a frame pixel. Only the tile view has a grid to click on.
+@export("umoria_click")
+pub fn web_click(h: u64, w: u32, height: u32, px: i32, py: i32, button: u32) -> u32 {
+    std.hot.try_with_box_mut(h, |mut s: Session| {
+        if s.gs.render_mode != .Tiles2D || button == 0 || button > 3 { return 0 }
+        match umoria_2d.tile_offset_at(w, height, px, py) {
+            .Some(at) => {
+                let which: u8 = if button == 1 { 0 } else if button == 3 { 2 } else { 1 }
+                let action = umoria_input.map_mouse(s.gs.screen, umoria_input.MouseInput.new(at.x, at.y, which))
+                apply(mut s, action)
+            }
+            .None => 0
+        }
+    }) ?? 0
+}
+
+/// Draws the current view as RGBA into `out`, which must hold `w * height * 4` bytes.
+@export("umoria_frame")
+pub fn web_frame(h: u64, w: u32, height: u32, mut out: [u8]) -> bool {
+    let drawn = std.hot.try_with_box(h, |s: Session| {
+        match s.gs.render_mode {
+            .Ascii => umoria_ascii.render_ascii_to_rgba(umoria_ascii.render_ascii_frame(s.gs, 80, 24, true), w, height)
+            .Tiles2D => umoria_2d.render_2d_frame(s.gs, s.tiles, w, height)
+            .FirstPerson3D => umoria_3d.render_3d_frame(s.gs, s.solid, w, height)
+        }
+    })
+    let .Some(rgba) = drawn else { return false }
+    if rgba.len() > out.len() { return false }
+    let i: u64 = 0
+    for b in rgba {
+        out[i] = b
+        i += 1
+    }
+    true
+}
+
+/// Writes the saved game into `out` and returns its length; if that exceeds `out`, nothing is
+/// written. 0 when there is nothing worth saving.
+@export("umoria_save")
+pub fn web_save(h: u64, mut out: [u8]) -> u64 {
+    std.hot.try_with_box(h, |s: Session| {
+        if !(s.gs.screen is .Playing) { return 0 }
+        let text = umoria_core.serialize_save(s.gs)
+        let bytes = std.bytes.of_str(text)
+        let n = bytes.len()
+        if n <= out.len() {
+            let i: u64 = 0
+            while i < n {
+                out[i] = bytes[i]
+                i += 1
+            }
+        }
+        n
+    }) ?? 0
+}
