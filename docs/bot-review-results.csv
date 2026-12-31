@@ -1,0 +1,97 @@
+set,seed,before_outcome,before_max_floor,before_actions,before_last_turn,before_stolen,before_retreats_last40,before_attacks_last40,meal_outcome,meal_max_floor,meal_actions,meal_last_turn,meal_stolen,meal_retreats_last40,meal_attacks_last40,both_outcome,both_max_floor,both_actions,both_last_turn,both_stolen,both_retreats_last40,both_attacks_last40
+Development,42000,action_limit,5,12000,12367,4,0,0,action_limit,5,12000,12367,4,0,0,action_limit,5,12000,12367,4,0,0
+Development,42001,Black Mamba,13,9085,9360,0,14,2,Black Mamba,13,9085,9360,0,14,2,Black Mamba,13,9085,9360,0,14,2
+Development,42002,starvation,6,7461,7528,7,0,0,Novice Warrior,7,7286,7292,6,19,3,Novice Warrior,7,7286,7292,6,19,3
+Development,42003,Clay Golem,7,8096,8539,7,37,3,action_limit,8,12000,12775,10,0,1,action_limit,8,12000,12775,10,0,1
+Development,42004,action_limit,10,12000,8409,0,0,0,action_limit,10,12000,8409,0,0,0,action_limit,10,12000,8409,0,0,0
+Development,42005,Green Naga,5,3403,3466,0,31,0,Green Naga,5,3403,3466,0,31,0,Green Naga,5,3403,3466,0,31,0
+Development,42006,King Cobra,11,5452,5706,0,13,2,King Cobra,11,5452,5706,0,13,2,King Cobra,11,5452,5706,0,13,2
+Development,42007,action_limit,12,12000,12661,2,0,0,action_limit,12,12000,12661,2,0,0,action_limit,12,12000,12661,2,0,0
+Development,42008,Battle-Scarred Veteran,0,88,57,0,0,5,Battle-Scarred Veteran,0,88,57,0,0,5,Battle-Scarred Veteran,0,88,57,0,0,5
+Development,42009,Mean-Looking Mercenary,0,78,60,0,0,0,Mean-Looking Mercenary,0,78,60,0,0,0,Mean-Looking Mercenary,0,78,60,0,0,0
+Development,42010,action_limit,6,12000,12148,4,0,6,action_limit,5,12000,12335,2,0,0,action_limit,5,12000,12335,2,0,0
+Development,42011,starvation,5,5429,5064,5,0,0,starvation,6,7864,7567,4,0,0,action_limit,13,12000,12278,4,0,0
+Development,42012,starvation,7,6788,7611,7,0,2,starvation,11,6813,7617,7,0,0,starvation,11,6813,7617,7,0,0
+Development,42013,Black Harpy,10,6545,6902,0,12,3,Black Harpy,10,6545,6902,0,12,3,Black Harpy,10,6545,6902,0,12,3
+Development,42014,action_limit,3,12000,11885,0,0,0,action_limit,3,12000,11885,0,0,0,action_limit,3,12000,11885,0,0,0
+Development,42015,starvation,9,10692,10077,3,2,0,starvation,9,10692,10077,3,2,0,action_limit,9,12000,11818,6,0,0
+Development,42016,White Dragon Bat,12,11908,12494,0,21,7,White Dragon Bat,12,11908,12494,0,21,7,White Dragon Bat,12,11908,12494,0,21,7
+Development,42017,Giant Yellow Centipede,1,285,270,0,40,0,Giant Yellow Centipede,1,285,270,0,40,0,Giant Yellow Centipede,1,285,270,0,40,0
+Development,42018,poison,12,3261,3526,1,12,7,poison,12,3261,3526,1,12,7,poison,12,3261,3526,1,12,7
+Development,42019,Battle-Scarred Veteran,0,71,58,0,0,0,Battle-Scarred Veteran,0,71,58,0,0,0,Battle-Scarred Veteran,0,71,58,0,0,0
+Development,42020,action_limit,13,12000,12872,0,0,0,action_limit,13,12000,12872,0,0,0,action_limit,13,12000,12872,0,0,0
+Development,42021,Hobgoblin,18,10909,12151,0,16,3,Hobgoblin,18,10909,12151,0,16,3,Hobgoblin,18,10909,12151,0,16,3
+Development,42022,poison,11,2703,2835,2,19,0,poison,11,2703,2835,2,19,0,poison,11,2703,2835,2,19,0
+Development,42023,action_limit,7,12000,9116,3,0,0,action_limit,7,12000,9116,3,0,0,action_limit,7,12000,9116,3,0,0
+Development,42024,Kobold,1,532,554,0,11,0,Kobold,1,532,554,0,11,0,Kobold,1,532,554,0,11,0
+Development,42025,Novice Priest,2,1225,1198,0,37,0,Novice Priest,2,1225,1198,0,37,0,Novice Priest,2,1225,1198,0,37,0
+Development,42026,poison,9,10182,14005,0,20,2,poison,9,10182,14005,0,20,2,poison,9,10182,14005,0,20,2
+Development,42027,action_limit,11,12000,12035,1,0,0,action_limit,11,12000,12035,1,0,0,action_limit,11,12000,12035,1,0,0
+Development,42028,action_limit,10,12000,9569,0,0,0,action_limit,10,12000,9569,0,0,0,action_limit,10,12000,9569,0,0,0
+Development,42029,Fire Spirit,13,8751,9272,2,15,2,Fire Spirit,13,8751,9272,2,15,2,Fire Spirit,13,8751,9272,2,15,2
+Development,42030,Kobold,2,765,783,0,15,3,Kobold,2,765,783,0,15,3,Kobold,2,765,783,0,15,3
+Development,42031,starvation,5,9803,10082,8,0,0,action_limit,7,12000,10734,3,0,0,action_limit,7,12000,10734,3,0,0
+Development,42100,starvation,5,4923,5052,8,0,0,starvation,6,7348,7569,8,0,0,starvation,6,7348,7569,8,0,0
+Development,42101,Kobold,1,424,418,0,23,1,Kobold,1,424,418,0,23,1,Kobold,1,424,418,0,23,1
+Development,42102,Blue Yeek,2,1763,1744,0,12,2,Blue Yeek,2,1763,1744,0,12,2,Blue Yeek,2,1763,1744,0,12,2
+Development,42103,Novice Mage,3,2843,3246,0,37,0,Novice Mage,3,2843,3246,0,37,0,Novice Mage,3,2843,3246,0,37,0
+Development,42104,Priest,15,8245,8487,10,7,6,action_limit,10,12003,12046,9,0,0,action_limit,10,12003,12046,9,0,0
+Development,42105,Giant Clear Ant,6,2186,2256,0,19,0,Giant Clear Ant,6,2186,2256,0,19,0,Giant Clear Ant,6,2186,2256,0,19,0
+Development,42106,Novice Warrior,2,1252,1225,0,6,3,Novice Warrior,2,1252,1225,0,6,3,Novice Warrior,2,1252,1225,0,6,3
+Development,42107,Green Naga,5,3225,3263,0,33,0,Green Naga,5,3225,3263,0,33,0,Green Naga,5,3225,3263,0,33,0
+Development,42108,Creeping Copper Coins,13,8121,8869,4,2,11,Creeping Copper Coins,13,8121,8869,4,2,11,Creeping Copper Coins,13,8121,8869,4,2,11
+Development,42109,starvation,5,5086,5106,8,0,1,poison,10,3585,3651,7,0,0,poison,10,3585,3651,7,0,0
+Development,42110,action_limit,6,12000,12117,3,0,0,Battle-Scarred Veteran,7,8743,9157,2,0,0,Battle-Scarred Veteran,7,8743,9157,2,0,0
+Development,42111,Creeping Gold Coins,1,529,629,0,20,0,Creeping Gold Coins,1,529,629,0,20,0,Creeping Gold Coins,1,529,629,0,20,0
+Development,42112,action_limit,9,12000,12973,3,0,4,action_limit,9,12000,12973,3,0,4,action_limit,9,12000,12973,3,0,4
+Development,42113,Battle-Scarred Veteran,0,106,74,0,0,3,Battle-Scarred Veteran,0,106,74,0,0,3,Battle-Scarred Veteran,0,106,74,0,0,3
+Development,42114,Creeping Gold Coins,10,5822,6053,0,7,9,Creeping Gold Coins,10,5822,6053,0,7,9,Creeping Gold Coins,10,5822,6053,0,7,9
+Development,42115,Creeping Gold Coins,12,5660,6213,0,3,10,Creeping Gold Coins,12,5660,6213,0,3,10,Creeping Gold Coins,12,5660,6213,0,3,10
+Development,42116,Violet Mold,16,9187,10513,1,0,13,Violet Mold,16,9187,10513,1,0,13,Violet Mold,16,9187,10513,1,0,13
+Development,42117,Bloodshot Icky-Thing,9,10423,10284,1,0,0,Bloodshot Icky-Thing,9,10423,10284,1,0,0,Bloodshot Icky-Thing,9,10423,10284,1,0,0
+Development,42118,Mean-Looking Mercenary,0,238,189,0,0,4,Mean-Looking Mercenary,0,238,189,0,0,4,Mean-Looking Mercenary,0,238,189,0,0,4
+Development,42119,Novice Mage,2,193,169,0,30,1,Novice Mage,2,193,169,0,30,1,Novice Mage,2,193,169,0,30,1
+Development,42120,action_limit,3,12000,11900,0,0,0,action_limit,3,12000,11900,0,0,0,action_limit,3,12000,11900,0,0,0
+Development,42121,Creeping Gold Coins,10,3679,3709,0,24,0,Creeping Gold Coins,10,3679,3709,0,24,0,Creeping Gold Coins,10,3679,3709,0,24,0
+Development,42122,poison,12,9653,9891,0,33,0,poison,12,9653,9891,0,33,0,poison,12,9653,9891,0,33,0
+Development,42123,poison,15,7482,7604,6,8,6,poison,15,7482,7604,6,8,6,poison,15,7482,7604,6,8,6
+Development,42124,Novice Priest,2,655,712,0,2,0,Novice Priest,2,655,712,0,2,0,Novice Priest,2,655,712,0,2,0
+Development,42125,action_limit,5,12000,12312,3,0,0,action_limit,5,12000,12325,2,0,0,action_limit,5,12000,12325,2,0,0
+Development,42126,Clear Yeek,10,7179,7423,0,10,0,Clear Yeek,10,7179,7423,0,10,0,Clear Yeek,10,7179,7423,0,10,0
+Development,42127,Giant White Centipede,1,378,365,0,7,2,Giant White Centipede,1,378,365,0,7,2,Giant White Centipede,1,378,365,0,7,2
+Development,42128,starvation,6,9793,10132,4,0,0,starvation,6,9793,10132,4,0,0,starvation,6,9793,10132,4,0,0
+Development,42129,poison,2,1687,1729,0,0,4,poison,2,1687,1729,0,0,4,poison,2,1687,1729,0,0,4
+Development,42130,action_limit,14,12000,9424,0,0,0,action_limit,14,12000,9424,0,0,0,action_limit,14,12000,9424,0,0,0
+Development,42131,action_limit,6,12000,9496,4,0,0,poison,12,11921,12564,3,36,0,poison,12,11921,12564,3,36,0
+Held out,93001,Kobold,2,2413,2466,0,40,0,Kobold,2,2413,2466,0,40,0,Kobold,2,2413,2466,0,40,0
+Held out,93002,Novice Warrior,2,513,489,0,22,2,Novice Warrior,2,513,489,0,22,2,Novice Warrior,2,513,489,0,22,2
+Held out,93003,Green Jelly,6,4096,4107,0,7,0,Green Jelly,6,4096,4107,0,7,0,Green Jelly,6,4096,4107,0,7,0
+Held out,93004,poison,9,6771,7374,0,0,0,poison,9,6771,7374,0,0,0,poison,9,6771,7374,0,0,0
+Held out,93005,action_limit,7,12000,12083,1,0,0,action_limit,7,12000,12083,1,0,0,action_limit,7,12000,12083,1,0,0
+Held out,93006,poison,2,779,851,0,3,1,poison,2,779,851,0,3,1,poison,2,779,851,0,3,1
+Held out,93007,action_limit,9,12000,12213,5,0,0,action_limit,9,12000,12213,5,0,0,action_limit,9,12000,12213,5,0,0
+Held out,93008,Yeti,12,8100,8348,0,13,3,Yeti,12,8100,8348,0,13,3,Yeti,12,8100,8348,0,13,3
+Held out,93009,action_limit,6,12000,9742,0,0,0,action_limit,6,12000,9742,0,0,0,action_limit,6,12000,9742,0,0,0
+Held out,93010,Novice Priest,3,2498,2648,0,1,0,Novice Priest,3,2498,2648,0,1,0,Novice Priest,3,2498,2648,0,1,0
+Held out,93011,action_limit,6,12000,12139,1,0,0,action_limit,6,12000,12139,1,0,0,action_limit,6,12000,12139,1,0,0
+Held out,93012,Black Mamba,16,7900,8173,0,13,4,Black Mamba,16,7900,8173,0,13,4,Black Mamba,16,7900,8173,0,13,4
+Held out,93013,action_limit,8,12000,11919,6,0,0,action_limit,10,12000,11908,6,0,0,action_limit,10,12000,11908,6,0,0
+Held out,93014,starvation,15,9960,10169,6,0,0,starvation,15,9960,10169,6,0,0,starvation,15,9960,10169,6,0,0
+Held out,93015,starvation,7,7263,7590,9,0,0,starvation,5,7261,7589,9,0,0,starvation,5,7261,7589,9,0,0
+Held out,93016,action_limit,19,12000,12672,2,0,0,action_limit,19,12000,12672,2,0,0,action_limit,19,12000,12672,2,0,0
+Held out,93017,action_limit,8,12000,12538,4,0,0,action_limit,8,12000,12538,4,0,0,action_limit,8,12000,12538,4,0,0
+Held out,93018,Skeleton Human,12,4994,5443,6,29,11,Skeleton Human,12,4994,5443,6,29,11,Skeleton Human,12,4994,5443,6,29,11
+Held out,93019,poison,10,5000,5524,0,6,2,poison,10,5000,5524,0,6,2,poison,10,5000,5524,0,6,2
+Held out,93020,Metallic Red Centipede,3,1730,1698,0,33,0,Metallic Red Centipede,3,1730,1698,0,33,0,Metallic Red Centipede,3,1730,1698,0,33,0
+Held out,93021,Novice Priest,3,590,565,0,36,0,Novice Priest,3,590,565,0,36,0,Novice Priest,3,590,565,0,36,0
+Held out,93022,Red Icky-Thing,9,11591,11923,5,34,0,action_limit,5,12000,12134,5,0,0,action_limit,5,12000,12134,5,0,0
+Held out,93023,Moaning Spirit,12,8115,8598,5,38,0,Moaning Spirit,12,8115,8598,5,38,0,Moaning Spirit,12,8115,8598,5,38,0
+Held out,93024,Fire Spirit,19,11817,12657,6,26,3,Fire Spirit,19,11817,12657,6,26,3,Fire Spirit,19,11817,12657,6,26,3
+Held out,93025,action_limit,7,12000,12085,4,0,0,action_limit,7,12000,12085,4,0,0,action_limit,7,12000,12085,4,0,0
+Held out,93026,Yellow Mushroom patch,2,1867,2118,0,13,0,Yellow Mushroom patch,2,1867,2118,0,13,0,Yellow Mushroom patch,2,1867,2118,0,13,0
+Held out,93027,Giant Tan Bat,24,10580,11557,1,6,24,Giant Tan Bat,24,10580,11557,1,6,24,Giant Tan Bat,24,10580,11557,1,6,24
+Held out,93028,Seedy Looking Human,15,6282,7203,2,15,3,Seedy Looking Human,15,6282,7203,2,15,3,Seedy Looking Human,15,6282,7203,2,15,3
+Held out,93029,Giant White Tick,3,1217,1223,0,16,2,Giant White Tick,3,1217,1223,0,16,2,Giant White Tick,3,1217,1223,0,16,2
+Held out,93030,starvation,5,7327,7607,7,0,0,Hobgoblin,11,11617,12051,6,26,12,Hobgoblin,11,11617,12051,6,26,12
+Held out,93031,Orc Shaman,5,4209,4234,0,22,1,Orc Shaman,5,4209,4234,0,22,1,Orc Shaman,5,4209,4234,0,22,1
+Held out,93032,Green Naga,9,5339,5571,0,27,1,Green Naga,9,5339,5571,0,27,1,Green Naga,9,5339,5571,0,27,1

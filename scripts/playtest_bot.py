@@ -1136,7 +1136,7 @@ def run_tui_playtest(binary, root, seed, gen, target_turns=120, rng_seed=0):
 
     try:
         args = [
-            "--mode", "tui", "--depth", "1", "--seed", str(seed),
+            "--mode", "tui", "--controls", "vi", "--depth", "1", "--seed", str(seed),
             "--gen", gen, "--save", TUI_SAVE_PATH,
         ]
         sess = TuiSession(binary, args, root, timeout=6.0)
@@ -1279,7 +1279,9 @@ def run_tui_playtest(binary, root, seed, gen, target_turns=120, rng_seed=0):
                     ended = True
                     break
                 save_hash_before = save.get("hash")
-                sess = TuiSession(binary, ["--mode", "tui", "--load", TUI_SAVE_PATH, "--save", TUI_SAVE_PATH], root, timeout=6.0)
+                sess = TuiSession(binary, [
+                    "--mode", "tui", "--controls", "vi", "--load", TUI_SAVE_PATH, "--save", TUI_SAVE_PATH,
+                ], root, timeout=6.0)
                 parsed_reload = parse_screen(sess.screen)
                 reload_details = []
                 reload_ok = True

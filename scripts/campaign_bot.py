@@ -44,7 +44,7 @@ ARMORY_GROUPS = (
     (25, ("Hard Studded Leather", "Hard Leather Armor", "Soft Studded Leather", "Soft Leather Armor", "Robe"), 110),
 )
 HEALING_POTION = r"Cure (?:Critical|Serious|Light) Wounds|(?<!\w)Healing(?!\w)"
-SAFE_FOOD = r"Rations? of Food|Elvish Waybread|Hard Biscuits?|Slime Molds?|Beef Jerky|Fine Ale|Fine Wine"
+SAFE_FOOD = r"Rations? of Food|Elvish Waybread|Hard Biscuits?|Slime Molds?\b(?! Juice)|Beef Jerky|Fine Ale|Fine Wine"
 RECALL_SCROLL = r"Word[- ]of[- ]Recall"
 RECALL_STORES = ("5", "4")
 RECALL_STARTING_RESERVE = 25
@@ -280,6 +280,7 @@ class Campaign:
         if self.action_log is not None:
             self.action_log.write(json.dumps({
                 "action": self.actions.total(), "depth": self.depth, "reason": reason, "key": key,
+                "hp": hud["hp"], "max_hp": hud["max_hp"], "level": hud["level"],
                 "gold": hud["gold"], "food": self.food_remaining, "safe_food": self.safe_food,
                 "town_shops": "".join(self.town_shops), "restocking": self.restocking,
                 "store": next((name for name in STORES.values() if hud["rows"][1][SIDEBAR:].strip().startswith(name)), None),
@@ -1547,13 +1548,17 @@ class Campaign:
                 and self.floor.terrain.get(self.floor.position) == "floor" and self.make_pack_space()):
             return
         hungry = self.hungry(hud)
-        # An eaten ration is safe from thieves. Leave room for waybread and eat
-        # early only on deeper floors while there is no immediate threat.
+        # On deep floors leave room for waybread when planning a travel meal.
         travel_meal_limit = 7000
         if recent_theft:
             travel_meal_limit = 7500 if "waybread" in self.tactical_items else 10000
         early_meal = depth >= 8 and safe_to_wait and self.travel_food and self.food_remaining <= travel_meal_limit
-        if (hungry or early_meal) and (not adjacent or self.food_remaining <= 0) and self.safe_food and self.actions.total() - self.last_food_attempt >= 12:
+        # A thief can take the last ration on the very next approach. Eat
+        # it at the first quiet opportunity, even on a shallow floor.
+        protect_ration = (0 < depth < 8 and recent_theft and safe_to_wait
+                          and self.travel_food and self.safe_food == 1)
+        if ((hungry or early_meal or protect_ration) and (not adjacent or self.food_remaining <= 0)
+                and self.safe_food and self.actions.total() - self.last_food_attempt >= 12):
             self.last_food_attempt = self.actions.total()
             self.eat(SAFE_FOOD if hungry else TRAVEL_FOOD)
             return
