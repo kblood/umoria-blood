@@ -83,7 +83,7 @@ pub fn serialize_save(gs: GameState) -> str {
     sv_line(mut out, "turn", "${gs.turn}")
     sv_line(mut out, "dun_level", "${gs.dungeon.level}")
     let gen: i64 = match gs.world_gen { .ClassicMoria => 0, .CavernBsp => 1 }
-    let render: i64 = match gs.render_mode { .Ascii => 0, .Tiles2D => 1, .FirstPerson3D => 2, .Board => 3 }
+    let render: i64 = match gs.render_mode { .Ascii => 0, .Tiles2D => 1, .FirstPerson3D => 2, .Board => 3, .Room3D => 4 }
     let controls: i64 = match gs.controls { .ClassicVi => 0, .ArrowsNumpad => 1, .Wasd3D => 2, .Modern => 3 }
     sv_line(mut out, "world_gen", "$gen")
     sv_line(mut out, "render_mode", "$render")
@@ -254,7 +254,7 @@ priv fn sv_load(data: str) -> GameState fails { std.Malformed } {
     gs.turn = sv_get_int(fields, "turn", 0, 2147483647)?.to_i32()
     let depth = sv_get_int(fields, "dun_level", 0, 65535)?.to_i32()
     gs.world_gen = if sv_get_int(fields, "world_gen", 0, 1)? == 0 { .ClassicMoria } else { .CavernBsp }
-    gs.render_mode = match sv_get_int(fields, "render_mode", 0, 3)? { 0 => .Ascii, 1 => .Tiles2D, 2 => .FirstPerson3D, _ => .Board }
+    gs.render_mode = match sv_get_int(fields, "render_mode", 0, 4)? { 0 => .Ascii, 1 => .Tiles2D, 2 => .FirstPerson3D, 3 => .Board, _ => .Room3D }
     gs.controls = match sv_get_int(fields, "control_scheme", 0, 3)? { 0 => .ClassicVi, 1 => .ArrowsNumpad, 2 => .Wasd3D, _ => .Modern }
     // Saves from before real-time mode have no such line and keep the defaults.
     if fields.contains("realtime") {

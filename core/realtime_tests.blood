@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_core
+
+/// A lit arena with one awake kobold ten squares east of the player, who faces east.
+priv fn rt_arena_with_kobold() -> GameState {
+    let gs = et_arena(0)
+    let _ = spawn_monster_at(mut gs, 16, Coord.new(10, 20), false)
+    gs
+}
+
+/// The index of the awake kobold in `rt_arena_with_kobold`.
+priv fn rt_kobold(gs: GameState) -> u64 {
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        if gs.monsters[i].alive && gs.monsters[i].creature_id == 16 { return i }
+    }
+    0
+}
+
+/// The same arena in real time.
+priv fn rt_live(gs: GameState) -> GameState {
+    let live = gs.clone()
+    live.time_mode = .RealTime
+    live
+}
+
+/// Ticks until the run or rest ends, with a cap so a broken loop fails instead of hanging.
+priv fn rt_run_out(mut gs: GameState, cap: i32) -> i32 {
+    let ticks = 0
+    while gs.rt_repeat != .Idle && ticks < cap {
+        assert step_realtime_tick(mut gs)
+        ticks += 1
+    }
+    ticks
+}
+
+test "real time plays the same game as turn-based play, action for action" {
+    let turn = rt_arena_with_kobold()
+    let real = rt_live(turn.clone())
+    let script = [Action.Stay, .Move(.E), .Search, .TurnLeft, .Move(.E), .Stay, .Move(.N), .Move(.S), .Stay, .Move(.W), .Search]
+    for action in script {
+        let _ = step(mut turn, action)
+        let _ = step(mut real, action)
+        // The action's time passes on the clock, one tick for each action that took time.
+        let guard: i32 = 0
+        while real.rt_cooldown > 0 && guard < 4 {
+            assert step_realtime_tick(mut real)
+            guard += 1
+        }
+    }
+    assert turn.turn == real.turn
+    assert turn.player.pos == real.player.pos
+    assert turn.player.hp == real.player.hp
+    real.time_mode = .TurnBased
+    assert serialize_save(turn.clone()) == serialize_save(real.clone())
+}
+
+test "an action does not pass time itself: one tick is one monster move" {
+    let gs = rt_live(rt_arena_with_kobold())
+    let t0 = gs.turn
+    assert step(mut gs, .Stay)
+    assert gs.turn == t0
+    // Still cooling down: a second action is refused and passes nothing.
+    assert !step(mut gs, .Stay)
+    assert gs.turn == t0
+    assert step_realtime_tick(mut gs)
+    assert gs.turn == t0 + 1
+    assert step(mut gs, .Stay)
+}
+
+test "a kobold moves once per action in real time, as in turn-based play" {
+    let turn = rt_arena_with_kobold()
+    let real = rt_live(turn.clone())
+    let k = rt_kobold(turn.clone())
+    let start = turn.monsters[k].pos
+    for _ in 0..5 {
+        let _ = step(mut turn, .Stay)
+        let _ = step(mut real, .Stay)
+        assert step_realtime_tick(mut real)
+    }
+    assert turn.monsters[k].pos == real.monsters[k].pos
+    assert turn.monsters[k].pos != start
+}
+
+test "free actions and menus neither spend nor pass time" {
+    let gs = rt_live(rt_arena_with_kobold())
+    let t0 = gs.turn
+    assert step(mut gs, .TurnLeft)
+    assert gs.rt_cooldown == 0
+    assert gs.turn == t0
+    gs.screen = .Title
+    assert !step_realtime_tick(mut gs)
+    assert gs.turn == t0
+    gs.screen = .Playing
+    assert step_realtime_tick(mut gs)
+    assert gs.turn == t0 + 1
+}
+
+test "real time starts and stops with the toggle, and turn-based play is the default" {
+    let gs = et_arena(0)
+    assert gs.time_mode == .TurnBased
+    assert step(mut gs, .ToggleRealTime)
+    assert gs.time_mode == .RealTime
+    assert step(mut gs, .ToggleRealTime)
+    assert gs.time_mode == .TurnBased
+    assert !step_realtime_tick(mut gs)
+}
+
+test "a real-time run ends where the turn-based run does, one tick per step" {
+    let turn = et_arena(0)
+    let real = rt_live(turn.clone())
+    let t0 = turn.turn
+    let _ = step(mut turn, .Run(.E))
+    let _ = step(mut real, .Run(.E))
+    let ticks = rt_run_out(mut real, 200)
+    assert ticks > 0
+    assert real.player.pos == turn.player.pos
+    assert real.turn - t0 == turn.turn - t0
+    real.time_mode = .TurnBased
+    assert serialize_save(turn.clone()) == serialize_save(real.clone())
+}
+
+test "a monster in view stops a real-time run before the wall" {
+    let gs = rt_live(rt_arena_with_kobold())
+    let _ = step(mut gs, .Run(.E))
+    let ticks = rt_run_out(mut gs, 60)
+    assert ticks < 60
+    assert gs.rt_repeat == .Idle
+    assert gs.player.pos.x < 29
+}
+
+test "a key pressed during a run stops it and is not carried out" {
+    let gs = rt_live(et_arena(0))
+    let _ = step(mut gs, .Run(.E))
+    assert step_realtime_tick(mut gs)
+    let at = gs.player.pos
+    assert !step(mut gs, .Move(.S))
+    assert gs.rt_repeat == .Idle
+    assert gs.player.pos == at
+}
+
+test "resting in real time takes one tick per turn and ends when healed" {
+    let gs = rt_live(et_arena(0))
+    gs.player.hp = 1
+    gs.player.status.food = PLAYER_FOOD_MAX
+    let t0 = gs.turn
+    let _ = step(mut gs, .Rest)
+    assert gs.turn == t0
+    let ticks = rt_run_out(mut gs, 600)
+    assert ticks > 0
+    assert gs.rt_repeat == .Idle
+    assert gs.turn - t0 == ticks
+    assert gs.player.hp > 1
+}
+
+test "a monster coming into view interrupts a real-time rest" {
+    let gs = rt_live(rt_arena_with_kobold())
+    gs.player.hp = 1
+    gs.player.status.food = PLAYER_FOOD_MAX
+    let _ = step(mut gs, .Rest)
+    let ticks = rt_run_out(mut gs, 600)
+    let k = rt_kobold(gs.clone())
+    // The arena is dark: the kobold is seen only when it comes close, and then the rest stops.
+    assert gs.rt_repeat == .Idle
+    assert ticks < 20
+    assert gs.monsters[k].lit
+}

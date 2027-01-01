@@ -434,6 +434,7 @@ priv fn mg_teleport_monster(mut gs: GameState, id: u64) {
         .Some(to) => {
             mg_set_occupant(mut gs.dungeon, from, 0)
             mg_set_occupant(mut gs.dungeon, to, id.to_u16())
+            room_note(mut gs, .Move, gs.monsters[id].uid, from, to)
             gs.monsters[id].pos = to
             gs.monsters[id].lit = false
             gs.monsters[id].sleep_count = 0

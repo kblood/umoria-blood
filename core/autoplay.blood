@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Demo mode: a bot that plays a character of its own with the actions a player has. It reads
+// Auto mode: a bot that plays the player's own character with the actions a player has. It reads
 // only what the player can see or remember: the tiles in `gs.explored` and the monsters in view.
-// The player's own game is kept in `Autoplay.saved` while the demo runs, and comes back exactly
-// as it was when the demo stops. The demo never saves.
+// It takes over the character where it stands, and hands control back when it stops, with the
+// character still there. It stops itself, and says why, when the character is in real danger.
+// Saving is the player's as usual.
 
 namespace umoria_core
 
@@ -20,23 +21,24 @@ priv const AP_SEARCHES: u32 = 5
 priv const AP_IDLE_LIMIT: u32 = 6
 /// Actions on one level before the bot stops exploring it and goes down when it can.
 pub const DEMO_LEVEL_PATIENCE: u64 = 800
-/// The first demo game's seed; each new demo game takes the next one.
-priv const AP_FIRST_SEED: u32 = 7001
+/// Actions in a row with no new tile seen and no new level before auto mode calls it stuck.
+pub const AP_STUCK_LIMIT: u32 = 400
+/// Auto mode stops itself when hit points fall below this percentage of the maximum.
+pub const AP_HP_PERCENT: i32 = 40
 
-/// The demo: whether it runs, the player's own game while it does, and the bot's memory of the
-/// level it is on.
+/// Auto mode: whether it runs, why it last stopped, and the bot's memory of the level it is on.
 pub struct Autoplay {
     on: bool
-    /// The player's game, kept exactly as it was when the demo started.
-    saved: GameState
-    /// The seed of the first demo game; each later one takes the next seed.
-    pub seed: u32
-    /// Demo games started so far, including the one being played.
-    pub games: u32
-    /// Actions taken in all demo games.
+    /// Why auto mode last stopped, in words for the player; empty before the first stop.
+    pub stop_reason: str
+    /// Actions taken since auto mode started.
     pub actions: u64
     /// Actions taken on the current level.
     pub level_actions: u64
+    /// Actions in a row with no new tile seen and no new level.
+    pub quiet: u32
+    /// Tiles the character has seen, as of the last action.
+    known: u64
     /// The level the memory below belongs to; -1 means none yet.
     level: i32
     /// Tiles the bot has stood on, so a frontier it could not reveal is not chased forever.
@@ -57,11 +59,11 @@ pub struct Autoplay {
 pub fn Autoplay.new() -> Autoplay {
     Autoplay {
         on: false
-        saved: GameState.new(0)
-        seed: AP_FIRST_SEED
-        games: 0
+        stop_reason: ""
         actions: 0
         level_actions: 0
+        quiet: 0
+        known: 0
         level: -1
         stood: []
         searched: []
@@ -74,55 +76,96 @@ pub fn Autoplay.new() -> Autoplay {
     }
 }
 
-/// Whether the demo is running.
+/// Whether auto mode is running.
 pub fn Autoplay.is_on(ap: Autoplay) -> bool { ap.on }
 
-/// Starts the demo. `gs` (the player's game) is kept in `ap`, and `gs` becomes a new demo game.
-/// Does nothing if the demo is already running.
-pub fn autoplay_start(mut ap: Autoplay, mut gs: GameState) {
-    if ap.on { return }
-    ap.saved = gs.clone()
+/// Starts auto mode on the character in `gs`, where it stands. False if it cannot start: it is
+/// already running, the character is dead, or a menu is open.
+pub fn autoplay_start(mut ap: Autoplay, mut gs: GameState) -> bool {
+    if ap.on || gs.is_dead || gs.screen != .Playing { return false }
     ap.on = true
-    gs = demo_game(mut ap, gs.render_mode, gs.world_gen, gs.controls)
+    ap.stop_reason = ""
+    ap.quiet = 0
+    ap.level = -1
+    ap.known = ap_known(gs.clone())
+    add_message(mut gs, "Auto mode on: the bot plays this character. F6 or Auto stops it.")
+    true
 }
 
-/// Stops the demo: `gs` becomes the player's game again, exactly as it was when the demo started.
-pub fn autoplay_stop(mut ap: Autoplay, mut gs: GameState) {
+/// Stops auto mode and hands the character back, where it stands. `reason` is said to the player.
+pub fn autoplay_stop(mut ap: Autoplay, mut gs: GameState, reason: str) {
     if !ap.on { return }
     ap.on = false
-    gs = ap.saved.clone()
+    ap.stop_reason = reason.clone()
+    add_message(mut gs, "Auto mode off: $reason.")
 }
 
-/// One action of the demo, carried out with `step` like any other. Returns true if the view
-/// changed. A demo character that dies is replaced by a new demo game.
+/// Why the character is in real danger, or "" if it is not. Each reason is one where another
+/// action by the bot could now get the character killed, or leave it without a way on.
+priv fn ap_danger(gs: GameState, quiet: u32) -> str {
+    if gs.is_dead { return "the character has died" }
+    // Low HP alone is not danger: with nothing in view the bot rests, and with a monster in view
+    // it drinks a potion or backs off. It stops only when it has no potion and no way back.
+    let low = gs.player.hp * 100 < gs.player.max_hp * AP_HP_PERCENT
+    if low && ap_watched(gs.clone()) && ap_find_healing(gs.clone()) is .None && ap_retreat_step(gs.clone()) is .None {
+        return "HP is below ${AP_HP_PERCENT}%, a monster is in view, and there is no potion or way back"
+    }
+    if gs.player.status.food < PLAYER_FOOD_WEAK && ap_find_food(gs) is .None {
+        return "starving, and no food in the pack"
+    }
+    if quiet >= AP_STUCK_LIMIT { return "the character is stuck and cannot find a way on" }
+    ""
+}
+
+/// Tiles the character has seen on this level.
+priv fn ap_known(gs: GameState) -> u64 {
+    let n: u64 = 0
+    for seen in gs.explored {
+        if seen { n += 1 }
+    }
+    n
+}
+
+/// One action of auto mode, carried out with `step` like any other. Returns true if the view
+/// changed. Auto mode stops itself before acting when the character is in danger, or when a
+/// menu opens. In real time it waits for the clock tick that ends the last action's cooldown.
 pub fn autoplay_tick(mut ap: Autoplay, mut gs: GameState) -> bool {
     if !ap.on { return false }
-    if gs.is_dead || gs.screen is .Death | .Victory {
-        gs = demo_game(mut ap, gs.render_mode, gs.world_gen, gs.controls)
+    if gs.screen != .Playing {
+        if gs.is_dead || gs.screen is .Death | .Victory {
+            autoplay_stop(mut ap, mut gs, "the character has died")
+        } else {
+            autoplay_stop(mut ap, mut gs, "a menu or shop opened")
+        }
         return true
     }
+    let why = ap_danger(gs.clone(), ap.quiet)
+    if why != "" {
+        autoplay_stop(mut ap, mut gs, why)
+        return true
+    }
+    if gs.time_mode == .RealTime && (gs.rt_cooldown > 0 || gs.rt_repeat != .Idle) { return false }
     let before = gs.player.pos
+    let level = gs.dungeon.level
     let action = autoplay_choose(mut ap, gs.clone())
     ap.actions += 1
     ap.level_actions += 1
     let changed = step(mut gs, action)
     if action == .PickUp && gs.free_turn { ap.no_pickup = before }
     if gs.free_turn { ap.idle += 1 } else { ap.idle = 0 }
-    // Something that passes no time, again and again, would stall the demo: take a turn instead.
+    // Something that passes no time, again and again, would stall the bot: take a turn instead.
     if ap.idle >= AP_IDLE_LIMIT {
         ap.idle = 0
         let _ = step(mut gs, .Search)
     }
+    let known = ap_known(gs.clone())
+    if gs.dungeon.level != level || known > ap.known {
+        ap.quiet = 0
+    } else {
+        ap.quiet += 1
+    }
+    ap.known = known
     changed
-}
-
-/// A new demo game in the same mode, world and controls as the player's. Its own seed.
-priv fn demo_game(mut ap: Autoplay, mode: RenderMode, gen: WorldGenKind, controls: ControlScheme) -> GameState {
-    let seed = ap.seed + ap.games
-    ap.games += 1
-    ap.level = -1
-    ap.last_hp = 0
-    new_game(seed, 0, 0, "Demo", gen, mode, controls)
 }
 
 /// Forgets what the bot knew of the old level.
@@ -156,7 +199,11 @@ pub fn autoplay_choose(mut ap: Autoplay, gs: GameState) -> Action {
     // Danger: drink a healing potion, else fight. A frightened character cannot strike, so it
     // steps away when it can.
     if hp * 10 < max * 4 {
-        if ap_find_healing(gs) is .Some(slot) { return .Quaff(.Some(slot.to_u8())) }
+        if ap_find_healing(gs.clone()) is .Some(slot) { return .Quaff(.Some(slot.to_u8())) }
+    }
+    // Hurt, with a monster in view but not beside us: back off, so it has to come to us first.
+    if hp * 100 < max * AP_HP_PERCENT && ap_watched(gs.clone()) && ap_adjacent(gs.clone()) is .None {
+        if ap_retreat_step(gs.clone()) is .Some(away) { return .Move(away) }
     }
     if ap_adjacent(gs) is .Some(d) {
         // Frightened, or nearly dead with no potion: step away, which rests at the next turn.
@@ -310,6 +357,37 @@ priv fn ap_safe_step(gs: GameState) -> Option<Dir> {
     .None
 }
 
+/// How near the nearest visible monster is to `c`, in squares; a large number if none is in view.
+priv fn ap_nearest(gs: GameState, c: Coord) -> i32 {
+    let best: i32 = 1000
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        let m = gs.monsters[i]
+        if !(m.alive && m.lit) { continue }
+        let dx = if c.x > m.pos.x { c.x - m.pos.x } else { m.pos.x - c.x }
+        let dy = if c.y > m.pos.y { c.y - m.pos.y } else { m.pos.y - c.y }
+        let d = if dx > dy { dx } else { dy }
+        if d < best { best = d }
+    }
+    best
+}
+
+/// A walkable neighbour strictly farther from every visible monster than the character is now,
+/// or None if no step gets away. Backing off this way is how the bot retreats when hurt.
+priv fn ap_retreat_step(gs: GameState) -> Option<Dir> {
+    let best = ap_nearest(gs.clone(), gs.player.pos)
+    let out: Option<Dir> = .None
+    for d in AP_DIRS {
+        let c = gs.player.pos.step(d)
+        if !ap_walkable(gs.clone(), c) || ap_monster_at(gs.clone(), c) is .Some(_) { continue }
+        let near = ap_nearest(gs.clone(), c)
+        if near > best {
+            best = near
+            out = .Some(d)
+        }
+    }
+    out
+}
+
 // ------------------------------------------------------------------ the pack
 
 /// The pack slot of a healing potion: Cure Light, Cure Serious, Cure Critical or Healing.
@@ -427,4 +505,111 @@ priv fn ap_first_step(gs: GameState, came: Vec<u8>, goal: Coord) -> Dir {
         back = cur.step(dir_opposite(d))
     }
     d
+}
+
+// ------------------------------------------------------------------ tap-to-walk
+
+/// The first step of a shortest walk to `goal` over the squares the player has seen, or None if
+/// there is no such walk. A closed door counts as walkable: the step into it opens it, and the
+/// walk goes on from there on the next step.
+pub fn walk_step(gs: GameState, goal: Coord) -> Option<Dir> {
+    if goal == gs.player.pos || !gs.dungeon.in_bounds(goal) { return .None }
+    let n = gs.dungeon.tiles.len()
+    let start = gs.dungeon.tile_idx(gs.player.pos)
+    // For each tile reached: 1 + the index of the direction that led there. 0 is not reached.
+    let came: Vec<u8> = Vec.filled(n, 0u8)
+    came[start] = 9
+    let queue: Vec<Coord> = [gs.player.pos]
+    let head: u64 = 0
+    while head < queue.len() {
+        let c = queue[head]
+        head += 1
+        for k in 0..8 {
+            let nxt = c.step(AP_DIRS[k])
+            if !gs.dungeon.in_bounds(nxt) { continue }
+            let ni = gs.dungeon.tile_idx(nxt)
+            // A store door is walkable only as the goal: stepping onto it enters the store.
+            let door_goal = nxt == goal && ap_tval(gs.clone(), nxt) == TV_STORE_DOOR
+            if came[ni] != 0 || !(ap_walkable(gs.clone(), nxt) || door_goal) { continue }
+            came[ni] = (k + 1).to_u8()
+            if nxt == goal { return .Some(ap_first_step(gs, came, nxt)) }
+            queue.push(nxt)
+        }
+    }
+    .None
+}
+
+/// How many awake monsters the player can see now. A sleeping one is no danger to walk past.
+pub fn visible_monsters(gs: GameState) -> u64 {
+    let n: u64 = 0
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        if gs.monsters[i].alive && gs.monsters[i].lit && gs.monsters[i].sleep_count == 0 { n += 1 }
+    }
+    n
+}
+
+/// Whether an awake monster the player can see is within three squares: a walk does not start then,
+/// and a walk stops when one gets that close.
+pub fn monster_close(gs: GameState) -> bool {
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        let m = gs.monsters[i]
+        if !(m.alive && m.lit && m.sleep_count == 0) { continue }
+        let dy = m.pos.y - gs.player.pos.y
+        let dx = m.pos.x - gs.player.pos.x
+        if dy >= -3 && dy <= 3 && dx >= -3 && dx <= 3 { return true }
+    }
+    false
+}
+
+/// Why a walk stops before its next step, or "" if it may go on: the character has died, it was
+/// hit since the last step, hunger has made it weak, a monster is within three squares, or a
+/// monster has come into view since the last step (`seen_before` counts those seen then).
+pub fn walk_stop_reason(gs: GameState, hp_before: i32, seen_before: u64) -> str {
+    if gs.is_dead { return "the character has died" }
+    if gs.player.hp < hp_before { return "you were hit" }
+    if gs.player.status.food < PLAYER_FOOD_WEAK { return "you are weak with hunger" }
+    if monster_close(gs.clone()) { return "a monster is close" }
+    if visible_monsters(gs) > seen_before { return "a monster came into view" }
+    ""
+}
+
+// ------------------------------------------------------------------ click-to-attack
+
+/// The slot of a monster the player can see on square `c`, if there is one.
+pub fn visible_monster_at(gs: GameState, c: Coord) -> Option<u64> {
+    if !gs.dungeon.in_bounds(c) { return .None }
+    ap_monster_at(gs, c)
+}
+
+/// Why a pursuit of monster `slot` stops before its next move, or "" if it may go on. A fight is
+/// not danger by itself: the pursuit stops when the target is out of sight or gone, when HP is
+/// below 40%, when another monster it can see is within three squares, or when hunger has made
+/// the character weak.
+pub fn pursue_stop_reason(gs: GameState, slot: u64) -> str {
+    if gs.is_dead { return "the character has died" }
+    if !(gs.monsters[slot].alive && gs.monsters[slot].lit) { return "it is out of sight" }
+    if gs.player.hp * 100 < gs.player.max_hp * AP_HP_PERCENT { return "HP is below ${AP_HP_PERCENT}%" }
+    if gs.player.status.food < PLAYER_FOOD_WEAK { return "you are weak with hunger" }
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        if i == slot { continue }
+        let m = gs.monsters[i]
+        if !(m.alive && m.lit && m.sleep_count == 0) { continue }
+        let dy = m.pos.y - gs.player.pos.y
+        let dx = m.pos.x - gs.player.pos.x
+        if dy >= -3 && dy <= 3 && dx >= -3 && dx <= 3 { return "another monster is close" }
+    }
+    ""
+}
+
+/// The next move of a pursuit of monster `slot`: an attack if it is beside the character, else the
+/// first step of a walk to it. None if there is no known way to it.
+pub fn pursue_step(gs: GameState, slot: u64) -> Option<Dir> {
+    let target = gs.monsters[slot].pos
+    let delta = Coord { y: target.y - gs.player.pos.y, x: target.x - gs.player.pos.x }
+    if delta.y >= -1 && delta.y <= 1 && delta.x >= -1 && delta.x <= 1 && !(delta.y == 0 && delta.x == 0) {
+        for d in AP_DIRS {
+            if dir_delta(d) == delta { return .Some(d) }
+        }
+    }
+    walk_step(gs, target)
 }

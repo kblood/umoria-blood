@@ -295,6 +295,9 @@ pub struct Monster {
     pub revealed_until: i32
     pub stunned: u8
     pub confused: u8
+    /// Identity for the renderers: unique for the life of the game, unlike the slot, which is
+    /// reused. Not saved; a loaded level gets new identities. 0 for a free slot.
+    pub uid: u64
 }
 
 /// A free monster slot.
@@ -312,7 +315,23 @@ pub fn Monster.empty() -> Monster {
         revealed_until: -1
         stunned: 0
         confused: 0
+        uid: 0
     }
+}
+
+/// What happened to a creature, for the renderers that animate it. The hero's uid is 0.
+@derive(Copy, Eq)
+pub enum RoomEventKind { Move, Attack, Hit, Die }
+
+/// One event: `Move` goes from `from` to `to`; `Attack` is by the creature at `from` on `to`;
+/// `Hit` and `Die` happen at `to`. `seq` counts from 1 in the game, so a renderer asks for the
+/// events after the last `seq` it saw.
+pub struct RoomEvent {
+    pub seq: u64
+    pub kind: RoomEventKind
+    pub uid: u64
+    pub from: Coord
+    pub to: Coord
 }
 
 // ------------------------------------------------------------------- items
@@ -769,7 +788,7 @@ pub fn Dungeon.set_tile(mut d: Dungeon, c: Coord, t: Tile) {
 pub enum WorldGenKind { ClassicMoria, CavernBsp }
 
 @derive(Copy, Eq)
-pub enum RenderMode { Ascii, Tiles2D, FirstPerson3D, Board }
+pub enum RenderMode { Ascii, Tiles2D, FirstPerson3D, Board, Room3D }
 
 @derive(Copy, Eq)
 /// `Modern` is the default: WASD or arrows, with Space or Enter for the context action.
@@ -778,6 +797,10 @@ pub enum ControlScheme { Modern, ClassicVi, ArrowsNumpad, Wasd3D }
 /// In `RealTime` the host also calls `step_realtime_tick` every `GameState.realtime_tick_ms`.
 @derive(Copy, Eq)
 pub enum TimeMode { TurnBased, RealTime }
+
+/// Real time: a run or rest that goes on one step per clock tick until something stops it.
+@derive(Copy, Eq)
+pub enum RtRepeat { Idle, Run, Rest }
 
 @derive(Copy, Eq)
 pub enum Camera3DMode { FirstPerson, Tabletop, ThirdPerson }
@@ -945,6 +968,28 @@ pub struct GameState {
     /// flags alone forget dark floor as soon as the lamp moves on.
     pub explored: Vec<bool>
     pub options: GameOptions
+    /// Real time: clock ticks the player must wait before acting again. An action costs one tick,
+    /// and the tick is what moves the monsters and the clocks of the character.
+    pub rt_cooldown: i32
+    /// Real time: the next tick passes without the monsters moving (after stairs).
+    pub rt_quiet: bool
+    /// Real time: the next tick is a resting turn (after Stay).
+    pub rt_resting: bool
+    /// Real time: the run or rest that goes on across ticks, if any.
+    pub rt_repeat: RtRepeat
+    /// Real time, running: the direction and the walls seen along the way.
+    pub rt_dir: Dir
+    pub rt_left: bool
+    pub rt_right: bool
+    pub rt_corridor: bool
+    /// Real time: steps taken by the current run or rest, and the level it started on.
+    pub rt_steps: i32
+    pub rt_level: i32
+    /// Monster identities handed out so far (see `Monster.uid`). Transient, not saved.
+    pub mon_serial: u64
+    /// The number of the last room event, and the recent events (see `core/room.blood`).
+    pub room_seq: u64
+    pub room_events: Vec<RoomEvent>
 }
 
 /// A fresh game at the title screen: a blank town-sized level and no character.
@@ -981,5 +1026,18 @@ pub fn GameState.new(seed: u64) -> GameState {
         realtime_tick_ms: 450
         explored: []
         options: GameOptions {}
+        rt_cooldown: 0
+        rt_quiet: false
+        rt_resting: false
+        rt_repeat: .Idle
+        rt_dir: .None
+        rt_left: false
+        rt_right: false
+        rt_corridor: false
+        rt_steps: 0
+        rt_level: 0
+        mon_serial: 0
+        room_seq: 0
+        room_events: []
     }
 }

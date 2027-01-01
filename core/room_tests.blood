@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_core
+
+/// The index of the first live monster of `kind` on the level, or 0.
+priv fn rm_find(gs: GameState, kind: u16) -> u64 {
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        if gs.monsters[i].alive && gs.monsters[i].creature_id == kind { return i }
+    }
+    0
+}
+
+/// Whether the snapshot has an event line for `kind` by uid `uid`.
+priv fn rm_has_event(gs: GameState, kind: str, uid: u64) -> bool {
+    let text = room_snapshot(gs.clone(), 0)
+    text.contains("\ne\t") && text.contains("\t$kind\t$uid\t")
+}
+
+test "a monster that moves is recorded with its identity, one square at a time" {
+    let gs = et_arena(0)
+    let _ = spawn_monster_at(mut gs, 16, Coord.new(10, 20), false)
+    let k = rm_find(gs.clone(), 16)
+    let uid = gs.monsters[k].uid
+    assert uid > 0
+    // The kobold is awake and walks towards the player; watch for its first move.
+    let moved = false
+    for _ in 0..40 {
+        if moved { break }
+        let _ = step(mut gs, .Stay)
+        for e in gs.room_events {
+            if e.kind == .Move && e.uid == uid {
+                assert e.from != e.to
+                assert (e.to.y - e.from.y).abs() <= 1 && (e.to.x - e.from.x).abs() <= 1
+                assert e.to == gs.monsters[k].pos || e.seq < gs.room_seq
+                moved = true
+            }
+        }
+    }
+    assert moved
+    // The identity stays the same after the moves, and another monster gets a new one.
+    assert gs.monsters[k].uid == uid
+    let other = spawn_monster_at(mut gs, 16, Coord.new(12, 20), false)
+    assert other != 0 && gs.monsters[other].uid > uid
+}
+
+test "the player's attack is recorded, with the hero as uid 0" {
+    let gs = et_arena(0)
+    let _ = spawn_monster_at(mut gs, 16, Coord.new(10, 11), false)
+    let k = rm_find(gs.clone(), 16)
+    let uid = gs.monsters[k].uid
+    let before = gs.room_seq
+    let _ = step(mut gs, .Move(.E))
+    let attacked = false
+    let struck = false
+    for e in gs.room_events {
+        if e.seq <= before { continue }
+        if e.kind == .Attack && e.uid == 0 && e.to == Coord.new(10, 11) { attacked = true }
+        if (e.kind == .Hit || e.kind == .Die) && e.uid == uid { struck = true }
+    }
+    assert attacked
+    // A miss leaves no hit behind, so only a hit or a kill is required to count as struck.
+    assert struck || gs.monsters[k].hp == gs.monsters[k].max_hp
+}
+
+test "the snapshot gives the hero, the lit monsters and the map, and nothing unseen" {
+    // The developer room is lit, so its monsters are in view; one more sits out of the light.
+    let gs = et_arena(0)
+    let _ = room_dev_setup(mut gs)
+    let _ = spawn_monster_at(mut gs, 16, Coord.new(40, 60), false)
+    let text = room_snapshot(gs.clone(), 0)
+    assert text.contains("hero\t10\t10\t")
+    assert text.contains("\nseq\t${gs.room_seq}\n")
+    // Every monster the snapshot lists is lit, and every lit monster is listed.
+    let listed: u64 = 0
+    for m in gs.monsters {
+        if !m.alive { continue }
+        let has = text.contains("\nm\t${m.uid}\t${m.pos.y}\t${m.pos.x}\t")
+        assert has == m.lit
+        if has { listed += 1 }
+    }
+    assert listed >= 1
+    // The snapshot has one map row and one lit row per line of the level.
+    let rows: u64 = 0
+    for y in 0..gs.dungeon.height.to_u64() {
+        if text.contains("\nr\t${y}\t") && text.contains("\nl\t${y}\t") { rows += 1 }
+    }
+    assert rows == gs.dungeon.height.to_u64()
+    // A tile never explored is a blank on the map.
+    let unseen = false
+    for i in 0..gs.dungeon.tiles.len() {
+        if i < gs.explored.len() && !gs.explored[i] { unseen = true }
+    }
+    assert unseen
+    assert text.contains(" ")
+}
+
+test "a snapshot sends only the events after the number it is given" {
+    let gs = et_arena(0)
+    let _ = spawn_monster_at(mut gs, 16, Coord.new(10, 11), false)
+    let _ = step(mut gs, .Stay)
+    let seen = gs.room_seq
+    let _ = step(mut gs, .Stay)
+    let late = room_snapshot(gs.clone(), seen)
+    let early = room_snapshot(gs.clone(), 0)
+    assert gs.room_seq > seen && early.contains("\ne\t")
+    // Events up to `seen` are not sent again.
+    for e in gs.room_events {
+        if e.seq <= seen {
+            assert !late.contains("\ne\t${e.seq}\t")
+        } else {
+            assert late.contains("\ne\t${e.seq}\t")
+        }
+    }
+}
+
+test "the event list keeps only the newest events" {
+    let gs = et_arena(0)
+    let c = Coord.new(10, 10)
+    for _ in 0..(ROOM_EVENTS_KEPT + 44) { room_note(mut gs, .Hit, 7, c, c) }
+    assert gs.room_events.len() == ROOM_EVENTS_KEPT
+    assert gs.room_events[0].seq == 45 && gs.room_seq == ROOM_EVENTS_KEPT + 44
+}
+
+test "the developer room carves a lit room and places skeletons and kobolds in it" {
+    let gs = et_arena(0)
+    let placed = room_dev_setup(mut gs)
+    assert placed >= 4
+    assert rm_find(gs.clone(), 63) != 0 && rm_find(gs.clone(), 16) != 0
+    // The room is lit floor around the hero, so the skeletons are in view.
+    let skeletons: u64 = 0
+    for m in gs.monsters {
+        if m.alive && m.creature_id == 63 && m.lit { skeletons += 1 }
+    }
+    assert skeletons >= 1
+}
+
+test "the developer room does nothing off the map" {
+    let gs = et_arena(0)
+    gs.screen = .Title
+    assert room_dev_setup(mut gs) == 0
+}
+
+test "the 3D room survives a save and is never loaded as a different view" {
+    let gs = et_arena(0)
+    gs.render_mode = .Room3D
+    let back = deserialize_save(serialize_save(gs))
+    let .Some(t) = move back else { assert false; return }
+    assert t.render_mode == .Room3D
+}

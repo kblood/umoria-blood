@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What a renderer that animates creatures needs from the game: the events (moves, attacks, hits,
+// deaths) and a snapshot of what the player can see or has explored. Reading changes nothing. The
+// rules stay here: combat and the engine record the events, and the renderer only draws them.
+
+namespace umoria_core
+
+/// Events kept for a renderer that polls less often than the game runs. Older events are dropped.
+pub const ROOM_EVENTS_KEPT: u64 = 256
+
+/// Records an event for the renderers. The hero's uid is 0.
+pub fn room_note(mut gs: GameState, kind: RoomEventKind, uid: u64, from: Coord, to: Coord) {
+    gs.room_seq += 1
+    gs.room_events.push(RoomEvent { seq: gs.room_seq, kind, uid, from, to })
+    let n = gs.room_events.len()
+    if n > ROOM_EVENTS_KEPT {
+        let kept: Vec<RoomEvent> = []
+        for i in (n - ROOM_EVENTS_KEPT)..n { kept.push(gs.room_events[i].clone()) }
+        gs.room_events = kept
+    }
+}
+
+/// One character per tile for the map: ' ' unseen, '.' floor, ':' rubble or a closed door's
+/// square, '#' wall or a secret door, '%' a mineral vein. `known` is whether the tile was explored.
+priv fn room_map_code(known: bool, feature: u8, secret: bool) -> str {
+    if !known { return " " }
+    if secret { return "#" }
+    if feature == TILE_MAGMA_WALL || feature == TILE_QUARTZ_WALL { return "%" }
+    if feature >= TILE_DARK_FLOOR && feature <= MAX_OPEN_SPACE { return "." }
+    if feature == TILE_BLOCKED_FLOOR { return ":" }
+    "#"
+}
+
+/// The kind of a floor item the renderer draws differently: stairs, doors, gold, or any other item.
+priv fn room_item_kind(tval: u8) -> str {
+    if tval == TV_UP_STAIR { "up" }
+    else if tval == TV_DOWN_STAIR { "down" }
+    else if tval == TV_OPEN_DOOR { "open" }
+    else if tval == TV_CLOSED_DOOR { "door" }
+    else if tval == TV_STORE_DOOR { "store" }
+    else if tval == TV_GOLD { "gold" }
+    else { "item" }
+}
+
+/// The name of an event kind, as the snapshot writes it.
+priv fn room_kind_name(kind: RoomEventKind) -> str {
+    match kind {
+        .Move => "move"
+        .Attack => "attack"
+        .Hit => "hit"
+        .Die => "die"
+    }
+}
+
+/// What the player can see or has explored, and the events after `since`, as lines with tabs:
+///
+///   mode<TAB>realtime|turn<TAB>tick_ms      clock, for the length of a slide
+///   seq<TAB>n                                the newest event number
+///   size<TAB>h<TAB>w                         the level's size
+///   hero<TAB>y<TAB>x<TAB>hp<TAB>maxhp        the character
+///   r<TAB>y<TAB>map                          one row of the map (see `room_map_code`)
+///   l<TAB>y<TAB>flags                        one row: '1' where a tile is lit now, else '0'
+///   i<TAB>y<TAB>x<TAB>kind<TAB>tval          a floor item on an explored tile
+///   m<TAB>uid<TAB>y<TAB>x<TAB>sprite<TAB>name a monster in view, with its identity
+///   e<TAB>seq<TAB>kind<TAB>uid<TAB>fy<TAB>fx<TAB>ty<TAB>tx   an event after `since`
+///
+/// Monsters out of view and tiles never seen are not sent at all.
+pub fn room_snapshot(gs: GameState, since: u64) -> str {
+    let text = ""
+    let ms = if gs.time_mode == .RealTime { gs.realtime_tick_ms } else { 200 }
+    let clock = if gs.time_mode == .RealTime { "realtime" } else { "turn" }
+    text.push("mode\t$clock\t$ms\n")
+    text.push("seq\t${gs.room_seq}\n")
+    let h = gs.dungeon.height.to_u64()
+    let w = gs.dungeon.width.to_u64()
+    text.push("size\t$h\t$w\n")
+    text.push("hero\t${gs.player.pos.y}\t${gs.player.pos.x}\t${gs.player.hp}\t${gs.player.max_hp}\n")
+    for y in 0..h {
+        let row = ""
+        let lit = ""
+        for x in 0..w {
+            let i = y * w + x
+            let t = gs.dungeon.tiles[i]
+            let known = i < gs.explored.len() && gs.explored[i]
+            let slot = t.treasure_id.to_u64()
+            let secret = slot > 0 && slot < gs.items.len() && gs.items[slot].tval == TV_SECRET_DOOR
+            row.push(room_map_code(known, t.feature_id, secret))
+            let seen = t.temporary_light || t.permanent_light
+            lit.push(if seen { "1" } else { "0" })
+        }
+        text.push("r\t$y\t$row\n")
+        text.push("l\t$y\t$lit\n")
+    }
+    for i in 0..gs.dungeon.tiles.len() {
+        let slot = gs.dungeon.tiles[i].treasure_id.to_u64()
+        if slot == 0 || slot >= gs.items.len() || i >= gs.explored.len() || !gs.explored[i] { continue }
+        let tval = gs.items[slot].tval
+        if tval == TV_SECRET_DOOR { continue }
+        let y = i / w
+        let x = i % w
+        text.push("i\t$y\t$x\t${room_item_kind(tval)}\t$tval\n")
+    }
+    for m in gs.monsters {
+        if !m.alive || !m.lit { continue }
+        let tmpl = get_creature(m.creature_id)
+        text.push("m\t${m.uid}\t${m.pos.y}\t${m.pos.x}\t${tmpl.sprite}\t${tmpl.name}\n")
+    }
+    for e in gs.room_events {
+        if e.seq <= since { continue }
+        text.push("e\t${e.seq}\t${room_kind_name(e.kind)}\t${e.uid}\t${e.from.y}\t${e.from.x}\t${e.to.y}\t${e.to.x}\n")
+    }
+    text
+}
+
+/// The developer room, for the page's `?dev=room` test setup. It clears the level of its other
+/// creatures, carves a lit room of 13 by 9 round the hero, and places three skeletons and two
+/// kobolds in it. Four of them sleep, so a pursuit of one is not stopped by the others (see
+/// `pursue_stop_reason`); the kobold in the east wakes and walks up to the hero. It only changes the
+/// level in play, and the page never saves a developer game. Returns the number of creatures placed.
+pub fn room_dev_setup(mut gs: GameState) -> u64 {
+    if gs.screen != .Playing || gs.is_dead { return 0 }
+    for i in MON_MIN_INDEX_ID..gs.monsters.len() {
+        if gs.monsters[i].alive { remove_monster(mut gs, i.to_u16()) }
+    }
+    // The room is centred on the hero, who is moved into the interior of the level if it is near
+    // an edge (a new game starts in the town, which has edges).
+    let h = gs.dungeon.height
+    let w = gs.dungeon.width
+    let c = Coord { y: std.num.clamp<i32>(gs.player.pos.y, 5, h - 6), x: std.num.clamp<i32>(gs.player.pos.x, 7, w - 8) }
+    if c != gs.player.pos {
+        let old = gs.dungeon.tile_idx(gs.player.pos)
+        if gs.dungeon.tiles[old].creature_id == PLAYER_CREATURE_INDEX { gs.dungeon.tiles[old].creature_id = 0 }
+        gs.dungeon.tiles[gs.dungeon.tile_idx(c)].creature_id = PLAYER_CREATURE_INDEX
+        gs.player.pos = c
+    }
+    for ky in 0..9u64 {
+        for kx in 0..13u64 {
+            let at = Coord { y: c.y + ky.to_i32() - 4, x: c.x + kx.to_i32() - 6 }
+            if !gs.dungeon.is_interior(at) { continue }
+            let i = gs.dungeon.tile_idx(at)
+            gs.dungeon.tiles[i].feature_id = TILE_LIGHT_FLOOR
+            gs.dungeon.tiles[i].permanent_light = true
+            if i < gs.explored.len() { gs.explored[i] = true }
+        }
+    }
+    let dys: [i32; 5] = [-2, 2, 0, -3, 0]
+    let dxs: [i32; 5] = [-4, 4, -5, 4, 5]
+    // Skeleton Kobold, Skeleton Orc, Skeleton Human, then two kobolds. Only the last one is awake.
+    let kinds: [u16; 5] = [63, 92, 124, 16, 16]
+    let placed: u64 = 0
+    for k in 0..kinds.len() {
+        let at = Coord { y: c.y + dys[k], x: c.x + dxs[k] }
+        let slot = spawn_monster_at(mut gs, kinds[k], at, false)
+        if slot == 0 { continue }
+        placed += 1
+        if k != kinds.len() - 1 { gs.monsters[slot.to_u64()].sleep_count = 200 }
+    }
+    placed
+}

@@ -37,6 +37,7 @@ test "F keys switch render mode and control scheme" {
     assert map_key(vi, p, KeyInput.new(.F1)) == umoria_core.Action.SetRenderMode(.Ascii)
     assert map_key(vi, p, KeyInput.new(.F2)) == umoria_core.Action.SetRenderMode(.Tiles2D)
     assert map_key(vi, p, KeyInput.new(.F3)) == umoria_core.Action.SetRenderMode(.FirstPerson3D)
+    assert map_key(vi, p, KeyInput.new(.F9)) == umoria_core.Action.SetRenderMode(.Room3D)
     assert map_key(vi, p, KeyInput.new(.F4)) == umoria_core.Action.SetControlScheme(.ArrowsNumpad)
     assert map_key(arrows, p, KeyInput.new(.F4)) == umoria_core.Action.SetControlScheme(.Wasd3D)
     assert map_key(wasd, p, KeyInput.new(.F4)) == umoria_core.Action.SetControlScheme(.Modern)

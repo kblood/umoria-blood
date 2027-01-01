@@ -156,3 +156,21 @@ test "turning the player changes the facing and costs no time" {
     assert step(mut gs, .TurnRight) && gs.player.facing == .E
     assert gs.turn == turn
 }
+
+test "tapping an item lists the commands it can take, and a worn item only comes off" {
+    let gs = new_game(9, 0, 0, "Tester", .ClassicMoria, .Tiles2D, .Modern)
+    let food = gs.player.inventory.len()
+    let slot: u8 = 0
+    for i in 0..EQUIP_WIELD {
+        if gs.player.inventory[i].tval == TV_FOOD { slot = i.to_u8() }
+    }
+    let names: Vec<str> = []
+    for (action, label) in item_actions(gs.clone(), false, slot) { names.push(label.clone()) }
+    assert names.contains("Eat")
+    assert names.contains("Drop")
+    assert !names.contains("Quaff")
+    let worn: Vec<str> = []
+    for (action, label) in item_actions(gs.clone(), true, 0) { worn.push(label.clone()) }
+    assert worn.is_empty() || worn == ["Take off"]
+    assert food > 0
+}

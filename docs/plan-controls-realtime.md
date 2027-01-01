@@ -34,15 +34,17 @@ No key in it needs `< >`, a dead key or AltGr.
 - Native window: gets the scheme and Space context action. Buttons, wheel and gamepad are web only
   in this phase.
 
-## Phase 2: real time (not started)
+## Phase 2: real time (steps 1-4 done, 5-7 not started)
 
-1. Fix the double monster turn: in real time, player actions stop ticking the world and get a cooldown.
-2. Tests for `step_realtime_tick`, pause on menus, and a key and button for the toggle.
-3. Hosts drive a fixed-step loop (web `requestAnimationFrame` accumulator; native window loop).
-4. Run and rest become interruptible across ticks.
-5. New `core` event list (move, attack, damage, death) drained by renderers.
-6. Render-only smooth positions and camera yaw. Rules stay on the grid.
-7. Then Diablo-style click-to-attack: hold a target, walk to it, attack on cooldown.
+See [realtime.md](realtime.md) for what was built and what is missing.
+
+1. Done: the double monster turn is gone. A player action sets a one-tick cooldown, and the tick is the only clock.
+2. Done: tests for the tick, menu pause and the toggle. F8 and the web button switch real time.
+3. Done: the web `requestAnimationFrame` accumulator and the window loop drive the clock. The terminal stays turn-based.
+4. Done: runs and rests go one step per tick and stop on danger or any key.
+5. Not started: a `core` event list (move, attack, damage, death) drained by renderers.
+6. Not started: render-only smooth positions and camera yaw. Rules stay on the grid.
+7. Not started: Diablo-style click-to-attack: hold a target, walk to it, attack on cooldown.
 
 Module split: `core/time.blood` (clock and scheduler), `core/events.blood`, a host-side loop
 package. Turn-based stays the default and its tests keep passing after every step.

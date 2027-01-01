@@ -5,17 +5,24 @@
 namespace umoria_web
 
 struct Session {
-    /// The game on screen: the player's, or the demo's while the demo plays.
+    /// The player's game, which auto mode plays while it is on.
     gs: umoria_core.GameState
     tiles: umoria_2d.TileAtlas
     solid: umoria_3d.Atlas3D
     seed: u32
-    /// The demo. While it is on, `gs` is the demo game and the player's game is kept in here.
+    /// Auto mode: whether the bot plays `gs` now, and why it last stopped.
     auto: umoria_core.Autoplay
     /// The pointer over the board, in canvas pixels, and the canvas size it was measured on.
     pointer: Option<(i32, i32)>
     pointer_w: u32
     pointer_h: u32
+    /// Tap-to-walk: the square being walked to, and the hit points at the last step.
+    walk: Option<umoria_core.Coord>
+    walk_hp: i32
+    walk_seen: u64
+    /// Click-to-attack: the monster (its slot) being pursued. In real time it is followed until it
+    /// dies, the player does something else, or it is danger; in turn mode it is one action.
+    chase: Option<u64>
 }
 
 priv const DIRTY: u32 = 1
@@ -29,7 +36,7 @@ pub fn web_new(seed: u32, terrain: [u8], entities: [u8], items: [u8]) -> u64 {
     let i = copy_of(items)
     let solid = umoria_3d.Atlas3D { terrain: t.clone(), entities: e.clone(), items: i.clone() }
     let tiles = umoria_2d.atlas_from_raw(move t, move e, move i)
-    let s = Session { gs: fresh(seed), tiles, solid, seed, auto: umoria_core.Autoplay.new(), pointer: .None, pointer_w: 0, pointer_h: 0 }
+    let s = Session { gs: fresh(seed), tiles, solid, seed, auto: umoria_core.Autoplay.new(), pointer: .None, pointer_w: 0, pointer_h: 0, walk: .None, walk_hp: 0, walk_seen: 0, chase: .None }
     match std.hot.try_box_new(move s) {
         .Ok(h) => h
         .Err(_) => 0
@@ -75,6 +82,8 @@ priv fn key_of(code: u32) -> Option<umoria_input.KeyCode> {
         else if code == 268 { .F5 }
         else if code == 269 { .F6 }
         else if code == 270 { .F7 }
+        else if code == 271 { .F8 }
+        else if code == 272 { .F9 }
         else if code == ' ' { .Space }
         else if code > ' ' && code < 127 { .Char(code.to_u8()) }
         else { return .None }
@@ -95,9 +104,9 @@ pub fn web_key(h: u64, code: u32, shift: bool, ctrl: bool) -> u32 {
 }
 
 priv fn press(mut s: Session, k: umoria_input.KeyInput) -> u32 {
-    if k.key == .F6 { return toggle_demo(mut s) }
-    // Any other key stops a running demo, and is not acted on.
-    if interrupt(mut s) { return DIRTY }
+    if k.key == .F6 { return toggle_auto(mut s) }
+    // Any other key hands the character back from auto mode, and is then carried out.
+    let _ = interrupt(mut s)
     let toggle = match k.key {
         .F5 => k.shift
         .Char(c) => k.ctrl && (c == 'g' || c == 'G')
@@ -125,17 +134,24 @@ priv fn press(mut s: Session, k: umoria_input.KeyInput) -> u32 {
     apply(mut s, action)
 }
 
-/// Starts the demo, or stops it if it runs. The player's game is kept while the demo plays.
-priv fn toggle_demo(mut s: Session) -> u32 {
-    if interrupt(mut s) { return DIRTY }
-    umoria_core.autoplay_start(mut s.auto, mut s.gs)
+/// Turns auto mode on for the character on the map, or off, where it stands. Bit 0: draw again.
+priv fn toggle_auto(mut s: Session) -> u32 {
+    s.walk = .None
+    s.chase = .None
+    if s.auto.is_on() {
+        umoria_core.autoplay_stop(mut s.auto, mut s.gs, "you turned it off")
+    } else if !umoria_core.autoplay_start(mut s.auto, mut s.gs) {
+        umoria_core.add_message(mut s.gs, "Auto mode needs the character on the map.")
+    }
     DIRTY
 }
 
-/// Stops a running demo, so the player's game is shown again. True if it was running.
+/// Hands the character back from auto mode, if it runs. True if it was running.
 priv fn interrupt(mut s: Session) -> bool {
+    s.walk = .None
+    s.chase = .None
     if !s.auto.is_on() { return false }
-    umoria_core.autoplay_stop(mut s.auto, mut s.gs)
+    umoria_core.autoplay_stop(mut s.auto, mut s.gs, "you took over")
     true
 }
 
@@ -164,14 +180,15 @@ priv fn apply(mut s: Session, action: umoria_core.Action) -> u32 {
 @export("umoria_click")
 pub fn web_click(h: u64, w: u32, height: u32, px: i32, py: i32, button: u32) -> u32 {
     std.hot.try_with_box_mut(h, |mut s: Session| {
-        if interrupt(mut s) { return DIRTY }
+        let _ = interrupt(mut s)
         if s.gs.render_mode == .Board && (button == 4 || button == 5) {
             return apply(mut s, .ZoomBoard(if button == 4 { 1 } else { -1 }))
         }
         if s.gs.render_mode == .Board {
             if button == 0 || button > 3 { return 0 }
-            return match umoria_board.board_click_offset(s.gs, w, height, px, py) {
+            return match umoria_board.board_click_offset(s.gs.clone(), w, height, px, py) {
                 .Some(at) => {
+                    if button == 1 && far(at) && s.gs.screen is .Playing { return far_click(mut s, at) }
                     let which: u8 = if button == 1 { 0 } else if button == 3 { 2 } else { 1 }
                     apply(mut s, umoria_input.map_mouse(s.gs.screen, umoria_input.MouseInput.new(at.x, at.y, which)))
                 }
@@ -181,12 +198,136 @@ pub fn web_click(h: u64, w: u32, height: u32, px: i32, py: i32, button: u32) -> 
         if s.gs.render_mode != .Tiles2D || button == 0 || button > 3 { return 0 }
         match umoria_2d.tile_offset_at(w, height, px, py) {
             .Some(at) => {
+                if button == 1 && far(at) && s.gs.screen is .Playing { return far_click(mut s, at) }
                 let which: u8 = if button == 1 { 0 } else if button == 3 { 2 } else { 1 }
                 let action = umoria_input.map_mouse(s.gs.screen, umoria_input.MouseInput.new(at.x, at.y, which))
                 apply(mut s, action)
             }
             .None => 0
         }
+    }) ?? 0
+}
+
+/// Whether a square offset from the player is more than one step away.
+priv fn far(at: umoria_core.Coord) -> bool {
+    let dx = if at.x < 0 { 0 - at.x } else { at.x }
+    let dy = if at.y < 0 { 0 - at.y } else { at.y }
+    dx > 1 || dy > 1
+}
+
+/// A click on a square more than one step away: a visible monster there is pursued, anything else
+/// is walked to.
+priv fn far_click(mut s: Session, at: umoria_core.Coord) -> u32 {
+    let goal = umoria_core.Coord { y: s.gs.player.pos.y + at.y, x: s.gs.player.pos.x + at.x }
+    match umoria_core.visible_monster_at(s.gs.clone(), goal) {
+        .Some(slot) => chase_start(mut s, slot)
+        .None => walk_to(mut s, at)
+    }
+}
+
+/// Starts pursuing monster `slot`, and takes the first action of the pursuit. Bit 0: draw again.
+priv fn chase_start(mut s: Session, slot: u64) -> u32 {
+    let why = umoria_core.pursue_stop_reason(s.gs.clone(), slot)
+    if why != "" {
+        umoria_core.add_message(mut s.gs, "Not now: $why.")
+        return DIRTY
+    }
+    s.walk = .None
+    s.chase = .Some(slot)
+    chase_once(mut s)
+}
+
+/// One action of a pursuit: an attack when the monster is beside the character, else a step towards
+/// it. In real time the pursuit goes on, one action per tick; in turn mode it stops after this one.
+/// Bit 0: draw again.
+priv fn chase_once(mut s: Session) -> u32 {
+    let .Some(slot) = s.chase else { return 0 }
+    if !(s.gs.screen is .Playing) {
+        s.chase = .None
+        return 0
+    }
+    let realtime = s.gs.time_mode == .RealTime
+    if realtime && (s.gs.rt_cooldown > 0 || s.gs.rt_repeat != .Idle) { return 0 }
+    let why = umoria_core.pursue_stop_reason(s.gs.clone(), slot)
+    if why != "" {
+        s.chase = .None
+        umoria_core.add_message(mut s.gs, "Stopped: $why.")
+        return DIRTY
+    }
+    match umoria_core.pursue_step(s.gs.clone(), slot) {
+        .Some(d) => {
+            let bits = apply(mut s, .Move(d))
+            if bits == 0 || !realtime { s.chase = .None }
+            bits
+        }
+        .None => {
+            s.chase = .None
+            umoria_core.add_message(mut s.gs, "No known way to it.")
+            DIRTY
+        }
+    }
+}
+
+/// Starts a walk to the square `at` from the player, if it is a known square and no monster is in
+/// view, and takes its first step. Bit 0: draw again.
+priv fn walk_to(mut s: Session, at: umoria_core.Coord) -> u32 {
+    let goal = umoria_core.Coord { y: s.gs.player.pos.y + at.y, x: s.gs.player.pos.x + at.x }
+    if umoria_core.walk_step(s.gs.clone(), goal) is .None {
+        umoria_core.add_message(mut s.gs, "No known way there.")
+        return DIRTY
+    }
+    if umoria_core.monster_close(s.gs.clone()) {
+        umoria_core.add_message(mut s.gs, "Not now: a monster is close.")
+        return DIRTY
+    }
+    s.chase = .None
+    s.walk = .Some(goal)
+    s.walk_hp = s.gs.player.hp
+    s.walk_seen = umoria_core.visible_monsters(s.gs.clone())
+    walk_once(mut s)
+}
+
+/// One step of the walk, if one is on. It stops at the goal, on danger, or where no step is left.
+priv fn walk_once(mut s: Session) -> u32 {
+    let .Some(goal) = s.walk else { return 0 }
+    if !(s.gs.screen is .Playing) || s.gs.player.pos == goal {
+        s.walk = .None
+        return 0
+    }
+    if s.gs.time_mode == .RealTime && (s.gs.rt_cooldown > 0 || s.gs.rt_repeat != .Idle) { return 0 }
+    let why = umoria_core.walk_stop_reason(s.gs.clone(), s.walk_hp, s.walk_seen)
+    s.walk_seen = umoria_core.visible_monsters(s.gs.clone())
+    if why != "" {
+        s.walk = .None
+        umoria_core.add_message(mut s.gs, "Walk stopped: $why.")
+        return DIRTY
+    }
+    match umoria_core.walk_step(s.gs.clone(), goal) {
+        .Some(d) => {
+            s.walk_hp = s.gs.player.hp
+            let bits = apply(mut s, .Move(d))
+            if bits == 0 || s.gs.player.pos == goal { s.walk = .None }
+            bits
+        }
+        .None => {
+            s.walk = .None
+            umoria_core.add_message(mut s.gs, "No known way there.")
+            DIRTY
+        }
+    }
+}
+
+/// Whether a walk is on, so the page keeps stepping it.
+@export("umoria_walking")
+pub fn web_walking(h: u64) -> bool {
+    std.hot.try_with_box(h, |s: Session| s.walk is .Some(_) || s.chase is .Some(_)) ?? false
+}
+
+/// One step of a walk started by a tap. Bit 0: draw again.
+@export("umoria_walk_tick")
+pub fn web_walk_tick(h: u64) -> u32 {
+    std.hot.try_with_box_mut(h, |mut s: Session| {
+        if s.chase is .Some(_) { chase_once(mut s) } else { walk_once(mut s) }
     }) ?? 0
 }
 
@@ -220,13 +361,16 @@ pub fn web_frame(h: u64, w: u32, height: u32, mut out: [u8]) -> bool {
             .Ascii => umoria_ascii.render_ascii_to_rgba(umoria_ascii.render_ascii_frame(s.gs, 80, 24, true), w, height)
             .Tiles2D => umoria_2d.render_2d_frame(s.gs, s.tiles, w, height)
             .FirstPerson3D => umoria_3d.render_3d_frame(s.gs, s.solid, w, height)
+            // The room is drawn by the page in WebGL; this 2D map is what shows if WebGL does not.
+            .Room3D => umoria_2d.render_2d_frame(s.gs, s.tiles, w, height)
             .Board => {
                 // The pointer is measured on the canvas it was sent for; a new size clears it.
                 let hover: Option<umoria_core.Coord> = if s.pointer_w == w && s.pointer_h == height { hovered(s) } else { .None }
                 umoria_board.render_board_frame(s.gs, s.tiles, w, height, hover)
             }
         }
-        if s.auto.is_on() { umoria_ascii.stamp_banner(mut rgba, w, height, "DEMO") }
+        let label = status_label(s)
+        if label != "" { umoria_ascii.stamp_banner(mut rgba, w, height, label) }
         rgba
     })
     let .Some(rgba) = drawn else { return false }
@@ -244,8 +388,7 @@ pub fn web_frame(h: u64, w: u32, height: u32, mut out: [u8]) -> bool {
 @export("umoria_save")
 pub fn web_save(h: u64, mut out: [u8]) -> u64 {
     std.hot.try_with_box(h, |s: Session| {
-        // The demo's game is never saved: the player's game is the one that is kept.
-        if s.auto.is_on() || !(s.gs.screen is .Playing) { return 0 }
+        if !(s.gs.screen is .Playing) { return 0 }
         let text = umoria_core.serialize_save(s.gs)
         let bytes = std.bytes.of_str(text)
         let n = bytes.len()
@@ -295,7 +438,7 @@ pub fn web_context(h: u64, mut out: [u8]) -> u64 {
 @export("umoria_context_do")
 pub fn web_context_do(h: u64, n: u32) -> u32 {
     std.hot.try_with_box_mut(h, |mut s: Session| {
-        if interrupt(mut s) { return DIRTY }
+        let _ = interrupt(mut s)
         if !(s.gs.screen is .Playing) { return 0 }
         let list = umoria_core.context_actions(s.gs)
         if n.to_u64() >= list.len() { return 0 }
@@ -331,6 +474,18 @@ priv fn choice_lines(gs: umoria_core.GameState) -> str {
             text.push("121\tYes, quit\n")
             text.push("110\tNo\n")
         }
+        .SpellList { book } => {
+            for n in 0..26u64 {
+                if umoria_core.spell_at_book_line(gs.clone(), book.to_u64(), n) is .Some(id) {
+                    let spell = umoria_core.get_spell(gs.player.class_id, id)
+                    text.push("${n + 97}\t${spell.name} (level ${spell.level}, mana ${spell.mana})\n")
+                }
+            }
+            text.push("257\tClose\n")
+        }
+        .CharacterSheet | .Map | .Help | .Messages | .Options | .Recall => {
+            text.push("257\tClose\n")
+        }
         .Inventory | .Equipment | .ItemPrompt(_) | .StoreView { .. } => {
             for c in umoria_core.screen_choices(gs) {
                 if c.select < 26 { text.push("${c.select.to_u32() + 97}\t${c.label}\n") }
@@ -343,7 +498,8 @@ priv fn choice_lines(gs: umoria_core.GameState) -> str {
     text
 }
 
-/// The current screen, render mode and control scheme, as lines "name<TAB>value". The screen is
+/// The current screen, render mode, control scheme, game turn, hit points and depth, as lines
+/// "name<TAB>value". The screen is
 /// `playing`, `inventory`, `store`, `direction`, `item`, `quit` and so on; the mode is `ascii`,
 /// `2d` or `3d`.
 @export("umoria_state")
@@ -354,8 +510,9 @@ pub fn web_state(h: u64, mut out: [u8]) -> u64 {
             .Tiles2D => "2d"
             .FirstPerson3D => "3d"
             .Board => "board"
+            .Room3D => "room"
         }
-        "screen\t${umoria_core.screen_name(s.gs.screen)}\nmode\t$mode\ncontrols\t${umoria_input.control_scheme_name(s.gs.controls)}\n"
+        "screen\t${umoria_core.screen_name(s.gs.screen)}\nmode\t$mode\ncontrols\t${umoria_input.control_scheme_name(s.gs.controls)}\nturn\t${s.gs.turn}\nhp\t${s.gs.player.hp}\nmaxhp\t${s.gs.player.max_hp}\ndepth\t${s.gs.dungeon.level}\npos\t${s.gs.player.pos.y},${s.gs.player.pos.x}\n"
     }) ?? ""
     write_text(text, mut out)
 }
@@ -366,7 +523,7 @@ pub fn web_state(h: u64, mut out: [u8]) -> u64 {
 @export("umoria_turn")
 pub fn web_turn(h: u64, steps: i32) -> u32 {
     std.hot.try_with_box_mut(h, |mut s: Session| {
-        if interrupt(mut s) { return DIRTY }
+        let _ = interrupt(mut s)
         if !(s.gs.screen is .Playing) { return 0 }
         let count: i32 = if steps < 0 { 0 - steps } else { steps }
         if count > 8 { count = 8 }
@@ -379,32 +536,287 @@ pub fn web_turn(h: u64, steps: i32) -> u32 {
     }) ?? 0
 }
 
-// ------------------------------------------------------------------- the demo
+// ------------------------------------------------------------------ the 3D room
 
-/// Starts the demo, or stops it if it runs. Bit 0: draw again.
-@export("umoria_demo_toggle")
-pub fn web_demo_toggle(h: u64) -> u32 {
-    std.hot.try_with_box_mut(h, |mut s: Session| toggle_demo(mut s)) ?? 0
+/// What the 3D room shows, as lines of text: see `umoria_core.room_snapshot`. `since` is the last
+/// event number the page has seen. Returns the length, written to `out` if it fits.
+@export("umoria_room")
+pub fn web_room(h: u64, since: u64, mut out: [u8]) -> u64 {
+    let text = std.hot.try_with_box(h, |s: Session| umoria_core.room_snapshot(s.gs.clone(), since)) ?? ""
+    write_text(text, mut out)
 }
 
-/// Stops the demo if it runs, without acting on anything else. Bit 0: draw again.
-@export("umoria_demo_stop")
-pub fn web_demo_stop(h: u64) -> u32 {
+/// A click or tap on the 3D room at level square (`y`, `x`), with the mouse buttons of
+/// `umoria_click`. It does what a tap on the same square does in the 2D view: a monster is
+/// pursued, a far square is walked to, and a near one is acted on. Bit 0: draw again.
+@export("umoria_room_click")
+pub fn web_room_click(h: u64, y: i32, x: i32, button: u32) -> u32 {
     std.hot.try_with_box_mut(h, |mut s: Session| {
-        if interrupt(mut s) { DIRTY } else { 0 }
+        let _ = interrupt(mut s)
+        if s.gs.render_mode != .Room3D || button == 0 || button > 3 { return 0 }
+        let at = umoria_core.Coord { y: y - s.gs.player.pos.y, x: x - s.gs.player.pos.x }
+        if button == 1 && far(at) && s.gs.screen is .Playing { return far_click(mut s, at) }
+        let which: u8 = if button == 1 { 0 } else if button == 3 { 2 } else { 1 }
+        apply(mut s, umoria_input.map_mouse(s.gs.screen, umoria_input.MouseInput.new(at.x, at.y, which)))
     }) ?? 0
 }
 
-/// Whether the demo is playing.
-@export("umoria_demo_on")
-pub fn web_demo_on(h: u64) -> bool {
+/// The developer room (the page's `?dev=room`): see `umoria_core.room_dev_setup`. It also shows
+/// the 3D room. Returns the number of creatures placed, or 0 when the game is not on the map.
+@export("umoria_dev_room")
+pub fn web_dev_room(h: u64) -> u64 {
+    std.hot.try_with_box_mut(h, |mut s: Session| {
+        let placed = umoria_core.room_dev_setup(mut s.gs)
+        if placed > 0 { s.gs.render_mode = .Room3D }
+        placed
+    }) ?? 0
+}
+
+// -------------------------------------------------------- auto mode and the clock
+
+/// What the corner of the canvas says: auto mode and real time, or nothing in turn-based play.
+priv fn status_label(s: Session) -> str {
+    let real = s.gs.time_mode == .RealTime
+    if s.auto.is_on() && real { "AUTO  REAL TIME" } else if s.auto.is_on() { "AUTO" } else if real { "REAL TIME" } else { "" }
+}
+
+/// Starts auto mode, or stops it if it runs. Bit 0: draw again.
+@export("umoria_auto_toggle")
+pub fn web_auto_toggle(h: u64) -> u32 {
+    std.hot.try_with_box_mut(h, |mut s: Session| toggle_auto(mut s)) ?? 0
+}
+
+/// Whether auto mode is playing.
+@export("umoria_auto_on")
+pub fn web_auto_on(h: u64) -> bool {
     std.hot.try_with_box(h, |s: Session| s.auto.is_on()) ?? false
 }
 
-/// One action of the demo. The page calls it every few hundred milliseconds. Bit 0: draw again.
-@export("umoria_demo_tick")
-pub fn web_demo_tick(h: u64) -> u32 {
+/// One action of auto mode. The page calls it every AUTO_INTERVAL_MS in turn-based play and every
+/// frame in real time, where it acts only when the character may. Bit 0: draw again.
+@export("umoria_auto_tick")
+pub fn web_auto_tick(h: u64) -> u32 {
     std.hot.try_with_box_mut(h, |mut s: Session| {
         if umoria_core.autoplay_tick(mut s.auto, mut s.gs) { DIRTY } else { 0 }
     }) ?? 0
+}
+
+/// Whether real time is on.
+@export("umoria_realtime_on")
+pub fn web_realtime_on(h: u64) -> bool {
+    std.hot.try_with_box(h, |s: Session| s.gs.time_mode == .RealTime) ?? false
+}
+
+/// The milliseconds between two clock ticks in real time.
+@export("umoria_realtime_ms")
+pub fn web_realtime_ms(h: u64) -> u32 {
+    std.hot.try_with_box(h, |s: Session| s.gs.realtime_tick_ms) ?? 450
+}
+
+/// One clock tick of real time. The page calls it once for every tick that is due while the
+/// page is visible and the game is on the map. Bit 0: draw again.
+@export("umoria_realtime_tick")
+pub fn web_realtime_tick(h: u64) -> u32 {
+    std.hot.try_with_box_mut(h, |mut s: Session| {
+        if umoria_core.step_realtime_tick(mut s.gs) { DIRTY } else { 0 }
+    }) ?? 0
+}
+
+// ------------------------------------------------------- the compact page
+
+/// Whether a frame this size is compact: the page then shows the status and messages itself.
+@export("umoria_is_compact")
+pub fn web_is_compact(w: u32, height: u32) -> bool {
+    umoria_2d.is_compact(w.to_i32(), height.to_i32())
+}
+
+/// The character's status as "name<TAB>value" lines, for the page's own status bar.
+@export("umoria_status")
+pub fn web_status(h: u64, mut out: [u8]) -> u64 {
+    let text = std.hot.try_with_box(h, |s: Session| umoria_2d.status_lines(s.gs)) ?? ""
+    write_text(text, mut out)
+}
+
+/// The newest messages, oldest first, one per line.
+@export("umoria_messages")
+pub fn web_messages(h: u64, mut out: [u8]) -> u64 {
+    let text = std.hot.try_with_box(h, |s: Session| {
+        let lines = ""
+        let n = s.gs.messages.len()
+        let from = if n > 8 { n - 8 } else { 0 }
+        for i in from..n { lines.push("${s.gs.messages[i]}\n") }
+        lines
+    }) ?? ""
+    write_text(text, mut out)
+}
+
+/// Whether the screen lists the pack (`from_equipment` false) or the worn items (true).
+priv fn screen_lists(screen: umoria_core.UiScreen, from_equipment: bool) -> bool {
+    if from_equipment { screen is .Equipment } else { screen is .Inventory }
+}
+
+/// The commands for an item that was tapped in the inventory (or the equipment, with
+/// `from_equipment`), as lines "index<TAB>label" for `umoria_item_do`. Empty on other screens.
+@export("umoria_item_commands")
+pub fn web_item_commands(h: u64, from_equipment: bool, slot: u32, mut out: [u8]) -> u64 {
+    let text = std.hot.try_with_box(h, |s: Session| {
+        let lines = ""
+        if screen_lists(s.gs.screen, from_equipment) {
+            let list = umoria_core.item_actions(s.gs.clone(), from_equipment, slot.to_u8())
+            for i in 0..list.len() { lines.push("$i\t${list[i].1}\n") }
+        }
+        lines
+    }) ?? ""
+    write_text(text, mut out)
+}
+
+/// Performs command `index` from `umoria_item_commands` on that item, at once. Bit 0: draw again.
+@export("umoria_item_do")
+pub fn web_item_do(h: u64, from_equipment: bool, slot: u32, index: u32) -> u32 {
+    std.hot.try_with_box_mut(h, |mut s: Session| {
+        let _ = interrupt(mut s)
+        if !screen_lists(s.gs.screen, from_equipment) { return 0 }
+        let list = umoria_core.item_actions(s.gs.clone(), from_equipment, slot.to_u8())
+        if index.to_u64() >= list.len() { return 0 }
+        apply(mut s, list[index.to_u64()].0)
+    }) ?? 0
+}
+
+/// The action of command `n` on the page's command list. The list sends actions, not keys, so a
+/// command never depends on how the keyboard mapping shares its letters (in the Modern scheme `c`
+/// is the equipment and `f` is search). `None` for a number the list does not have.
+priv fn command_action(n: u32) -> Option<umoria_core.Action> {
+    let a: umoria_core.Action = match n {
+        1 => .Search
+        2 => .ToggleSearchMode
+        3 => .Rest
+        4 => .PickUp
+        5 => .Look(.None)
+        6 => .OpenDoor(.None)
+        7 => .CloseDoor(.None)
+        8 => .Tunnel(.None)
+        9 => .Bash(.None)
+        10 => .Disarm(.None)
+        11 => .SpikeDoor(.None)
+        12 => .Wear(.None)
+        13 => .TakeOff(.None)
+        14 => .Drop(.None)
+        15 => .Throw { slot: .None, dir: .None }
+        16 => .Quaff(.None)
+        17 => .ReadScroll(.None)
+        18 => .Eat(.None)
+        19 => .AimWand { slot: .None, dir: .None }
+        20 => .UseStaff(.None)
+        21 => .Refuel
+        22 => .SwapWeapon
+        23 => .Inscribe(.None)
+        24 => .CastSpell { book: .None, spell: .None, dir: .None }
+        25 => .Pray { book: .None, prayer: .None, dir: .None }
+        26 => .BrowseBook(.None)
+        27 => .GainSpells
+        28 => .ShowInventory
+        29 => .ShowEquipment
+        30 => .ShowCharacter
+        31 => .ShowMap
+        32 => .ShowMessages
+        33 => .IdentifySymbol
+        34 => .Locate
+        35 => .ShowHelp
+        36 => .ShowOptions
+        37 => .Cycle3DCamera
+        _ => .NoOp
+    }
+    if a is .NoOp { .None } else { .Some(a) }
+}
+
+/// Performs command `n` of the page's command list (see `command_action`). Bit 0: draw again.
+@export("umoria_command")
+pub fn web_command(h: u64, n: u32) -> u32 {
+    let action = command_action(n)
+    std.hot.try_with_box_mut(h, |mut s: Session| {
+        let _ = interrupt(mut s)
+        match action {
+            .Some(a) => apply(mut s, a)
+            .None => 0
+        }
+    }) ?? 0
+}
+
+/// The store doors the player has seen, as lines "y,x" in level coordinates. Page tests use them to
+/// find a shop.
+@export("umoria_doors")
+pub fn web_doors(h: u64, mut out: [u8]) -> u64 {
+    let text = std.hot.try_with_box(h, |s: Session| {
+        let lines = ""
+        let d = s.gs.dungeon
+        for i in 0..d.tiles.len() {
+            let c = umoria_core.Coord { y: (i / d.width.to_u64()).to_i32(), x: (i % d.width.to_u64()).to_i32() }
+            let slot = d.tiles[i].treasure_id.to_u64()
+            if slot < s.gs.items.len() && s.gs.items[slot].tval == umoria_core.TV_STORE_DOOR && i < s.gs.explored.len() && s.gs.explored[i] {
+                lines.push("${c.y},${c.x}\n")
+            }
+        }
+        lines
+    }) ?? ""
+    write_text(text, mut out)
+}
+
+/// The monsters the player can see, as lines "y,x" in level coordinates. Page tests use them to
+/// find a monster to click.
+@export("umoria_monsters")
+pub fn web_monsters(h: u64, mut out: [u8]) -> u64 {
+    let text = std.hot.try_with_box(h, |s: Session| {
+        let lines = ""
+        for m in s.gs.monsters {
+            if m.alive && m.lit { lines.push("${m.pos.y},${m.pos.x}\n") }
+        }
+        lines
+    }) ?? ""
+    write_text(text, mut out)
+}
+
+/// The square a walk is heading for, or the square of the monster a pursuit follows, as "y,x";
+/// empty when neither is under way. Page tests use it to check where a tap or a drag sent the
+/// character.
+@export("umoria_goal")
+pub fn web_goal(h: u64, mut out: [u8]) -> u64 {
+    let text = std.hot.try_with_box(h, |s: Session| {
+        let lines = ""
+        if s.walk is .Some(g) {
+            lines.push("${g.y},${g.x}")
+        } else if s.chase is .Some(slot) {
+            if slot < s.gs.monsters.len() {
+                lines.push("${s.gs.monsters[slot].pos.y},${s.gs.monsters[slot].pos.x}")
+            }
+        }
+        lines
+    }) ?? ""
+    write_text(text, mut out)
+}
+
+/// The game's options as lines "label<TAB>Yes or No", in the order the options screen lists them.
+/// The compact page shows them in its own panel, where the canvas panel would be cut off.
+@export("umoria_options")
+pub fn web_options(h: u64, mut out: [u8]) -> u64 {
+    let text = std.hot.try_with_box(h, |s: Session| {
+        let o = s.gs.options
+        let lines = ""
+        let rows: Vec<(str, bool)> = [
+            ("Run: cut known corners", o.run_cut_corners),
+            ("Run: examine potential corners", o.run_examine_corners),
+            ("Run: print self during run", o.run_print_self),
+            ("Stop when map sector changes", o.find_bound),
+            ("Treat open doors as empty space", o.run_ignore_doors),
+            ("Prompt to pick up objects", o.prompt_to_pickup),
+            ("Show weights in inventory", o.show_inventory_weights),
+            ("Highlight mineral seams", o.highlight_seams),
+            ("Beep for invalid keys", o.error_beep_sound),
+            ("Display rest and repeat counts", o.display_counts),
+        ]
+        for (label, on) in rows {
+            lines.push("$label\t${if on { "Yes" } else { "No" }}\n")
+        }
+        lines
+    }) ?? ""
+    write_text(text, mut out)
 }

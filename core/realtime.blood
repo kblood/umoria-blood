@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Real time: how player actions and runs or rests share the clock with the world. The clock
+// tick (`step_realtime_tick`, in engine.blood) is the only thing that moves monsters or ages the
+// character. A player action only sets a cooldown, and a run or rest goes on one step per tick,
+// so the danger check that ends it runs at every tick.
+
+namespace umoria_core
+
+/// Real time: an action that takes game time. It ends the player's turn; the next clock tick
+/// passes the time. `monsters_act` is false after stairs, as in turn-based play.
+priv fn eg_rt_spend(mut gs: GameState, resting: bool, monsters_act: bool) {
+    gs.rt_cooldown = 1
+    gs.rt_resting = resting
+    gs.rt_quiet = !monsters_act
+}
+
+/// Real time: ends a run or rest that is going on.
+priv fn eg_rt_stop(mut gs: GameState) {
+    gs.rt_repeat = .Idle
+    gs.player.running = 0
+    gs.player.status.rest = 0
+}
+
+/// Real time: leaves the player's state as it is when the mode is switched.
+pub fn rt_reset(mut gs: GameState) {
+    eg_rt_stop(mut gs)
+    gs.rt_cooldown = 0
+    gs.rt_quiet = false
+    gs.rt_resting = false
+}
+
+/// Real time: the first step of a run. The later steps come from `eg_rt_run_next`, one per tick.
+priv fn eg_rt_run_first(mut gs: GameState, dir: Dir) -> EgResult {
+    let from = gs.player.pos
+    gs.player.running = 1
+    let result = eg_walk(mut gs, dir, true)
+    if result != .Turn {
+        eg_rt_stop(mut gs)
+        return result
+    }
+    if gs.player.pos != from.step(dir) {
+        eg_rt_stop(mut gs)
+        return .Turn
+    }
+    gs.rt_repeat = .Run
+    gs.rt_dir = dir
+    gs.rt_steps = 1
+    gs.rt_level = gs.dungeon.level
+    gs.rt_left = gs.dungeon.get_tile(gs.player.pos.step(dir_strafe_left(dir))).is_open()
+    gs.rt_right = gs.dungeon.get_tile(gs.player.pos.step(dir_strafe_right(dir))).is_open()
+    gs.rt_corridor = !gs.rt_left && !gs.rt_right
+    .Turn
+}
+
+/// Real time: the next step of a run. Applies the same stopping and corridor rules as the
+/// turn-based `eg_run`, one step at a time.
+priv fn eg_rt_run_next(mut gs: GameState) {
+    if gs.player.running == 0 || gs.is_dead || gs.dungeon.level != gs.rt_level || gs.rt_steps >= EG_RUN_MAX {
+        eg_rt_stop(mut gs)
+        return
+    }
+    if gs.player.status.confused > 0 || eg_threatened(gs, 5) {
+        eg_rt_stop(mut gs)
+        return
+    }
+    let d = gs.rt_dir
+    let left = gs.dungeon.get_tile(gs.player.pos.step(dir_strafe_left(d))).is_open()
+    let right = gs.dungeon.get_tile(gs.player.pos.step(dir_strafe_right(d))).is_open()
+    if gs.rt_corridor {
+        match eg_corridor_dir(gs, d) {
+            .Some(next) => { d = next }
+            .None => {
+                eg_rt_stop(mut gs)
+                return
+            }
+        }
+    } else if left != gs.rt_left || right != gs.rt_right || eg_run_blocked(gs, d) {
+        eg_rt_stop(mut gs)
+        return
+    }
+    gs.rt_dir = d
+    let from = gs.player.pos
+    let result = eg_walk(mut gs, d, true)
+    if result != .Turn {
+        eg_rt_stop(mut gs)
+        return
+    }
+    // The step costs a tick, like any other action; the walk itself spent no time.
+    eg_rt_spend(mut gs, false, true)
+    gs.rt_steps += 1
+    if gs.player.pos != from.step(d) { eg_rt_stop(mut gs) }
+}
+
+/// Real time: a rest starts. Each tick is one resting turn until the rest ends.
+priv fn eg_rt_rest_begin(mut gs: GameState) -> EgResult {
+    gs.player.status.rest = 1
+    gs.rt_repeat = .Rest
+    gs.rt_steps = 0
+    gs.rt_level = gs.dungeon.level
+    .Turn
+}
+
+/// Real time: after a clock tick, carries on with the run or rest in progress, if there is one.
+priv fn eg_rt_continue(mut gs: GameState) {
+    match gs.rt_repeat {
+        .Idle => {}
+        .Rest => {
+            gs.rt_steps += 1
+            let ailing = gs.player.status.blind > 0 || gs.player.status.confused > 0 || gs.player.status.afraid > 0
+            let whole = gs.player.hp >= gs.player.max_hp && gs.player.mana >= gs.player.max_mana && !ailing
+            if gs.player.status.rest == 0 || gs.is_dead || gs.dungeon.level != gs.rt_level || whole
+                || eg_threatened(gs, 255) || gs.rt_steps >= EG_REST_MAX {
+                eg_rt_stop(mut gs)
+            }
+        }
+        .Run => {
+            if gs.rt_cooldown == 0 { eg_rt_run_next(mut gs) }
+        }
+    }
+}

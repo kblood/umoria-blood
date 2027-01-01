@@ -129,15 +129,20 @@ fn save_game(gs: umoria_core.GameState, path: str) -> bool needs { std.sys.Fs } 
 
 /// Carries out a command. True if there is something new to draw.
 fn perform(mut gs: umoria_core.GameState, mut auto: umoria_core.Autoplay, cmd: Command, save_path: str) -> bool needs { std.sys.Fs } {
-    // While the demo plays, any input stops it and is not acted on. The player's game is never
-    // saved from the demo, because the demo's game is the one on screen.
+    // Auto mode hands the character back where it stands. F6 only turns it off. Any other input
+    // also turns it off, and is then carried out as usual.
     if auto.is_on() {
-        umoria_core.autoplay_stop(mut auto, mut gs)
-        return true
+        if cmd == .ToggleAuto {
+            umoria_core.autoplay_stop(mut auto, mut gs, "you turned it off")
+            return true
+        }
+        umoria_core.autoplay_stop(mut auto, mut gs, "you took over")
     }
     match cmd {
-        .ToggleDemo => {
-            umoria_core.autoplay_start(mut auto, mut gs)
+        .ToggleAuto => {
+            if !umoria_core.autoplay_start(mut auto, mut gs) {
+                umoria_core.add_message(mut gs, "Auto mode needs the character on the map.")
+            }
             true
         }
         .ToggleWorldGen => {
@@ -187,17 +192,26 @@ priv fn read_atlas(dir: str, name: str) -> Vec<u8> needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => [] }
 }
 
-/// The frame for the current view, with a DEMO badge while the demo plays. `hover` is the square
-/// under the pointer, for the board view.
-fn draw(gs: umoria_core.GameState, art: Art, size: Size, demo: bool, hover: Option<umoria_core.Coord>) -> Vec<u8> {
+/// The frame for the current view, with a label in the corner while auto mode or real time is on.
+/// `hover` is the square under the pointer, for the board view.
+fn draw(gs: umoria_core.GameState, art: Art, size: Size, auto_on: bool, hover: Option<umoria_core.Coord>) -> Vec<u8> {
     let rgba = match gs.render_mode {
         .Ascii => draw_ascii(gs, size)
         .Tiles2D => umoria_2d.render_2d_frame(gs, art.tiles, size.w, size.h)
         .FirstPerson3D => umoria_3d.render_3d_frame(gs, art.solid, size.w, size.h)
         .Board => umoria_board.render_board_frame(gs, art.tiles, size.w, size.h, hover)
+        // The terminal has no 3D room; the browser's room view falls back to the 2D map.
+        .Room3D => umoria_2d.render_2d_frame(gs, art.tiles, size.w, size.h)
     }
-    if demo { umoria_ascii.stamp_banner(mut rgba, size.w, size.h, "DEMO") }
+    let label = status_label(gs, auto_on)
+    if label != "" { umoria_ascii.stamp_banner(mut rgba, size.w, size.h, label) }
     rgba
+}
+
+/// What the corner says: auto mode and real time, or nothing in turn-based play.
+fn status_label(gs: umoria_core.GameState, auto_on: bool) -> str {
+    let real = gs.time_mode == .RealTime
+    if auto_on && real { "AUTO  REAL TIME" } else if auto_on { "AUTO" } else if real { "REAL TIME" } else { "" }
 }
 
 priv fn draw_ascii(gs: umoria_core.GameState, size: Size) -> Vec<u8> {
@@ -212,7 +226,11 @@ priv fn run_window(mut gs: umoria_core.GameState, win: umoria_window.HostWindow,
     let window = opened
     let dirty = true
     let auto = umoria_core.Autoplay.new()
-    let pace = std.time.Timer.start()
+    // The clock: real time passes in whole ticks of `realtime_tick_ms`, however fast frames come.
+    let clock = std.time.Timer.start()
+    let owed: u64 = 0
+    // Auto mode acts every AUTO_INTERVAL_MS in turn-based play; in real time it acts when it may.
+    let auto_pace = std.time.Timer.start()
     // Where the pointer is, in window pixels: the board shows the square under it.
     let pointer: Option<(i32, i32)> = .None
     while !gs.quit_requested {
@@ -251,13 +269,28 @@ priv fn run_window(mut gs: umoria_core.GameState, win: umoria_window.HostWindow,
                 .Close => { gs.quit_requested = true }
             }
         }
-        // The demo acts every DEMO_INTERVAL_MS, whatever the frame rate.
+        // The clock passes whole ticks while the game is on the map; menus and shops pause it.
+        let dt = clock.elapsed_ms()
+        clock = std.time.Timer.start()
+        if gs.time_mode == .RealTime && gs.screen is .Playing {
+            owed += dt
+            if owed > CLOCK_MAX_OWED_MS { owed = CLOCK_MAX_OWED_MS }
+            let tick_ms = gs.realtime_tick_ms.to_u64()
+            let ticks: i32 = 0
+            while owed >= tick_ms && ticks < 4 {
+                owed -= tick_ms
+                if umoria_core.step_realtime_tick(mut gs) { dirty = true }
+                ticks += 1
+            }
+        } else {
+            owed = 0
+        }
+        // Auto mode acts on its own pace, or as fast as the clock allows in real time.
         if !auto.is_on() {
-            pace = std.time.Timer.start()
-        } else if pace.elapsed_ms() >= DEMO_INTERVAL_MS {
-            pace = std.time.Timer.start()
+            auto_pace = std.time.Timer.start()
+        } else if gs.time_mode == .RealTime || auto_pace.elapsed_ms() >= AUTO_INTERVAL_MS {
+            auto_pace = std.time.Timer.start()
             if umoria_core.autoplay_tick(mut auto, mut gs) { dirty = true }
-            idle = false
         }
         if idle { win.sleep_ms(16) }
     }
@@ -276,7 +309,10 @@ fn hover_at(gs: umoria_core.GameState, frame: Size, window: Size, pointer: Optio
 }
 
 /// How long the demo waits between two of its actions.
-priv const DEMO_INTERVAL_MS: u64 = 250
+/// Auto mode's pace in turn-based play, in milliseconds.
+priv const AUTO_INTERVAL_MS: u64 = 250
+/// The most real time that may build up while the window is busy, so it never runs in a burst.
+priv const CLOCK_MAX_OWED_MS: u64 = 1000
 
 // ----------------------------------------------------------------- terminal
 
@@ -315,13 +351,13 @@ priv fn terminal_loop(mut gs: umoria_core.GameState, save_path: str)
     while !gs.quit_requested {
         if dirty {
             print(umoria_ascii.frame_to_ansi(umoria_ascii.render_ascii_frame(gs, 80, 24, true)))?
-            if auto.is_on() { print(DEMO_BADGE)? }
+            if auto.is_on() { print(AUTO_BADGE)? }
         }
         dirty = false
         // Wait for a key, or until the demo's next action is due.
         let waited = pace.elapsed_ms()
         let timeout: Option<u64> = if auto.is_on() {
-            .Some(if waited >= DEMO_INTERVAL_MS { 0 } else { (DEMO_INTERVAL_MS - waited) * 1000000 })
+            .Some(if waited >= AUTO_INTERVAL_MS { 0 } else { (AUTO_INTERVAL_MS - waited) * 1000000 })
         } else { .None }
         if key_ready(mut poller, timeout)? {
             chunk.clear()
@@ -331,6 +367,12 @@ priv fn terminal_loop(mut gs: umoria_core.GameState, save_path: str)
             if got == 0 { return }
             for key in terminal_keys(chunk.view_of()) {
                 if gs.quit_requested { break }
+                // The terminal has no clock, so real time would freeze the game here.
+                if key.key == .F8 {
+                    umoria_core.add_message(mut gs, "Real time needs the window or the browser.")
+                    dirty = true
+                    continue
+                }
                 if perform(mut gs, mut auto, terminal_command(gs, key), save_path) { dirty = true }
             }
         } else if auto.is_on() {
@@ -341,8 +383,8 @@ priv fn terminal_loop(mut gs: umoria_core.GameState, save_path: str)
     }
 }
 
-/// White on red, in the top-left corner, over the terminal's frame.
-priv const DEMO_BADGE: str = "\x1b[1;1H\x1b[1;97;41m DEMO \x1b[0m"
+/// White on blue, in the top-left corner, over the terminal's frame.
+priv const AUTO_BADGE: str = "\x1b[1;1H\x1b[1;97;44m AUTO \x1b[0m"
 
 /// Whether stdin has a key to read, waiting up to `timeout_ns` (or for ever when None).
 priv fn key_ready(mut p: std.sys.Poller, timeout_ns: Option<u64>) -> bool needs { std.sys.Poll } fails { Failed } {

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Board mode · umoria-blood</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside><div class="brand"><span>@</span> umoria-blood<small>Devlog og dokumentation</small></div><nav><a href="index.html">Oversigt</a><a href="architecture.html">Arkitektur</a><a href="devlog.html">Devlog</a><a href="challenges-and-solutions.html">Udfordringer og løsninger</a><a href="board-mode.html" class="active" aria-current="page">Board mode</a><div class="toc"><a href="#controls">Controls</a><a href="#design">Design</a><a href="#performance">Performance</a><a href="#verification">Verification</a><a href="#weaknesses">Weaknesses</a></div><a href="bot-review.html">Campaign bot survival review</a><a href="demo-mode.html">Auto-tilstand</a><a href="graphics.html">Graphics and sprite audit</a><a href="plan-action-controls.html">Mål: real time med klik-styring og animationer</a><a href="plan-controls-realtime.html">Plan: modern controls, then real time, then VR</a><a href="realtime.html">Real time</a><a href="research-controls.html">Controls audit (research)</a><a href="research-diablo.html">Research: how Diablo (1996) went from turn-based roguelike to real time</a><a href="research-realtime-vr.html">Research: real-time mode and VR readiness</a><a href="touch-ui.html">Mouse and touch in the browser</a><a href="gallery.html">Galleri</a></nav></aside>
+<main>
+<h1 id="board-mode">Board mode</h1>
+<p>The board view (<code>--mode board</code>, <code>F7</code>, or the <strong>Board</strong> button on the web) draws the dungeon as a tabletop: square tiles with grid lines, walls and doors as low raised blocks, and the hero, monsters and items as standing pieces on round bases. The camera looks down at a raised angle and follows the hero.</p>
+<p>It is an extra view. ASCII, 2D and 3D are unchanged. The renderer lives in <code>render_board/</code> (package <code>umoria_board</code>) and only reads game state. The game logic does not know it exists, apart from the render mode, the camera turn and zoom, and the actions that change them.</p>
+<h2 id="controls">Controls</h2>
+<div class="table"><table><tr><th>Input</th><th>Action</th></tr><tr><td><code>F7</code></td><td>Select the board. <code>F5</code> includes it in the cycle (ASCII, 2D, 3D, board).</td></tr><tr><td><code>W A S D</code> / arrows / digits</td><td>Move relative to the screen. Up always goes away from the camera.</td></tr><tr><td><code>Q</code> / <code>E</code>, Right stick, LB / RB (pad)</td><td>Turn the camera 90° left or right.</td></tr><tr><td><code>+</code> / <code>-</code>, mouse wheel</td><td>Zoom in or out (five steps).</td></tr><tr><td>Hover</td><td>Highlights the square under the pointer, if it is known. The sidebar names it.</td></tr><tr><td>Click</td><td>Steps to a neighbouring square, with the same rules as the 2D view.</td></tr><tr><td>Right click (web), long press (touch)</td><td>Action wheel, as in the other views.</td></tr><tr><td><code>Space</code> / <code>Enter</code></td><td>First action in the list, as in the other views.</td></tr></table></div>
+<p>Only squares the hero has seen or explored are drawn. Remembered squares are dimmed, and unexplored squares are left as the table colour. Monsters and items are shown only when they are in sight.</p>
+<h2 id="design">Design</h2>
+<ul><li><strong>Camera</strong> (<code>core/board_camera.blood</code>, <code>render_board/camera.blood</code>): pitch about 50°, field of</li></ul>
+<p>  view about 38°, target at the hero's square. Five zoom distances. <code>board_world_dir</code> maps the   screen direction to a world direction for the current turn, so movement, clicks and the camera   always agree.</p>
+<ul><li><strong>Rasteriser</strong> (<code>render_board/raster.blood</code>): a software z-buffer with perspective-correct</li></ul>
+<p>  texture coordinates, near-plane clipping, and a blended overlay for the hover highlight. The   terrain and entity atlases from <code>render_2d</code> are reused. No artwork is copied from commercial   board games.</p>
+<ul><li><strong>Scene</strong> (<code>render_board/scene.blood</code>): one block per tile. Walls and doors are raised by</li></ul>
+<p>  <code>WALL_H</code> and <code>DOOR_H</code>, so the square behind a wall stays visible at the usual camera angle.   Pieces are drawn as discs plus a billboard sprite.</p>
+<ul><li><strong>Picking</strong>: a ray through the pixel is intersected with the board plane (<code>pick_cell</code>). Tests</li></ul>
+<p>  check every on-screen square at all four turns and all zoom levels.</p>
+<ul><li><strong>Save</strong>: the render mode is saved as 3, and a <code>board</code> line stores the turn and zoom. Old saves</li></ul>
+<p>  load with the defaults.</p>
+<h2 id="performance">Performance</h2>
+<p>Measured natively on an AMD Ryzen 9 9950X3D (single-threaded software rasteriser, hover on, 20 frames per size):</p>
+<div class="table"><table><tr><th>Frame size</th><th>Time per frame</th></tr><tr><td>1280×800</td><td>52 ms (about 19 fps)</td></tr><tr><td>1920×1080</td><td>113 ms (about 9 fps)</td></tr></table></div>
+<p>These numbers are good enough for turn-based play, where a frame is drawn only after input, but they are too slow for smooth animation. The web build was not timed. Likely costs, in order: per-pixel texture sampling, the full-frame clear, and the overlay pass. The 2D view is much cheaper, so the board is an option rather than the default.</p>
+<h2 id="verification">Verification</h2>
+<ul><li><code>blood test</code>: 241 tests pass. The board tests cover rotation-relative movement at all four</li></ul>
+<p>  turns, click-to-square at all turns and zooms, hidden squares not drawn, remembered squares   dimmed, camera and zoom limits, the save round trip, and the hover highlight.</p>
+<ul><li>Native <code>--screenshot</code> at 1280×800, town and depth 2 (cavern), checked by eye.</li><li>Headless Chromium (playwright-core) on the web build: the board starts from the <strong>Board</strong> button,</li></ul>
+<p>  hover, wheel zoom and <code>E</code> turn all work, with no console errors.</p>
+<h2 id="weaknesses">Weaknesses</h2>
+<ul><li><strong>Dark floors.</strong> Unlit floor texture is close to black, so dark levels read as a few lit</li></ul>
+<p>  squares. The lighting is a flat multiplier, with no falloff.</p>
+<ul><li><strong>Heavy grid.</strong> The grid lines on the wall tops are darker than they need to be at the closest</li></ul>
+<p>  zoom.</p>
+<ul><li><strong>Stairs and doors</strong> are marked by colour and shape, but this was not checked in a screenshot,</li></ul>
+<p>  because the test levels had no stairs in sight. Door numbers in shops are not drawn.</p>
+<ul><li><strong>Hover on walls</strong> shows nothing. The overlay is depth-tested, so a wall top hides the square</li></ul>
+<p>  behind it. This is by design, but it can be surprising.</p>
+<ul><li><strong>Click</strong> only reaches neighbouring squares, as in the 2D view. Longer paths are not planned.</li><li><strong>Sidebar hover text</strong> is short: a name and a few words, not the full item or monster</li></ul>
+<p>  description.</p>
+<ul><li><strong>Speed</strong>: see Performance above. No caching of static tiles has been tried.</li></ul>
+<footer class="pager"><a href="challenges-and-solutions.html">← Udfordringer og løsninger</a><a class="next" href="bot-review.html">Campaign bot survival review →</a></footer>
+</main>
+</body>
+</html>

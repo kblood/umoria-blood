@@ -290,27 +290,58 @@ priv fn eg_remember_view(mut gs: GameState) {
 /// Applies one player action, and one or more game turns if it takes time. Returns true if the
 /// action did anything, so false means there is nothing to redraw; `gs.free_turn` tells whether
 /// game time passed. `Action.Save` does nothing here: the host saves with `serialize_save`.
+///
+/// In `TimeMode.RealTime` an action that takes time does not tick the world. It sets a cooldown
+/// of one clock tick instead, and `step_realtime_tick` moves the world, so one action and one
+/// monster move cost the same game time as in turn-based play. Any key during a run or rest stops
+/// it and is not carried out. Free actions (looking, settings, turning) work at any time.
 pub fn step(mut gs: GameState, action: Action) -> bool {
+    if gs.time_mode == .RealTime {
+        if gs.rt_repeat != .Idle {
+            eg_rt_stop(mut gs)
+            return false
+        }
+        if gs.rt_cooldown > 0 {
+            // Probe on a copy: an action that would take time has to wait for the next tick.
+            let probe = gs.clone()
+            let probed = eg_handle(mut probe, action)
+            if probed == .Turn || probed == .Arrived || probed == .Done { return false }
+        }
+    }
     let result = eg_handle(mut gs, action)
     gs.free_turn = result == .Ignored || result == .Free
     match result {
         .Ignored => { return false }
         .Free => { if !gs.is_dead { eg_refresh(mut gs) } }
-        .Turn => eg_end_turn(mut gs, action == .Stay, true)
-        .Arrived => eg_end_turn(mut gs, false, false)
+        .Turn => {
+            if gs.time_mode == .RealTime { eg_rt_spend(mut gs, action == .Stay, true) }
+            else { eg_end_turn(mut gs, action == .Stay, true) }
+        }
+        .Arrived => {
+            if gs.time_mode == .RealTime { eg_rt_spend(mut gs, false, false) }
+            else { eg_end_turn(mut gs, false, false) }
+        }
         .Done => {}
     }
     true
 }
 
-/// One tick of real-time play: a game turn in which the player does nothing, so monsters come
-/// and attack a player who stands still. The host calls it every `gs.realtime_tick_ms`. Returns
-/// false, with nothing changed, unless a living player is on the `.Playing` screen in
-/// `TimeMode.RealTime`; menus therefore pause the game.
+/// One tick of the clock. The host calls it every `gs.realtime_tick_ms` in real time. A game turn
+/// passes: monsters act (unless they are quiet this tick), the clocks run, and a player who waits
+/// is attacked. Then the player's cooldown ends, and a run or rest on its way takes its next step.
+/// Returns false, with nothing changed, unless a living player is on the `.Playing` screen in
+/// `TimeMode.RealTime`; menus, inventory, shops, prompts and death therefore pause the game.
 pub fn step_realtime_tick(mut gs: GameState) -> bool {
     if gs.time_mode != .RealTime || gs.screen != .Playing || gs.is_dead || gs.total_winner { return false }
     gs.free_turn = false
-    eg_one_turn(mut gs, false, true)
+    let resting = gs.rt_resting || gs.rt_repeat == .Rest
+    let monsters = !gs.rt_quiet
+    gs.rt_resting = false
+    gs.rt_quiet = false
+    if gs.rt_cooldown > 0 { gs.rt_cooldown -= 1 }
+    eg_one_turn(mut gs, resting, monsters)
+    if gs.is_dead || gs.total_winner { return true }
+    eg_rt_continue(mut gs)
     true
 }
 
@@ -327,6 +358,7 @@ priv fn eg_handle(mut gs: GameState, action: Action) -> EgResult {
                 .Tiles2D => .FirstPerson3D
                 .FirstPerson3D => .Board
                 .Board => .Ascii
+                .Room3D => .Tiles2D
             }
             return .Free
         }
@@ -340,6 +372,7 @@ priv fn eg_handle(mut gs: GameState, action: Action) -> EgResult {
         }
         .ToggleRealTime => {
             gs.time_mode = if gs.time_mode == .TurnBased { .RealTime } else { .TurnBased }
+            rt_reset(mut gs)
             return eg_say(mut gs, if gs.time_mode == .RealTime {
                 "Real-time mode ON (monsters act automatically)."
             } else {

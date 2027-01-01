@@ -68,6 +68,34 @@ priv fn conditions(p: umoria_core.Player) -> Vec<(str, Rgb)> {
     out
 }
 
+/// What a compact page shows in its own status bar, as "name<TAB>value" lines: the character,
+/// hit points, mana, food (a percentage, or "Hungry" or "Weak"), gold, armour class, depth and
+/// conditions. The same numbers as the canvas HUD.
+pub fn status_lines(gs: umoria_core.GameState) -> str {
+    let p = gs.player
+    let food = p.status.food.to_i32()
+    let food_text = if food < FOOD_WEAK { "Weak" } else if food < FOOD_ALERT { "Hungry" } else { "${std.num.max(food, 0) * 100 / FOOD_MAX}%" }
+    let names = ""
+    for (label, _col) in conditions(p) {
+        if names != "" { names.push(", ") }
+        names.push(label)
+    }
+    let text = ""
+    text.push("name\t${p.name}\n")
+    text.push("identity\t${race_name(p.race_id)} ${class_name(p.class_id)}, level ${p.level}\n")
+    text.push("hp\t${p.hp}\n")
+    text.push("maxhp\t${p.max_hp}\n")
+    text.push("mana\t${p.mana}\n")
+    text.push("maxmana\t${p.max_mana}\n")
+    text.push("food\t$food_text\n")
+    text.push("foodpct\t${std.num.max(food, 0) * 100 / FOOD_MAX}\n")
+    text.push("gold\t${p.gold}\n")
+    text.push("ac\t${p.display_ac}\n")
+    text.push("depth\t${depth_text(gs.dungeon.level)}\n")
+    text.push("conditions\t$names\n")
+    text
+}
+
 priv fn draw_hud(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas, r: Rect) {
     let p = gs.player
     stone_panel(mut c, atlas, r)

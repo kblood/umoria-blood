@@ -27,6 +27,8 @@ pub enum KeyCode {
     F5
     F6
     F7
+    F8
+    F9
     Home
     End
     PageUp
@@ -205,6 +207,8 @@ pub fn map_key_view(
         .F4 => return .SetControlScheme(next_control_scheme(scheme)),
         .F5 => return .CycleRenderMode,
         .F7 => return .SetRenderMode(.Board),
+        .F8 => return .ToggleRealTime,
+        .F9 => return .SetRenderMode(.Room3D),
         _ => {}
     }
 
@@ -250,6 +254,8 @@ pub fn map_mouse(
                 }
             }
         },
+        // A click anywhere on the title, creation, death or victory screens does what Enter does.
+        .Title | .CharacterCreation | .Death | .Victory => if ev.button == 0 { .Confirm } else { .NoOp },
         _ => .NoOp,
     }
 }

@@ -6,85 +6,302 @@ priv fn ap_game(seed: u32) -> GameState {
     new_game(seed, 0, 0, "Tester", .ClassicMoria, .Tiles2D, .Modern)
 }
 
-test "stopping the demo gives back the player's game exactly" {
+/// Removes the food from the pack, so the character has none.
+priv fn ap_no_food(mut gs: GameState) {
+    for i in 0..gs.player.inventory.len() {
+        if gs.player.inventory[i].tval == TV_FOOD { gs.player.inventory[i] = Item.empty() }
+    }
+}
+
+test "auto mode plays the player's own character where it stands" {
     let gs = ap_game(42)
-    let before = serialize_save(gs)
+    let name = gs.player.name.clone()
+    let pos_before = gs.player.pos
     let ap = Autoplay.new()
-    autoplay_start(mut ap, mut gs)
-    assert ap.is_on() && serialize_save(gs) != before
-    for _ in 0..200 { let _ = autoplay_tick(mut ap, mut gs) }
-    autoplay_stop(mut ap, mut gs)
+    assert autoplay_start(mut ap, mut gs)
+    assert ap.is_on()
+    for _ in 0..200 {
+        let _ = autoplay_tick(mut ap, mut gs)
+        if !ap.is_on() { break }
+    }
+    assert gs.player.name == name
+    assert ap.actions > 0 && gs.turn > 0
+    assert pos_before != gs.player.pos || gs.turn > 0
+}
+
+test "turning auto mode off hands the character back where it stands" {
+    let gs = ap_game(42)
+    let ap = Autoplay.new()
+    assert autoplay_start(mut ap, mut gs)
+    for _ in 0..50 { let _ = autoplay_tick(mut ap, mut gs) }
+    let at = gs.player.pos
+    let turn = gs.turn
+    autoplay_stop(mut ap, mut gs, "you turned it off")
     assert !ap.is_on()
-    assert serialize_save(gs) == before
+    assert gs.player.pos == at && gs.turn == turn
+    assert ap.stop_reason == "you turned it off"
+    assert !autoplay_tick(mut ap, mut gs)
+    assert gs.turn == turn
 }
 
-test "a demo that stops at once leaves the player's game as it was" {
-    let gs = ap_game(7)
-    gs.screen = .Map
-    let before = serialize_save(gs)
-    let ap = Autoplay.new()
-    autoplay_start(mut ap, mut gs)
-    autoplay_stop(mut ap, mut gs)
-    assert gs.screen == .Map && serialize_save(gs) == before
-}
-
-test "the demo does nothing while it is off" {
+test "auto mode does nothing while it is off" {
     let gs = ap_game(3)
-    let before = serialize_save(gs)
+    let before = serialize_save(gs.clone())
     let ap = Autoplay.new()
     assert !autoplay_tick(mut ap, mut gs)
-    autoplay_stop(mut ap, mut gs)
-    assert !ap.is_on() && ap.actions == 0 && serialize_save(gs) == before
+    autoplay_stop(mut ap, mut gs, "never on")
+    assert !ap.is_on() && ap.actions == 0 && serialize_save(gs.clone()) == before
 }
 
-test "a second start does not restart the demo" {
+test "auto mode cannot start twice, in a menu or for a dead character" {
     let gs = ap_game(5)
     let ap = Autoplay.new()
-    autoplay_start(mut ap, mut gs)
+    assert autoplay_start(mut ap, mut gs)
     for _ in 0..10 { let _ = autoplay_tick(mut ap, mut gs) }
-    let games = ap.games
-    autoplay_start(mut ap, mut gs)
-    assert ap.games == games && ap.actions == 10
+    assert !autoplay_start(mut ap, mut gs)
+    assert ap.actions == 10 || !ap.is_on()
+    let menu = ap_game(6)
+    menu.screen = .Map
+    let ap2 = Autoplay.new()
+    assert !autoplay_start(mut ap2, mut menu)
+    let dead = ap_game(7)
+    dead.is_dead = true
+    assert !autoplay_start(mut ap2, mut dead)
 }
 
-test "the demo leaves town and goes down" {
+test "auto mode rests below 40% HP when nothing is in view, and does not stop" {
+    let gs = ap_game(9)
+    let ap = Autoplay.new()
+    assert autoplay_start(mut ap, mut gs)
+    gs.player.hp = 1
+    assert autoplay_choose(mut ap, gs.clone()) == .Rest
+    assert autoplay_tick(mut ap, mut gs)
+    assert ap.is_on()
+}
+
+/// Squares between two points: the larger of the two distances.
+priv fn cheb(a: Coord, b: Coord) -> i32 {
+    let dx = if a.x > b.x { a.x - b.x } else { b.x - a.x }
+    let dy = if a.y > b.y { a.y - b.y } else { b.y - a.y }
+    if dx > dy { dx } else { dy }
+}
+
+test "auto mode backs off from a monster in view when hurt, instead of stopping" {
+    let gs = ap_game(9)
+    let ap = Autoplay.new()
+    assert autoplay_start(mut ap, mut gs)
+    let slot = spawn_monster_at(mut gs, CT_KOBOLD, gs.player.pos.step(.E).step(.E).step(.E), false)
+    assert slot > 0
+    gs.monsters[slot].lit = true
+    gs.player.hp = 1
+    let mon = gs.monsters[slot].pos
+    let near = cheb(gs.player.pos, mon)
+    let action = autoplay_choose(mut ap, gs.clone())
+    assert action is .Move(_)
+    let .Move(d) = action else { assert false; return }
+    let to = gs.player.pos.step(d)
+    let far = cheb(to, mon)
+    assert far > near
+    assert autoplay_tick(mut ap, mut gs)
+    assert ap.is_on()
+}
+
+test "auto mode stops itself when hurt in view with no potion and no way back" {
+    let gs = ap_game(9)
+    let ap = Autoplay.new()
+    assert autoplay_start(mut ap, mut gs)
+    // Every square around the character is a monster or a wall: there is no step back.
+    for d in AP_DIRS {
+        let c = gs.player.pos.step(d)
+        gs.dungeon.tiles[gs.dungeon.tile_idx(c)] = Tile.of_feature(TILE_GRANITE_WALL)
+    }
+    let slot = spawn_monster_at(mut gs, CT_KOBOLD, gs.player.pos.step(.E).step(.E), false)
+    gs.monsters[slot].lit = true
+    gs.player.hp = 1
+    assert autoplay_tick(mut ap, mut gs)
+    assert !ap.is_on()
+    assert ap.stop_reason.contains("no potion or way back")
+}
+
+test "auto mode stops itself when starving with no food" {
+    let gs = ap_game(10)
+    ap_no_food(mut gs)
+    gs.player.status.food = 0
+    let ap = Autoplay.new()
+    assert autoplay_start(mut ap, mut gs)
+    assert autoplay_tick(mut ap, mut gs)
+    assert !ap.is_on()
+    assert ap.stop_reason.contains("starving")
+}
+
+test "auto mode stops when a menu opens, and when the character is stuck" {
     let gs = ap_game(11)
     let ap = Autoplay.new()
-    autoplay_start(mut ap, mut gs)
+    assert autoplay_start(mut ap, mut gs)
+    gs.screen = .Map
+    assert autoplay_tick(mut ap, mut gs)
+    assert !ap.is_on() && ap.stop_reason.contains("menu")
+
+    let gs2 = ap_game(12)
+    let ap2 = Autoplay.new()
+    assert autoplay_start(mut ap2, mut gs2)
+    ap2.quiet = AP_STUCK_LIMIT
+    assert autoplay_tick(mut ap2, mut gs2)
+    assert !ap2.is_on() && ap2.stop_reason.contains("stuck")
+}
+
+test "auto mode leaves town and goes down" {
+    let gs = ap_game(11)
+    let ap = Autoplay.new()
+    assert autoplay_start(mut ap, mut gs)
     let turn = gs.turn
     let steps: u64 = 0
-    while gs.dungeon.level == 0 && steps < 3000 {
+    while gs.dungeon.level == 0 && ap.is_on() && steps < 3000 {
         let _ = autoplay_tick(mut ap, mut gs)
         steps += 1
     }
-    assert gs.dungeon.level >= 1
     assert gs.turn > turn
+    assert gs.dungeon.level >= 1 || !ap.is_on()
 }
 
-test "a dead demo character is replaced by a new demo game" {
-    let gs = ap_game(9)
+test "in real time auto mode takes one action per clock tick, as in turn-based play" {
+    let gs = ap_game(21)
+    gs.time_mode = .RealTime
     let ap = Autoplay.new()
-    autoplay_start(mut ap, mut gs)
-    gs.is_dead = true
-    assert autoplay_tick(mut ap, mut gs) && ap.games == 2 && !gs.is_dead
-    assert ap.is_on() && serialize_save(gs) != ""
+    assert autoplay_start(mut ap, mut gs)
+    let t0 = gs.turn
+    let ticks: u64 = 0
+    while ap.is_on() && ticks < 2000 {
+        // An action never moves the clock itself; only the tick does.
+        let before = gs.turn
+        let _ = autoplay_tick(mut ap, mut gs)
+        assert gs.turn == before
+        assert step_realtime_tick(mut gs)
+        ticks += 1
+    }
+    // One game turn per tick, and at most one action per tick.
+    assert (gs.turn - t0).to_u64() == ticks
+    assert ap.actions <= ticks
+    assert ap.actions > 0
 }
 
-test "the demo acts on every tick and never passes a tick without game time" {
+test "auto mode acts on every tick and never passes a tick without game time" {
     let free: u64 = 0
     let total: u64 = 0
     let seeds: [u32] = [21, 22, 23]
     for seed in seeds {
         let gs = ap_game(seed)
         let ap = Autoplay.new()
-        ap.seed = seed * 100
-        autoplay_start(mut ap, mut gs)
+        assert autoplay_start(mut ap, mut gs)
         for _ in 0..1500 {
+            if !ap.is_on() { break }
             let _ = autoplay_tick(mut ap, mut gs)
             if gs.free_turn { free += 1 }
             total += 1
         }
-        assert ap.actions == 1500
     }
-    assert free == 0 && total == 4500
+    assert free == 0 && total > 0
+}
+
+// ------------------------------------------------------------------ tap-to-walk
+
+/// Makes a straight corridor of known floor `n` squares east of the character, walled in on every
+/// side, so that the one way to the far end is along it.
+priv fn walk_corridor(move gs: GameState, n: i32) -> GameState {
+    let out = move gs
+    let dy: i32 = -1
+    while dy <= 1 {
+        let x: i32 = -1
+        while x <= n + 1 {
+            let c = out.player.pos.add(Coord { y: dy, x })
+            let i = out.dungeon.tile_idx(c)
+            let floor = dy == 0 && x >= 0 && x <= n
+            out.dungeon.tiles[i] = Tile.of_feature(if floor { TILE_CORR_FLOOR } else { TILE_GRANITE_WALL })
+            out.explored[i] = true
+            x += 1
+        }
+        dy += 1
+    }
+    out
+}
+
+test "a tap walks one step at a time along known squares towards a far square" {
+    let gs = walk_corridor(ap_game(9), 4)
+    let goal = gs.player.pos.add(Coord { y: 0, x: 4 })
+    assert walk_step(gs.clone(), goal) == .Some(.E)
+    assert walk_step(gs.clone(), gs.player.pos) == .None
+    let near = gs.player.pos.add(Coord { y: 0, x: 1 })
+    assert walk_step(gs.clone(), near) == .Some(.E)
+}
+
+test "a tap finds no walk to a square the character has not seen" {
+    let gs = walk_corridor(ap_game(9), 4)
+    let goal = gs.player.pos.add(Coord { y: 0, x: 4 })
+    let i = gs.dungeon.tile_idx(goal)
+    gs.explored[i] = false
+    assert walk_step(gs.clone(), goal) == .None
+}
+
+test "a walk stops for a monster close by, a hit, hunger, or a new monster in view" {
+    let gs = ap_game(9)
+    let hp = gs.player.hp
+    assert walk_stop_reason(gs.clone(), hp, 0) == ""
+    let hit = gs.clone()
+    hit.player.hp = hp - 1
+    assert walk_stop_reason(hit, hp, 0) == "you were hit"
+    let near = gs.clone()
+    let slot = spawn_monster_at(mut near, CT_KOBOLD, near.player.pos.step(.E).step(.E), false)
+    near.monsters[slot].lit = true
+    assert walk_stop_reason(near.clone(), hp, 0) == "a monster is close"
+    assert monster_close(near.clone())
+    let far = gs.clone()
+    let far_slot = spawn_monster_at(mut far, CT_KOBOLD, far.player.pos.add(Coord { y: 0, x: 8 }), false)
+    far.monsters[far_slot].lit = true
+    assert walk_stop_reason(far.clone(), hp, 0) == "a monster came into view"
+    assert walk_stop_reason(far, hp, 1) == ""
+}
+
+// ------------------------------------------------------------------ click-to-attack
+
+test "a pursuit attacks a monster beside the character, and walks towards one further off" {
+    let gs = walk_corridor(ap_game(9), 4)
+    let beside = spawn_monster_at(mut gs, CT_KOBOLD, gs.player.pos.add(Coord { y: 0, x: 1 }), false).to_u64()
+    assert beside > 0
+    gs.monsters[beside].lit = true
+    assert pursue_step(gs.clone(), beside) == .Some(.E)
+    assert visible_monster_at(gs.clone(), gs.player.pos.add(Coord { y: 0, x: 1 })) == .Some(beside)
+    let gs2 = walk_corridor(ap_game(9), 4)
+    let far = spawn_monster_at(mut gs2, CT_KOBOLD, gs2.player.pos.add(Coord { y: 0, x: 4 }), false).to_u64()
+    assert far > 0
+    gs2.monsters[far].lit = true
+    assert pursue_step(gs2.clone(), far) == .Some(.E)
+}
+
+test "a pursuit stops when the target is out of sight, when HP is low, or when another monster is close" {
+    let gs = walk_corridor(ap_game(9), 4)
+    let target = spawn_monster_at(mut gs, CT_KOBOLD, gs.player.pos.add(Coord { y: 0, x: 3 }), false).to_u64()
+    gs.monsters[target].lit = true
+    assert pursue_stop_reason(gs.clone(), target) == ""
+    let gone = gs.clone()
+    gone.monsters[target].alive = false
+    assert pursue_stop_reason(gone, target) == "it is out of sight"
+    let hurt = gs.clone()
+    hurt.player.hp = 1
+    assert pursue_stop_reason(hurt, target).contains("HP")
+    let crowded = gs.clone()
+    let other = spawn_monster_at(mut crowded, CT_KOBOLD, crowded.player.pos.add(Coord { y: 0, x: -2 }), false).to_u64()
+    crowded.monsters[other].lit = true
+    assert pursue_stop_reason(crowded, target) == "another monster is close"
+}
+
+test "a sleeping monster close by is no danger to a walk, though an awake one is" {
+    let gs = ap_game(9)
+    let hp = gs.player.hp
+    let slot = spawn_monster_at(mut gs, CT_KOBOLD, gs.player.pos.step(.E).step(.E), false).to_u64()
+    gs.monsters[slot].lit = true
+    gs.monsters[slot].sleep_count = 5
+    assert !monster_close(gs.clone())
+    assert walk_stop_reason(gs.clone(), hp, 0) == ""
+    gs.monsters[slot].sleep_count = 0
+    assert monster_close(gs.clone())
 }

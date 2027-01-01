@@ -22,8 +22,21 @@ priv const BLACK: Rgb = Rgb { r: 0, g: 0, b: 0 }
 @derive(Copy, Eq)
 struct Layout { hud: Rect, messages: Rect, map: Rect, hotkeys: Rect, tile: i32 }
 
-/// The HUD panel is left out of frames too narrow to hold it and a usable map.
+/// Frames this narrow or this short are compact, as on a phone: no HUD panel and no bars, so the
+/// map fills the frame. The page then shows the status and the messages in its own elements.
+/// `umoria_is_compact` in the browser host asks the same question, so the two agree.
+pub fn is_compact(w: i32, h: i32) -> bool { w < 700 || h < 460 }
+
 priv fn layout(w: i32, h: i32) -> Layout {
+    if is_compact(w, h) {
+        return Layout {
+            hud: Rect { x: 0, y: 0, w: 0, h }
+            messages: Rect { x: 0, y: 0, w, h: 0 }
+            map: Rect { x: 0, y: 0, w, h }
+            hotkeys: Rect { x: 0, y: h, w, h: 0 }
+            tile: 32
+        }
+    }
     let hud_w: i32 = if w >= 480 { 220 } else { 0 }
     let top = std.num.min(34, h)
     let bottom = std.num.min(40, h - top)
@@ -69,12 +82,17 @@ pub fn render_2d_frame(gs: umoria_core.GameState, atlas: TileAtlas, out_w: u32, 
     if gs.screen is .Title {
         draw_title(mut c, atlas)
     } else {
+        let compact = is_compact(c.w, c.h)
         let l = layout(c.w, c.h)
         draw_map_view(mut c, gs, atlas, l)
         if l.hud.w > 0 { draw_hud(mut c, gs, atlas, l.hud) }
-        draw_messages(mut c, gs, l.messages)
-        draw_hotkeys(mut c, gs, atlas, l.hotkeys)
-        draw_modal(mut c, gs, atlas, l.map)
+        if !compact {
+            draw_messages(mut c, gs, l.messages)
+            draw_hotkeys(mut c, gs, atlas, l.hotkeys)
+        }
+        // A compact page lists these screens in its own panel, which fits a phone, so the canvas does not repeat them.
+        let listed = gs.screen is .Inventory | .Equipment | .ItemPrompt(_) | .StoreView { .. } | .SpellList { .. } | .DirPrompt(_) | .Help | .Messages | .Options | .Recall
+        if !(compact && listed) { draw_modal(mut c, gs, atlas, l.map) }
     }
     let Canvas { px, .. } = move c
     px

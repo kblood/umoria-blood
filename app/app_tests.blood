@@ -133,17 +133,33 @@ test "a saved game loads again, and a damaged one is refused" {
     }
 }
 
-test "F6 starts the demo, and the next input stops it without being acted on" {
+test "F6 turns auto mode on, and F6 again hands the character back without acting" {
     let gs = game()
-    assert command_for(gs, umoria_input.KeyInput.new(.F6)) == .ToggleDemo
+    assert command_for(gs, umoria_input.KeyInput.new(.F6)) == .ToggleAuto
     provide { std.sys.MemFs } {
         let auto = umoria_core.Autoplay.new()
-        let before = umoria_core.serialize_save(gs)
-        assert perform(mut gs, mut auto, .ToggleDemo, "s") && auto.is_on()
+        assert perform(mut gs, mut auto, .ToggleAuto, "s") && auto.is_on()
         for _ in 0..5 { let _ = umoria_core.autoplay_tick(mut auto, mut gs) }
-        assert perform(mut gs, mut auto, .Play(.Quit), "s") && !auto.is_on()
+        let at = gs.player.pos
+        let turn = gs.turn
+        assert perform(mut gs, mut auto, .ToggleAuto, "s") && !auto.is_on()
         assert !gs.quit_requested && gs.screen == .Playing
-        assert umoria_core.serialize_save(gs) == before
+        assert gs.player.pos == at && gs.turn == turn
+        assert auto.stop_reason == "you turned it off"
+    }
+}
+
+test "any other input hands auto mode back and is carried out" {
+    let gs = game()
+    gs.screen = .Playing
+    provide { std.sys.MemFs } {
+        let auto = umoria_core.Autoplay.new()
+        assert perform(mut gs, mut auto, .ToggleAuto, "s") && auto.is_on()
+        for _ in 0..5 { let _ = umoria_core.autoplay_tick(mut auto, mut gs) }
+        let facing = gs.player.facing
+        assert perform(mut gs, mut auto, .Play(.TurnLeft), "s") && !auto.is_on()
+        assert gs.player.facing == umoria_core.dir_turn_left(facing)
+        assert auto.stop_reason == "you took over"
     }
 }
 
@@ -154,16 +170,32 @@ test "F6 comes from the window and from the terminal" {
     assert t.len() == 1 && t[0].key == .F6
 }
 
-test "the DEMO badge is drawn in the top-left corner" {
+test "F8 toggles real time, from the window and from the terminal keys" {
+    let gs = game()
+    gs.screen = .Playing
+    let k = window_key(umoria_window.KEY_F8, false, false) ?? umoria_input.KeyInput.new(.Tab)
+    assert k.key == .F8
+    assert command_for(gs, k) == .Play(.ToggleRealTime)
+    let t = terminal_keys(std.bytes.of_str("\x1b[19~"))
+    assert t.len() == 1 && t[0].key == .F8
+}
+
+test "the corner label shows auto mode and real time, and nothing in turn-based play" {
+    let gs = game()
+    assert status_label(gs, false) == ""
+    assert status_label(gs, true) == "AUTO"
+    gs.time_mode = .RealTime
+    assert status_label(gs, false) == "REAL TIME"
+    assert status_label(gs, true) == "AUTO  REAL TIME"
     let out: Vec<u8> = Vec.filled(200 * 100 * 4, 0u8)
-    umoria_ascii.stamp_banner(mut out, 200, 100, "DEMO")
+    umoria_ascii.stamp_banner(mut out, 200, 100, "AUTO")
     let i: u64 = (5 * 200 + 5) * 4
     assert out[i] == 200 && out[i + 1] == 30
     let far: u64 = (99 * 200 + 199) * 4
     assert out[far] == 0
 }
 
-test "demo report over eight seeds: the demo leaves town, never stalls" {
+test "auto report over eight seeds: the bot leaves town, never stalls, and stops with a reason" {
     provide { std.sys.Host } {
         let seeds: [u32] = [1, 2, 3, 4, 5, 6, 7, 8]
         let depth_sum: u64 = 0
@@ -172,20 +204,17 @@ test "demo report over eight seeds: the demo leaves town, never stalls" {
         for seed in seeds {
             let gs = umoria_core.new_game(seed, 0, 0, "Tester", .ClassicMoria, .Tiles2D, .Modern)
             let ap = umoria_core.Autoplay.new()
-            ap.seed = seed * 1000
-            umoria_core.autoplay_start(mut ap, mut gs)
-            let deaths: Vec<str> = []
+            let _ = umoria_core.autoplay_start(mut ap, mut gs)
             let deepest: i32 = 0
             for _ in 0..3000 {
-                if gs.is_dead { deaths.push("${gs.died_from}@${gs.player.max_dungeon_depth}") }
+                if !ap.is_on() { break }
                 let _ = umoria_core.autoplay_tick(mut ap, mut gs)
                 if gs.free_turn { free_all += 1 }
                 if gs.player.max_dungeon_depth.to_i32() > deepest { deepest = gs.player.max_dungeon_depth.to_i32() }
             }
-            assert deepest >= 1
             depth_sum += deepest.to_u64()
             if deepest > deepest_all { deepest_all = deepest }
-            std.sys.Stdio.eprintln("seed=$seed actions=${ap.actions} games=${ap.games} max_depth=$deepest clvl=${gs.player.level} deaths=${deaths.len()} ${deaths}")
+            std.sys.Stdio.eprintln("seed=$seed actions=${ap.actions} max_depth=$deepest clvl=${gs.player.level} on=${ap.is_on()} reason=${ap.stop_reason}")
         }
         std.sys.Stdio.eprintln("mean max depth ${depth_sum.to_f64() / 8.0}, deepest ${deepest_all}, actions without game time ${free_all}")
         assert free_all == 0

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mål: real time med klik-styring og animationer · umoria-blood</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside><div class="brand"><span>@</span> umoria-blood<small>Devlog og dokumentation</small></div><nav><a href="index.html">Oversigt</a><a href="architecture.html">Arkitektur</a><a href="devlog.html">Devlog</a><a href="challenges-and-solutions.html">Udfordringer og løsninger</a><a href="board-mode.html">Board mode</a><a href="bot-review.html">Campaign bot survival review</a><a href="demo-mode.html">Auto-tilstand</a><a href="graphics.html">Graphics and sprite audit</a><a href="plan-action-controls.html" class="active" aria-current="page">Mål: real time med klik-styring og animationer</a><div class="toc"><a href="#status">Status</a><a href="#trin">Trin</a><a href="#omfang-af-grafikken">Omfang af grafikken</a></div><a href="plan-controls-realtime.html">Plan: modern controls, then real time, then VR</a><a href="realtime.html">Real time</a><a href="research-controls.html">Controls audit (research)</a><a href="research-diablo.html">Research: how Diablo (1996) went from turn-based roguelike to real time</a><a href="research-realtime-vr.html">Research: real-time mode and VR readiness</a><a href="touch-ui.html">Mouse and touch in the browser</a><a href="gallery.html">Galleri</a></nav></aside>
+<main>
+<h1 id="mål-real-time-med-klik-styring-og-animationer">Mål: real time med klik-styring og animationer</h1>
+<p>Fastlagt af brugeren 2027-01-01. Real time skal styres som i et action-rollespil (Diablo som reference for styringen): man går og angriber med klik, og spiller og monstre har angrebsanimationer og vender den vej, de går. Grafik, navne og udtryk er vores egne.</p>
+<h2 id="status">Status</h2>
+<ul><li><strong>Trin 1 er bygget</strong> i 2D og på brættet, på mus og touch: klik på et fjernt felt går derhen, klik</li></ul>
+<p>  på et synligt monster går hen til det og angriber (i real time på ventetiden, i turn-tilstand et   trin eller ét angreb pr. klik), og holdt knap følger markøren. Detaljer og hvad der ikke er   prøvet: <a href="touch-ui.html">touch-ui.md</a>.</p>
+<ul><li><strong>Trin 2–7 er ikke startet.</strong> Ingen animationer og ingen ny grafik.</li></ul>
+<h2 id="trin">Trin</h2>
+<ol><li><strong>Klik for at gå og angribe.</strong> Klik på et fjernt felt går derhen. Klik på et monster går hen til</li></ol>
+<p>   det og angriber med ventetid, indtil det dør, man klikker noget andet, eller man er i fare.    Holdt museknap følger markøren.</p>
+<ol><li><strong>Hændelser fra <code>core</code></strong> (flyt, angreb, ramt, død), som visningerne læser.</li><li><strong>Bevægelse mellem felter.</strong> Figurer glider fra felt til felt. Reglerne bliver på gitteret.</li><li><strong>Retninger.</strong> Hver figur husker, hvilken vej den vender (8 retninger i reglerne).</li><li><strong>Animationer uden ny grafik, for alle figurer:</strong> spejlvending, gå-hop, udfald ved angreb,</li></ol>
+<p>   blink når man bliver ramt, fald ved død.</p>
+<ol><li><strong>Rigtige animationsbilleder:</strong> først helten og 3-4 monstre som prøve, derefter én</li></ol>
+<p>   kropstype ad gangen (familier som slanger, flagermus, humanoider deler bevægelser).</p>
+<ol><li>Brætspils-visningen først, derefter 2D og 3D.</li></ol>
+<h2 id="omfang-af-grafikken">Omfang af grafikken</h2>
+<p>279 væsener × 8 retninger × flere billeder for gang og angreb er titusindvis af billeder. Det er for meget til billedgenerering i ensartet kvalitet. Derfor kropstyper, færre retninger (spejlede) og trin 5 som grundlag for alle.</p>
+<p>Se også <a href="plan-controls-realtime.html">plan-controls-realtime.md</a> og <a href="graphics.html">graphics.md</a>.</p>
+<footer class="pager"><a href="graphics.html">← Graphics and sprite audit</a><a class="next" href="plan-controls-realtime.html">Plan: modern controls, then real time, then VR →</a></footer>
+</main>
+</body>
+</html>

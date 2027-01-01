@@ -487,6 +487,7 @@ pub fn spawn_monster_at(mut gs: GameState, creature_id: u16, pos: Coord, asleep:
     if hp < 1 { hp = 1 }
     let counter = tmpl.sleep_counter.to_i32()
     let sleep: i32 = if asleep && counter > 0 { counter * 2 + gs.rng.random_number(counter * 10) } else { 0 }
+    gs.mon_serial += 1
     let m = Monster {
         alive: true
         creature_id
@@ -495,6 +496,7 @@ pub fn spawn_monster_at(mut gs: GameState, creature_id: u16, pos: Coord, asleep:
         sleep_count: sleep
         speed: tmpl.speed.to_i32() - 10
         pos
+        uid: gs.mon_serial
         ..Monster.empty()
     }
     if slot == gs.monsters.len() { gs.monsters.push(m) } else { gs.monsters[slot] = m }
@@ -525,11 +527,14 @@ pub fn remove_monster(mut gs: GameState, mon_idx: u16) {
 /// Moves a live monster and its `creature_id` marker. `to` must be in bounds and unoccupied.
 pub fn move_monster_to(mut gs: GameState, mon_idx: u16, to: Coord) requires gs.dungeon.in_bounds(to) {
     let i = mon_idx.to_u64()
-    let old = gs.dungeon.tile_idx(gs.monsters[i].pos)
+    let from = gs.monsters[i].pos
+    let uid = gs.monsters[i].uid
+    let old = gs.dungeon.tile_idx(from)
     if gs.dungeon.tiles[old].creature_id == mon_idx { gs.dungeon.tiles[old].creature_id = 0 }
     let new = gs.dungeon.tile_idx(to)
     gs.dungeon.tiles[new].creature_id = mon_idx
     gs.monsters[i].pos = to
+    room_note(mut gs, .Move, uid, from, to)
     gs.monsters[i].distance = cb_distance(gs.player.pos, to)
 }
 
@@ -590,12 +595,18 @@ pub fn damage_monster(mut gs: GameState, mon_idx: u16, damage: i32) -> bool {
     let i = mon_idx.to_u64()
     gs.monsters[i].sleep_count = 0
     if damage > 0 { gs.monsters[i].hp -= damage }
-    if gs.monsters[i].hp > 0 { return false }
+    let at = gs.monsters[i].pos
+    let uid = gs.monsters[i].uid
+    if gs.monsters[i].hp > 0 {
+        if damage > 0 { room_note(mut gs, .Hit, uid, at, at) }
+        return false
+    }
 
     let name = cb_monster_object(gs, mon_idx)
     add_message(mut gs, "You have slain $name.")
     let tmpl = get_creature(gs.monsters[i].creature_id)
     let pos = gs.monsters[i].pos
+    room_note(mut gs, .Die, uid, pos, pos)
     remove_monster(mut gs, mon_idx)
     cb_drop_treasure(mut gs, tmpl.movement, pos)
     cb_gain_kill_exp(mut gs, tmpl)
@@ -695,6 +706,8 @@ pub fn player_attack_monster(mut gs: GameState, mon_idx: u16) -> bool {
     let i = mon_idx.to_u64()
     gs.monsters[i].sleep_count = 0
     let tmpl = get_creature(gs.monsters[i].creature_id)
+    let at = gs.monsters[i].pos
+    room_note(mut gs, .Attack, 0, gs.player.pos, at)
     let name = cb_monster_object(gs, mon_idx)
     let level_bonus = gs.player.level.to_i32() * cb_class_bth_adj(gs.player.class_id)
 
@@ -746,7 +759,11 @@ pub fn player_attack_monster(mut gs: GameState, mon_idx: u16) -> bool {
 pub fn damage_player(mut gs: GameState, damage: i32, source: str) -> bool {
     if gs.is_dead { return true }
     disturb_player(mut gs)
-    if damage > 0 && gs.player.status.invulnerability <= 0 { gs.player.hp -= damage }
+    if damage > 0 && gs.player.status.invulnerability <= 0 {
+        gs.player.hp -= damage
+        let at = gs.player.pos
+        room_note(mut gs, .Hit, 0, at, at)
+    }
     if gs.player.hp > 0 { return false }
     gs.is_dead = true
     gs.total_winner = false
@@ -1094,6 +1111,8 @@ priv fn cb_attack_effect(mut gs: GameState, mon_idx: u16, type_id: u8, damage: i
 pub fn monster_attack_player(mut gs: GameState, mon_idx: u16) {
     if gs.is_dead || !cb_is_live(gs, mon_idx) { return }
     disturb_player(mut gs)
+    let attacker = gs.monsters[mon_idx.to_u64()]
+    room_note(mut gs, .Attack, attacker.uid, attacker.pos, gs.player.pos)
     let tmpl = get_creature(gs.monsters[mon_idx.to_u64()].creature_id)
     let level = tmpl.level.to_i32()
     let slots: [u8; 4] = [tmpl.atk0, tmpl.atk1, tmpl.atk2, tmpl.atk3]

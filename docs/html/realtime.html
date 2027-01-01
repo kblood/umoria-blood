@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Real time · umoria-blood</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside><div class="brand"><span>@</span> umoria-blood<small>Devlog og dokumentation</small></div><nav><a href="index.html">Oversigt</a><a href="architecture.html">Arkitektur</a><a href="devlog.html">Devlog</a><a href="challenges-and-solutions.html">Udfordringer og løsninger</a><a href="board-mode.html">Board mode</a><a href="bot-review.html">Campaign bot survival review</a><a href="demo-mode.html">Auto-tilstand</a><a href="graphics.html">Graphics and sprite audit</a><a href="plan-action-controls.html">Mål: real time med klik-styring og animationer</a><a href="plan-controls-realtime.html">Plan: modern controls, then real time, then VR</a><a href="realtime.html" class="active" aria-current="page">Real time</a><div class="toc"><a href="#rules">Rules</a><a href="#clock">Clock</a><a href="#indicator">Indicator</a><a href="#code">Code</a><a href="#tests">Tests</a><a href="#not-done">Not done</a></div><a href="research-controls.html">Controls audit (research)</a><a href="research-diablo.html">Research: how Diablo (1996) went from turn-based roguelike to real time</a><a href="research-realtime-vr.html">Research: real-time mode and VR readiness</a><a href="touch-ui.html">Mouse and touch in the browser</a><a href="gallery.html">Galleri</a></nav></aside>
+<main>
+<h1 id="real-time">Real time</h1>
+<p>Real time is a switch you turn on with <strong>F8</strong> in the window and the browser, or with the <strong>Real time</strong> button on the web. Turn-based play is the default. The terminal (<code>--mode tui</code>) stays turn-based: it has no clock, so F8 there only says so.</p>
+<h2 id="rules">Rules</h2>
+<ul><li><strong>An action costs one clock tick.</strong> A player action that takes game time does not move the</li></ul>
+<p>  world itself. It sets a cooldown of one tick, and the player may act again after the next tick.</p>
+<ul><li><strong>The tick is the only clock.</strong> Each tick is one game turn: monsters move, food digests, the</li></ul>
+<p>  light burns, hit points and mana regenerate, and status timers run. These happen once per tick,   never once per action and once per tick.</p>
+<ul><li><strong>Same game time as turn-based play.</strong> One action plus its tick does exactly what one turn does</li></ul>
+<p>  in turn-based play. <code>core/realtime_tests.blood</code> runs one action script through both modes, ticks   the clock after each action, and requires the saved game to be identical afterwards.</p>
+<ul><li><strong>Free actions never wait.</strong> Looking, opening screens, settings and turning the character or the</li></ul>
+<p>  board camera take no time, so they work at any moment, including during a cooldown.</p>
+<ul><li><strong>Runs and rests take one step per tick.</strong> Each step is a tick, so the monsters act between</li></ul>
+<p>  steps. A run stops for the same reasons as in turn-based play: a monster within 5 squares, a   confused character, a wall, a level change, or a junction in a corridor. A rest stops when it is   finished, when it is disturbed, when a monster comes into view, or after 500 ticks.</p>
+<ul><li><strong>Any key stops a run or a rest, and the key is not carried out.</strong> This is how a player stops a</li></ul>
+<p>  run in real time. It applies to every key, free actions included; press the key again once the   run has stopped.</p>
+<ul><li><strong>Menus pause the clock.</strong> The clock passes ticks only on the map. Inventory, shops, prompts,</li></ul>
+<p>  the title, character creation, the death screen and the victory screen do not tick. Nothing   owed from a menu is paid back afterwards.</p>
+<h2 id="clock">Clock</h2>
+<ul><li><strong>Web</strong> (<code>web/site/main.js</code>): a <code>requestAnimationFrame</code> loop keeps the time owed since the last</li></ul>
+<p>  frame. It pays out whole ticks of <code>realtime_tick_ms</code> (450 ms), at most four per frame. At most   one second is ever owed, so a stall does not turn into a burst. A tick the game refuses (a menu)   clears what is owed. A hidden tab passes no ticks and owes nothing when it comes back.</p>
+<ul><li><strong>Window</strong> (<code>app/main.blood</code>, <code>run_window</code>): the same accumulator, driven by the window loop.</li></ul>
+<p>  It keeps its own timer, so the clock does not depend on the frame rate.</p>
+<ul><li><strong>Terminal</strong>: none. Real time is refused there with a message.</li></ul>
+<h2 id="indicator">Indicator</h2>
+<p>A label in the top-left corner of the view shows <strong>REAL TIME</strong>, or <strong>AUTO  REAL TIME</strong> together with auto mode. The web button reads <strong>Real time: on</strong> or <strong>Real time: off</strong>, with <code>aria-pressed</code>.</p>
+<h2 id="code">Code</h2>
+<ul><li><code>core/engine.blood</code>: <code>step</code> (the cooldown gate and the spending of time) and <code>step_realtime_tick</code></li></ul>
+<p>  (the clock).</p>
+<ul><li><code>core/realtime.blood</code>: the cooldown, run and rest steps, and <code>rt_reset</code> when the mode is switched.</li><li><code>core/engine_player.blood</code>: <code>eg_run</code> and <code>eg_rest</code> hand off to the real-time versions in real time.</li><li><code>core/types.blood</code>: the transient state (<code>rt_cooldown</code>, <code>rt_quiet</code>, <code>rt_resting</code>, <code>rt_repeat</code>,</li></ul>
+<p>  and the run's direction and corridor flags). It is not saved, and a loaded game starts with   no cooldown.</p>
+<ul><li><code>core/realtime_tests.blood</code>: the tests listed below.</li></ul>
+<h2 id="tests">Tests</h2>
+<ul><li>real time plays the same game as turn-based play, action for action (same saved game at the end)</li><li>an action does not pass time itself, and a second action waits for the tick</li><li>a kobold moves once per action in real time, as in turn-based play</li><li>free actions and menus neither spend nor pass time</li><li>the toggle switches the mode, and turn-based play is the default</li><li>a real-time run ends where the turn-based run does, one tick per step</li><li>a monster in view stops a run before the wall</li><li>a key during a run stops it and is not carried out</li><li>resting in real time takes one tick per turn and ends when healed</li><li>a monster coming into view interrupts a rest</li></ul>
+<p>The auto-mode tests in <code>core/autoplay_tests.blood</code> also check that auto mode takes one action per tick in real time and never moves the clock by acting.</p>
+<h2 id="not-done">Not done</h2>
+<p>This is the rest of plan phase 2 (<code>docs/plan-controls-realtime.md</code>):</p>
+<ul><li>Step 5, the <code>GameEvent</code> list (move, attack, damage, death) that renderers drain.</li><li>Steps 6 and 7, smooth positions and the camera, and hold-to-attack.</li><li>The window does not pause when it loses focus. It pauses in menus only.</li><li>Gamepad input works as it always did, but has not been tested in real time with a real controller.</li><li>Real-time balance has not been checked: a tick is 450 ms, and nothing is tuned.</li></ul>
+<footer class="pager"><a href="plan-controls-realtime.html">← Plan: modern controls, then real time, then VR</a><a class="next" href="research-controls.html">Controls audit (research) →</a></footer>
+</main>
+</body>
+</html>

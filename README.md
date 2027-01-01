@@ -10,7 +10,7 @@ Kræver Linux x86_64, Blood 0.0.28, clang-21 samt X11- og OpenGL-udviklingsfiler
 export PATH="$HOME/.blood/bin:$PATH"
 export BLOOD_CC=clang-21
 blood check
-blood test                                  # 241 tests
+blood test                                  # 258 tests
 blood build umoria_app.main -o ./umoria_app
 ln -sf umoria_app umoria-blood
 ```
@@ -27,9 +27,9 @@ Kør fra projektets rod, så `assets/` findes (ellers brug `--assets DIR`).
 ./umoria-blood --mode tui     # ren terminal, fx over SSH
 ```
 
-I vinduet: `F1`/`F2`/`F3` vælger visning, `F7` vælger brættet, `F5` skifter cyklisk (ASCII, 2D, 3D, brættet), `F4` skifter taster, `F6` starter demo-tilstand (en bot spiller et separat spil; en tast stopper den), `Ctrl+G` skifter banegenerator, `Ctrl+S` gemmer, `?` viser hjælp.
+I vinduet: `F1`/`F2`/`F3` vælger visning, `F7` vælger brættet, `F5` skifter cyklisk (ASCII, 2D, 3D, brættet), `F4` skifter taster, `F6` slår auto-tilstand til og fra (en bot spiller din egen figur, og `F6` giver styringen tilbage), `F8` slår realtid til og fra (uret flytter tiden, og menuer sætter den på pause), `Ctrl+G` skifter banegenerator, `Ctrl+S` gemmer, `?` viser hjælp.
 
-På web findes den samme demo som knappen **Demo** i menulinjen og som "Demo mode" i hjulmenuen. Spillerens eget spil bliver ikke ændret eller gemt af demoen. Se [docs/demo-mode.md](docs/demo-mode.md).
+På web findes de samme funktioner som knapperne **Auto** og **Real time** i menulinjen og som "Auto mode" og "Real time" i hjulmenuen. Auto-tilstanden stopper selv og siger hvorfor, når figuren er i fare. Se [docs/demo-mode.md](docs/demo-mode.md) og [docs/realtime.md](docs/realtime.md). Musen og berøring dækker en del af spillet, men ikke alt. Se [docs/touch-ui.md](docs/touch-ui.md).
 
 Standardtasterne er *Modern*: WASD eller piletaster bevæger, i 3D går og drejer de i forhold til blikretningen (Q/E drejer). `Space` eller `Enter` udfører den første handling i listen (trappe, samle op, dør, butik; ellers søg og hvil). `I`, `C` og `Tab` viser beholdning og udstyr. Gamle tastevalg findes stadig med `F4` og `--controls vi|arrows|wasd`.
 

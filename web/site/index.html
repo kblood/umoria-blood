@@ -2,49 +2,122 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>UMoria-Blood</title>
 <meta name="description" content="The Dungeons of Moria, ported to Blood, playable in the browser.">
 <link rel="icon" href="data:,">
 <style>
 html,body{margin:0;height:100%;background:#0b0b0e;color:#d8d8d8;font:14px/1.4 system-ui,sans-serif}
 [hidden]{display:none!important}
-body{display:flex;flex-direction:column;height:100dvh}
+body{display:flex;flex-direction:column;height:100dvh;position:relative;overscroll-behavior:none}
 nav{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;padding:.4rem .6rem}
 nav a{color:#97a8ff}
-button{font:inherit;background:#1d2030;color:inherit;border:1px solid #3a3f58;border-radius:6px;padding:.3rem .7rem;cursor:pointer;min-height:2.2rem}
+button{font:inherit;background:#1d2030;color:inherit;border:1px solid #3a3f58;border-radius:6px;padding:.3rem .7rem;cursor:pointer;min-height:2.2rem;touch-action:manipulation;-webkit-user-select:none;user-select:none}
 .links{margin-left:auto;display:flex;gap:1rem}
 main{flex:1;min-height:0;position:relative}
 canvas{display:block;width:100%;height:100%;image-rendering:pixelated;touch-action:none}
-#note{position:absolute;top:40%;left:0;right:0;text-align:center;padding:0 1rem}
+#note{position:absolute;top:40%;left:0;right:0;text-align:center;padding:0 1rem;margin:0}
 #actions{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;padding:.4rem .6rem;border-top:1px solid #23263a}
 #actions button.stairs{background:#2b3a22;border-color:#4f6b3e}
-#choices{position:absolute;right:.5rem;top:.5rem;width:min(20rem,45%);max-height:75%;overflow:auto;display:flex;flex-direction:column;gap:.3rem;padding:.4rem;margin:0;background:rgba(11,11,14,.9);border:1px solid #3a3f58;border-radius:8px;list-style:none}
+#choices{position:absolute;right:.5rem;top:.5rem;width:min(20rem,45%);max-height:75%;overflow:auto;display:flex;flex-direction:column;gap:.3rem;padding:.4rem;margin:0;background:rgba(11,11,14,.92);border:1px solid #3a3f58;border-radius:8px;list-style:none;z-index:4}
 #choices button{display:block;width:100%;text-align:left}
 #choices button.on,#ring button.on{outline:2px solid #97a8ff;background:#2a3050}
 #choices h2{font-size:13px;margin:.1rem .2rem;color:#97a8ff;font-weight:600}
-@media (max-width:700px){#choices{left:.5rem;right:.5rem;top:auto;bottom:.5rem;width:auto;max-height:45%}}
+#choices p.text{margin:.2rem .2rem;font-size:13px;line-height:1.35;color:#d8d8d8}
+#choices p.row{display:flex;justify-content:space-between;gap:.5rem;margin:.1rem .2rem;font-size:13px}
+#choices p.row b{font-weight:600;color:#f0c858}
+#choices h3{font-size:12px;margin:.5rem .2rem .1rem;color:#8a90b0;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+#choices a.button{display:block;border:1px solid #3a3f58;border-radius:6px;padding:.3rem .7rem;color:#97a8ff;text-decoration:none;background:#1d2030}
 #wheel{position:fixed;inset:0;display:none;z-index:5;background:rgba(0,0,0,.2)}
 #wheel.open{display:block}
+#pad,#cam{position:absolute;right:.5rem;bottom:.5rem;display:grid;grid-template-columns:repeat(3,2.9rem);gap:.25rem;z-index:2;opacity:.92}
+#cam{right:auto;left:.5rem;grid-template-columns:repeat(2,2.9rem)}
+#pad button,#cam button{min-height:2.9rem;padding:0;font-size:18px;background:rgba(20,22,34,.9)}
+#pad button:disabled{visibility:hidden}
+#room{display:none;position:absolute;left:0;top:0;width:100%;height:100%;z-index:0;touch-action:none;cursor:grab}
+body.room-on #room{display:block}
+body.room-on #view{visibility:hidden}
+#log{position:absolute;top:0;left:0;right:0;margin:0;padding:0;list-style:none;display:none;pointer-events:none;z-index:1}
+#status{display:none}
+ul#log li{background:rgba(11,11,14,.72);padding:.1rem .45rem;font-size:13px;line-height:1.35;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+ul#log li:last-child{color:#f0f0f0}
+ul#log li:not(:last-child){color:#a9a9b4}
+ul#log:not([hidden]){display:block}
+
+/* Compact layout: a phone, or any frame that is narrow or short. The status and messages are
+   the page's own, the map fills the middle, and the pad and actions sit in a dock below it. */
+body.compact{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto}
+body.compact nav{display:none}
+body.compact main{display:contents}
+body.compact #status{display:flex;flex-wrap:wrap;align-items:center;gap:.15rem .55rem;grid-column:1/-1;grid-row:1;padding:.3rem .45rem;background:#15161e;border-bottom:1px solid #23263a;font-size:12px;line-height:1.25}
+body.compact #view{grid-column:1/-1;grid-row:2;min-height:0;width:100%;height:100%}
+body.compact #room{position:static;grid-column:1/-1;grid-row:2;min-height:0}
+body.compact #log{display:block;grid-column:1/-1;grid-row:2;align-self:start;margin:.3rem .3rem 0;z-index:1}
+body.compact #log[hidden]{display:none}
+body.compact #note{grid-column:1/-1;grid-row:2;align-self:center;z-index:3}
+body.compact #pad{position:static;grid-column:1;grid-row:3;grid-template-columns:repeat(3,2.7rem);gap:.2rem;margin:.35rem;opacity:1}
+body.compact #pad button{min-height:2.7rem}
+body.compact #cam{position:relative;grid-column:1/-1;grid-row:2;align-self:end;justify-self:start;margin:.3rem;z-index:2}
+body.compact #actions{grid-column:2;grid-row:3;align-content:center;justify-content:flex-start;flex-wrap:wrap;overflow:hidden;border-top:0;padding:.35rem .4rem .35rem 0;gap:.3rem;min-width:0;max-height:100%}
+body.compact #actions button{min-height:2.7rem;padding:.25rem .6rem;font-size:13px;white-space:nowrap}
+body.compact #choices{left:.3rem;right:.3rem;top:auto;bottom:.3rem;width:auto;max-height:52%;z-index:6}
+body.compact #choices button{min-height:2.5rem}
+body.compact #status .gauge{display:flex;align-items:center;gap:.3rem;min-width:0}
+body.compact #status .gauge span{color:#a9a9b4;min-width:2.2rem}
+body.compact #status .bar{display:block;width:4.6rem;height:.7rem;background:#0c0a0c;border:1px solid #6b5a3e;border-radius:3px;overflow:hidden}
+body.compact #status .bar i{display:block;height:100%;width:0}
+body.compact #status b{font-weight:600;white-space:nowrap}
+body.compact #status .who{margin:0;font-weight:600;color:#f0c858;white-space:nowrap}
+body.compact #status .who span{color:#c8c8d0;font-weight:400}
+body.compact #status .plain{margin:0;white-space:nowrap;color:#d8d8d8}
+body.compact #status .cond{margin:0;color:#f0c858;white-space:nowrap}
+body.compact #status .cond:empty{display:none}
+body.compact #status .bar.hp i{background:#c42420}
+body.compact #status .bar.mana i{background:#2854d0}
+body.compact #status .bar.food i{background:#c88418}
+body.compact #status [hidden]{display:none!important}
+@media (max-height:500px){body.compact #pad{grid-template-columns:repeat(3,2.2rem);gap:.15rem;margin:.25rem}body.compact #pad button{min-height:2.2rem;font-size:15px}body.compact #actions button{min-height:2.2rem}}
 #ring{position:absolute;width:0;height:0}
 #ring button{position:absolute;width:8.5rem;transform:translate(-50%,-50%);text-align:center;background:rgba(20,22,34,.94);padding:.35rem .3rem;font-size:13px;line-height:1.2}
+@media (max-width:700px){#choices{left:.5rem;right:.5rem;top:auto;bottom:.5rem;width:auto;max-height:45%}nav{padding:.3rem .35rem;gap:.3rem}nav button{min-height:2.6rem;padding:.25rem .5rem;font-size:13px}.links{display:none}#actions{padding:.3rem .35rem;gap:.3rem}#actions button{min-height:2.6rem;padding:.25rem .55rem;font-size:13px}}
 </style>
 </head>
 <body>
-<nav>
+<nav id="nav">
 <button type="button" data-key="264">ASCII</button>
 <button type="button" data-key="265">2D</button>
 <button type="button" data-key="266">3D</button>
 <button type="button" data-key="270">Board</button>
+<button type="button" data-key="272" title="3D room (F9): the same game drawn in 3D, with the creatures animated. Drag to turn, scroll or pinch to zoom.">3D room</button>
 <button type="button" data-key="267">Change keys</button>
-<button type="button" id="demo" title="Watch a bot play a new character. F6 or any key stops it.">Demo</button>
+<button type="button" id="auto" data-key="269" title="Auto mode: the bot plays this character. F6 or any other input hands it back.">Auto</button>
+<button type="button" id="realtime" data-key="271" title="Real time (F8): the world moves on a clock, and menus pause it.">Real time: off</button>
 <button type="button" data-key="115" data-ctrl="1">Save</button>
 <button type="button" id="new">New game</button>
 <span class="links"><a href="../">Blood projects</a><a href="source.tar.gz">Source (GPL-3.0)</a><a href="https://github.com/kblood/umoria-blood">GitHub</a></span>
 </nav>
-<main>
+<header id="status" aria-label="Character" hidden>
+<p class="who"><span id="name"></span> <span id="identity"></span></p>
+<div class="gauge"><span>HP</span><i class="bar hp"><i id="hpfill"></i></i><b id="hp"></b></div>
+<div class="gauge"><span>Mana</span><i class="bar mana"><i id="manafill"></i></i><b id="mana"></b></div>
+<div class="gauge"><span>Food</span><i class="bar food"><i id="foodfill"></i></i><b id="food"></b></div>
+<p class="plain"><span id="gold"></span> · <span id="ac"></span> · <span id="depth"></span></p>
+<p class="cond" id="conditions"></p>
+</header>
+<main id="stage">
 <canvas id="view" aria-label="Game view"></canvas>
+<canvas id="room" aria-label="3D room: tap a square to walk there or to attack a creature"></canvas>
+<ul id="log" aria-live="polite" hidden></ul>
 <p id="note" role="status">Loading…</p>
+<div id="pad" role="group" aria-label="Move" hidden>
+<button type="button" data-key="55" aria-label="Move north-west">↖</button><button type="button" data-key="260" aria-label="Move north">↑</button><button type="button" data-key="57" aria-label="Move north-east">↗</button>
+<button type="button" data-key="262" aria-label="Move west">←</button><button type="button" data-key="53" aria-label="Wait one turn">·</button><button type="button" data-key="263" aria-label="Move east">→</button>
+<button type="button" data-key="49" aria-label="Move south-west">↙</button><button type="button" data-key="261" aria-label="Move south">↓</button><button type="button" data-key="51" aria-label="Move south-east">↘</button>
+</div>
+<div id="cam" role="group" aria-label="Camera" hidden>
+<button type="button" id="turnLeft" aria-label="Turn left">⟲</button><button type="button" id="turnRight" aria-label="Turn right">⟳</button>
+<button type="button" data-key="43" aria-label="Zoom in">+</button><button type="button" data-key="45" aria-label="Zoom out">−</button>
+</div>
 <aside id="choices" aria-label="Choices" hidden></aside>
 </main>
 <div id="actions" role="toolbar" aria-label="Actions" hidden></div>

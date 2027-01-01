@@ -24,6 +24,15 @@ const BOTTOM_H: i32 = 40
 struct BoardLayout { side: umoria_2d.Rect, messages: umoria_2d.Rect, view: umoria_2d.Rect, keys: umoria_2d.Rect }
 
 priv fn board_layout(w: i32, h: i32) -> BoardLayout {
+    // Compact frames (a phone) have no bars: the page shows the messages and the keys itself.
+    if umoria_2d.is_compact(w, h) {
+        return BoardLayout {
+            side: umoria_2d.Rect { x: 0, y: 0, w: 0, h }
+            messages: umoria_2d.Rect { x: 0, y: 0, w, h: 0 }
+            view: umoria_2d.Rect { x: 0, y: 0, w, h }
+            keys: umoria_2d.Rect { x: 0, y: h, w, h: 0 }
+        }
+    }
     let side_w = if w >= SIDE_MIN_W { SIDE_W } else { 0 }
     let top = std.num.min(TOP_H, h)
     let bottom = std.num.min(BOTTOM_H, h - top)
@@ -55,9 +64,11 @@ pub fn render_board_frame(gs: umoria_core.GameState, atlas: umoria_2d.TileAtlas,
     draw_board(mut pen, atlas, gs, board_range(gs.board_zoom), hover)
     let Pen { canvas, .. } = move pen
     let c = canvas
-    draw_messages(mut c, gs, l.messages)
-    if l.side.w > 0 { draw_side(mut c, gs, l.side, hover) }
-    draw_keys(mut c, l.keys)
+    if !umoria_2d.is_compact(w, h) {
+        draw_messages(mut c, gs, l.messages)
+        if l.side.w > 0 { draw_side(mut c, gs, l.side, hover) }
+        draw_keys(mut c, l.keys)
+    }
     c.px
 }
 

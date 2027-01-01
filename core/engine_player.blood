@@ -390,6 +390,7 @@ priv fn eg_arrive(mut gs: GameState) -> EgResult {
 
 /// Runs until something is worth stopping for, following corridors around their bends.
 priv fn eg_run(mut gs: GameState, dir: Dir) -> EgResult {
+    if gs.time_mode == .RealTime { return eg_rt_run_first(mut gs, dir) }
     let level = gs.dungeon.level
     let d = dir
     let in_corridor = false
@@ -468,6 +469,7 @@ priv fn eg_threatened(gs: GameState, range: i32) -> bool {
 /// Rests until healed or disturbed; a single turn when there is nothing to heal or a monster
 /// is watching.
 priv fn eg_rest(mut gs: GameState) -> EgResult {
+    if gs.time_mode == .RealTime { return eg_rt_rest_begin(mut gs) }
     let level = gs.dungeon.level
     for _ in 0..EG_REST_MAX {
         gs.player.status.rest = 1

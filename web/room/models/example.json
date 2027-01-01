@@ -1,0 +1,19 @@
+{
+  "name": "gate-warden",
+  "head": "flat",
+  "head_scale": 0.88,
+  "leg": 1.28,
+  "torso": 1.12,
+  "arm": 1.12,
+  "width": 1.04,
+  "bulk": 1.08,
+  "hunch": 0.085,
+  "ears": 0,
+  "tail": 0,
+  "claws": false,
+  "skin": "98604e",
+  "underside": "bc826e",
+  "cloth": "495c85",
+  "leather": "352a29",
+  "iris": "729880"
+}

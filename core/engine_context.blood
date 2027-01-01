@@ -120,3 +120,35 @@ priv fn eg_dir_name(d: Dir) -> str {
         _ => ""
     }
 }
+
+/// The commands a player may pick for one item when it is tapped, as the action and its label.
+/// `from_equipment` reads `slot` as a worn slot, which is then only "Take off"; otherwise it is a
+/// pack slot, and the list is what the item can do, with Drop, Throw and Inscribe for any item.
+/// Picking one performs it at once, as the keyboard does from the inventory screen.
+pub fn item_actions(gs: GameState, from_equipment: bool, slot: u8) -> Vec<(Action, str)> {
+    let out: Vec<(Action, str)> = []
+    let s: Option<u8> = .Some(slot)
+    if from_equipment {
+        let at: u64 = EQUIP_WIELD + slot.to_u64()
+        if at < gs.player.inventory.len() && !gs.player.inventory[at].is_empty() {
+            out.push((.TakeOff(s), "Take off"))
+        }
+        return out
+    }
+    if slot.to_u64() >= gs.player.inventory.len() || gs.player.inventory[slot.to_u64()].is_empty() { return out }
+    let tval = gs.player.inventory[slot.to_u64()].tval
+    if tval >= TV_MIN_WEAR && tval <= TV_MAX_WEAR { out.push((.Wear(s), "Wear or wield")) }
+    match tval {
+        TV_FOOD => out.push((.Eat(s), "Eat"))
+        TV_POTION1 | TV_POTION2 => out.push((.Quaff(s), "Quaff"))
+        TV_SCROLL1 | TV_SCROLL2 => out.push((.ReadScroll(s), "Read"))
+        TV_STAFF => out.push((.UseStaff(s), "Use"))
+        TV_WAND => out.push((.AimWand { slot: s, dir: .None }, "Aim"))
+        TV_MAGIC_BOOK | TV_PRAYER_BOOK => out.push((.BrowseBook(s), "Browse"))
+        _ => {}
+    }
+    out.push((.Throw { slot: s, dir: .None }, "Throw"))
+    out.push((.Drop(s), "Drop"))
+    out.push((.Inscribe(s), "Inscribe"))
+    out
+}
