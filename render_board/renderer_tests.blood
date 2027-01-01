@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace umoria_board
+
+/// The atlases as the game loads them: the procedural art at full size, so the board draws.
+priv fn board_art() -> umoria_2d.TileAtlas {
+    let f = umoria_2d.atlas_procedural_fallback()
+    umoria_2d.TileAtlas { terrain: f.terrain, entities: f.entities, items: f.items, loaded: true }
+}
+
+/// An open floor with the hero in its middle, and every square of it unexplored and unlit.
+priv fn dark_level() -> umoria_core.GameState {
+    let gs = umoria_core.new_game(42, 0, 0, "Tester", .ClassicMoria, .Board, .Modern)
+    umoria_core.enter_level(mut gs, 4, true)
+    gs.screen = .Playing
+    for y in 0..gs.dungeon.height {
+        for x in 0..gs.dungeon.width {
+            let at = umoria_core.Coord { y, x }
+            let t = gs.dungeon.get_tile(at)
+            t.feature_id = umoria_core.TILE_LIGHT_FLOOR
+            t.treasure_id = 0
+            t.field_mark = false
+            t.permanent_light = false
+            t.temporary_light = false
+            gs.dungeon.set_tile(at, t)
+        }
+    }
+    gs.player.pos = umoria_core.Coord { y: gs.dungeon.height / 2, x: gs.dungeon.width / 2 }
+    for i in 0..gs.explored.len() { gs.explored[i] = false }
+    gs
+}
+
+/// Marks the squares within `radius` of the hero as seen now.
+priv fn see_around(mut gs: umoria_core.GameState, radius: i32) {
+    let me = gs.player.pos
+    for dy in -radius..radius + 1 {
+        for dx in -radius..radius + 1 {
+            let at = umoria_core.Coord { y: me.y + dy, x: me.x + dx }
+            if gs.dungeon.in_bounds(at) {
+                let t = gs.dungeon.get_tile(at)
+                t.temporary_light = true
+                gs.dungeon.set_tile(at, t)
+            }
+        }
+    }
+}
+
+priv fn pixel(px: Vec<u8>, w: u32, x: i32, y: i32) -> u32 {
+    let i = (y.to_u64() * w.to_u64() + x.to_u64()) * 4
+    (px[i].to_u32() << 16) | (px[i + 1].to_u32() << 8) | px[i + 2].to_u32()
+}
+
+priv fn at(gs: umoria_core.GameState, dy: i32, dx: i32) -> umoria_core.Coord {
+    umoria_core.Coord { y: gs.player.pos.y + dy, x: gs.player.pos.x + dx }
+}
+
+test "a board frame is exactly the frame size, opaque, and empty for no size" {
+    let gs = dark_level()
+    see_around(mut gs, 3)
+    for size in [(1280u32, 800u32), (640u32, 400u32), (321u32, 203u32), (64u32, 48u32), (1u32, 1u32)] {
+        let px = render_board_frame(gs, board_art(), size.0, size.1, .None)
+        assert px.len() == size.0.to_u64() * size.1.to_u64() * 4
+        let clear: u64 = 0
+        for i in 0..px.len() / 4 { if px[i * 4 + 3] != 255 { clear += 1 } }
+        assert clear == 0
+    }
+    assert render_board_frame(gs, board_art(), 0, 400, .None).is_empty()
+    assert render_board_frame(gs, board_art(), 640, 0, .None).is_empty()
+}
+
+test "a frame without a loaded atlas is drawn by the 2D view" {
+    let gs = dark_level()
+    let f = umoria_2d.atlas_procedural_fallback()
+    let px = render_board_frame(gs, f, 640, 400, .None)
+    assert px == umoria_2d.render_2d_frame(gs, f, 640, 400)
+}
+
+test "the camera turns the forward and right directions onto the screen at every turn" {
+    let gs = dark_level()
+    let w: u32 = 1280
+    let h: u32 = 800
+    for turn in 0i32..4i32 {
+        gs.board_turn = turn
+        for zoom in 0i32..5i32 {
+            gs.board_zoom = zoom
+            // The hero is at the centre of the viewport (x 220..1280, y 34..760), at every zoom.
+            let (hx, hy) = board_pixel_of(gs, w, h, gs.player.pos)
+            assert std.f32.abs(hx - 750.0) < 0.01 && std.f32.abs(hy - 397.0) < 0.01
+            let cx: f32 = 750.0
+            let cy: f32 = 397.0
+            let forward = umoria_core.board_world_dir(turn, 0)
+            let right = umoria_core.board_world_dir(turn, 2)
+            // Three squares forward are higher on the screen; three to the right are further right.
+            let fwd_cell = umoria_core.dir_delta(forward)
+            let rgt_cell = umoria_core.dir_delta(right)
+            let (ax, ay) = board_pixel_of(gs, w, h, umoria_core.Coord { y: gs.player.pos.y + 3 * fwd_cell.y, x: gs.player.pos.x + 3 * fwd_cell.x })
+            let (bx, by) = board_pixel_of(gs, w, h, umoria_core.Coord { y: gs.player.pos.y + 3 * rgt_cell.y, x: gs.player.pos.x + 3 * rgt_cell.x })
+            assert ay < cy
+            assert bx > cx
+        }
+    }
+}
+
+test "picking gives the square under the pointer at all four turns and every zoom" {
+    let gs = dark_level()
+    let w: u32 = 1280
+    let h: u32 = 800
+    // The board's viewport is x 220..1280 and y 34..760 at this size.
+    let checked: u64 = 0
+    for turn in 0i32..4i32 {
+        gs.board_turn = turn
+        for zoom in 0i32..5i32 {
+            gs.board_zoom = zoom
+            for dy in -4i32..5i32 {
+                for dx in -4i32..5i32 {
+                    let want = at(gs, dy, dx)
+                    let (sx, sy) = board_pixel_of(gs, w, h, want)
+                    let on_board = sx >= 220.0 && sx < 1280.0 && sy >= 34.0 && sy < 760.0
+                    if !on_board { continue }
+                    checked += 1
+                    let got = board_tile_at(gs, w, h, sx.to_i32(), sy.to_i32())
+                    assert got == .Some(want)
+                }
+            }
+        }
+    }
+    assert checked > 700
+}
+
+test "the pointer over the bars or outside the board picks nothing" {
+    let gs = dark_level()
+    assert board_tile_at(gs, 1280, 800, 5, 5).is_none()
+    assert board_tile_at(gs, 1280, 800, 1279, 0).is_none()
+}
+
+test "a click maps to the square relative to the hero" {
+    let gs = dark_level()
+    let (sx, sy) = board_pixel_of(gs, 1280, 800, at(gs, 1, -2))
+    assert board_click_offset(gs, 1280, 800, sx.to_i32(), sy.to_i32()) == .Some(umoria_core.Coord { y: 1, x: -2 })
+}
+
+test "squares never seen are not drawn, and seen or remembered squares are" {
+    let gs = dark_level()
+    assert board_cells(gs, 6).is_empty()
+    assert sight_of(gs, at(gs, 0, 0)) == .Hidden
+    gs.explored[gs.dungeon.tile_idx(at(gs, 0, 1))] = true
+    assert sight_of(gs, at(gs, 0, 1)) == .Remembered
+    assert board_cells(gs, 6).len() == 1
+    see_around(mut gs, 1)
+    assert sight_of(gs, at(gs, 0, 0)) == .Seen
+    assert sight_of(gs, at(gs, 2, 2)) == .Hidden
+    for c in board_cells(gs, 6) {
+        assert !(sight_of(gs, c) is .Hidden)
+    }
+}
+
+test "an unexplored square is left the colour of the table" {
+    let gs = dark_level()
+    let w: u32 = 1280
+    let h: u32 = 800
+    let px = render_board_frame(gs, board_art(), w, h, .None)
+    let (sx, sy) = board_pixel_of(gs, w, h, at(gs, 0, 3))
+    assert pixel(px, w, sx.to_i32(), sy.to_i32()) == 0x1B2A24
+}
+
+test "the square under the pointer is highlighted only while it is known" {
+    let gs = dark_level()
+    see_around(mut gs, 2)
+    let w: u32 = 1280
+    let h: u32 = 800
+    let target = at(gs, 1, 0)
+    let (sx, sy) = board_pixel_of(gs, w, h, target)
+    let plain = render_board_frame(gs, board_art(), w, h, .None)
+    let hovered = render_board_frame(gs, board_art(), w, h, .Some(target))
+    assert pixel(plain, w, sx.to_i32(), sy.to_i32()) != pixel(hovered, w, sx.to_i32(), sy.to_i32())
+    let unknown = at(gs, 0, 3)
+    let (ux, uy) = board_pixel_of(gs, w, h, unknown)
+    let hidden = render_board_frame(gs, board_art(), w, h, .Some(unknown))
+    assert pixel(plain, w, ux.to_i32(), uy.to_i32()) == pixel(hidden, w, ux.to_i32(), uy.to_i32())
+}
+
+test "the board is drawn in the viewport and the bars around it are not" {
+    let gs = dark_level()
+    see_around(mut gs, 4)
+    let w: u32 = 1280
+    let h: u32 = 800
+    let px = render_board_frame(gs, board_art(), w, h, .None)
+    // The message line at the top and the key line at the bottom are panels, not the table.
+    assert pixel(px, w, 600, 5) != 0x1B2A24
+    assert pixel(px, w, 600, 790) != 0x1B2A24
+}

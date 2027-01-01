@@ -28,6 +28,7 @@ fn window_key(code: u32, shift: bool, ctrl: bool) -> Option<umoria_input.KeyInpu
         else if code == umoria_window.KEY_F4 { .F4 }
         else if code == umoria_window.KEY_F5 { .F5 }
         else if code == umoria_window.KEY_F6 { .F6 }
+        else if code == umoria_window.KEY_F7 { .F7 }
         else if code == ' ' { .Space }
         else if code > ' ' && code < 127 { .Char(code.to_u8()) }
         else { return .None }
@@ -66,21 +67,35 @@ fn command_for(gs: umoria_core.GameState, k: umoria_input.KeyInput) -> Command {
     .Play(umoria_input.map_key_at(gs, k))
 }
 
-/// The action for a click at a window pixel. Only the tile view has a grid to click on, and the
-/// frame is stretched to fill the window.
+/// A window pixel as a pixel of the frame, which is stretched to fill the window.
+fn frame_point(frame: Size, window: Size, x: i32, y: i32) -> (i32, i32) {
+    let px = (x.to_i64() * frame.w.to_i64() / window.w.to_i64()).to_i32()
+    let py = (y.to_i64() * frame.h.to_i64() / window.h.to_i64()).to_i32()
+    (px, py)
+}
+
+/// The action for a click at a window pixel. The tile view and the board have a grid to click
+/// on. In the board view the wheel zooms.
 fn click_action(
     gs: umoria_core.GameState, frame: Size, window: Size, x: i32, y: i32, button: u32,
 ) -> umoria_core.Action {
-    if gs.render_mode != .Tiles2D || window.w == 0 || window.h == 0 { return .NoOp }
+    if gs.render_mode == .Board && (button == 4 || button == 5) {
+        return .ZoomBoard(if button == 4 { 1 } else { -1 })
+    }
+    let board = gs.render_mode == .Board
+    if (gs.render_mode != .Tiles2D && !board) || window.w == 0 || window.h == 0 { return .NoOp }
     // Buttons above 3 are the scroll wheel.
     if button == 0 || button > 3 { return .NoOp }
-    let px = (x.to_i64() * frame.w.to_i64() / window.w.to_i64()).to_i32()
-    let py = (y.to_i64() * frame.h.to_i64() / window.h.to_i64()).to_i32()
-    match umoria_2d.tile_offset_at(frame.w, frame.h, px, py) {
-        .Some(at) => {
-            let which: u8 = if button == 1 { 0 } else if button == 3 { 2 } else { 1 }
-            umoria_input.map_mouse(gs.screen, umoria_input.MouseInput.new(at.x, at.y, which))
+    let (px, py) = frame_point(frame, window, x, y)
+    let which: u8 = if button == 1 { 0 } else if button == 3 { 2 } else { 1 }
+    if board {
+        return match umoria_board.board_click_offset(gs, frame.w, frame.h, px, py) {
+            .Some(at) => umoria_input.map_mouse(gs.screen, umoria_input.MouseInput.new(at.x, at.y, which))
+            .None => .NoOp
         }
+    }
+    match umoria_2d.tile_offset_at(frame.w, frame.h, px, py) {
+        .Some(at) => umoria_input.map_mouse(gs.screen, umoria_input.MouseInput.new(at.x, at.y, which))
         .None => .NoOp
     }
 }
@@ -185,6 +200,7 @@ priv fn escape_key(n: u32, end: u8, linux_f: bool) -> Option<umoria_input.KeyCod
             14 => .Some(.F4)
             15 => .Some(.F5)
             17 => .Some(.F6)
+            18 => .Some(.F7)
             _ => .None
         }
         _ => .None

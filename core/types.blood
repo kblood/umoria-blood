@@ -769,7 +769,7 @@ pub fn Dungeon.set_tile(mut d: Dungeon, c: Coord, t: Tile) {
 pub enum WorldGenKind { ClassicMoria, CavernBsp }
 
 @derive(Copy, Eq)
-pub enum RenderMode { Ascii, Tiles2D, FirstPerson3D }
+pub enum RenderMode { Ascii, Tiles2D, FirstPerson3D, Board }
 
 @derive(Copy, Eq)
 /// `Modern` is the default: WASD or arrows, with Space or Enter for the context action.
@@ -848,6 +848,10 @@ pub enum Action {
     IdentifySymbol
     SetRenderMode(RenderMode)
     CycleRenderMode
+    /// Board view: turns the camera by quarter turns, +1 clockwise. Not a move.
+    TurnBoard(i32)
+    /// Board view: zooms the camera, +1 closer. Clamped to the zoom levels.
+    ZoomBoard(i32)
     ToggleRealTime
     Cycle3DCamera
     SetControlScheme(ControlScheme)
@@ -931,6 +935,10 @@ pub struct GameState {
     pub controls: ControlScheme
     pub time_mode: TimeMode
     pub camera_3d: Camera3DMode
+    /// Board view: the camera's quarter turns, 0..=3. Turn 0 looks north.
+    pub board_turn: i32
+    /// Board view: 0 is the widest view and 4 the closest.
+    pub board_zoom: i32
     /// Milliseconds between two calls of `step_realtime_tick`.
     pub realtime_tick_ms: u32
     /// The tiles of this level the player has ever seen, indexed as `Dungeon.tiles`. The tile
@@ -968,6 +976,8 @@ pub fn GameState.new(seed: u64) -> GameState {
         controls: .ClassicVi
         time_mode: .TurnBased
         camera_3d: .FirstPerson
+        board_turn: 0
+        board_zoom: 2
         realtime_tick_ms: 450
         explored: []
         options: GameOptions {}

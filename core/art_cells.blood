@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace umoria_core
+
+pub const TERRAIN_BYTES: u64 = 32 * 64 * 64 * 4
+pub const ENTITY_BYTES: u64 = 304 * 64 * 64 * 4
+pub const ITEM_BYTES: u64 = 48 * 64 * 64 * 4
+
+pub fn creature_cell_index(id: u16) -> u16 {
+    if id.to_u64() >= MON_MAX_CREATURES { return 16 }
+    16 + id
+}
+
+/// Portable objects on the items sheet. Fixtures and floor chests use other sheets.
+pub fn inventory_cell(tval: u8, sval: u8) -> u8 {
+    match tval {
+        TV_MISC => match sval { 4 => 33, 5 => 31, 13 => 32, _ => 30 },
+        TV_SLING_AMMO => 25,
+        TV_BOLT | TV_ARROW => 24,
+        TV_BOW => match sval { 20 => 27, 10 | 11 => 28, _ => 5 },
+        TV_SPIKE => 23,
+        TV_SWORD => 3,
+        TV_LIGHT => if sval < 2 { 26 } else { 14 },
+        TV_HAFTED => match sval { 1 | 2 | 4 | 5 => 34, 3 => 36, 8 => 35, _ => 22 },
+        TV_POLEARM => if sval == 2 || sval >= 11 { 4 } else { 20 },
+        TV_DIGGING => 19,
+        TV_BOOTS => 16,
+        TV_GLOVES => 17,
+        TV_CLOAK => 18,
+        TV_HARD_ARMOR | TV_SOFT_ARMOR => 7,
+        TV_HELM => 8,
+        TV_SHIELD => 6,
+        TV_AMULET => 10,
+        TV_RING => 9,
+        TV_STAFF => 12,
+        TV_WAND => 11,
+        TV_MAGIC_BOOK | TV_PRAYER_BOOK => 21,
+        TV_POTION1 => 0,
+        TV_FLASK => 40,
+        TV_POTION2 => 1,
+        TV_FOOD => match sval {
+            91 => 39, 95 => 29, 96 => 37,
+            _ => if sval >= 64 && sval <= 84 { 38 } else { 13 },
+        },
+        TV_GOLD => 15,
+        TV_CHEST => 41,
+        _ => 2,
+    }
+}
+
+/// Populate the extended sheets from the 16 procedural drawings of each kind.
+priv fn copy_art_cell(mut sheet: Vec<u8>, dest: u64, source: u64) {
+    let dst = dest / 4 * 65536 + dest % 4 * 256
+    let src = source / 4 * 65536 + source % 4 * 256
+    for y in 0..64u64 {
+        for x in 0..256u64 {
+            let at = y * 1024 + x
+            sheet[dst + at] = sheet[src + at]
+        }
+    }
+}
+
+pub fn expand_art(mut entities: Vec<u8>, mut terrain: Vec<u8>, mut items: Vec<u8>) {
+    for id in 0..MON_MAX_CREATURES {
+        copy_art_cell(mut entities, 16 + id, art_family(id.to_u16()).to_u64())
+    }
+    for i in 16..32u64 { copy_art_cell(mut terrain, i, if i >= 18 && i <= 24 { 12 } else { 0 }) }
+    let icons: [u64; 26] = [7, 7, 7, 4, 4, 2, 4, 3, 5, 5, 14, 5, 5, 0, 3, 4, 12, 0, 4, 4, 4, 0, 13, 13, 0, 15]
+    for i in 0..26u64 { copy_art_cell(mut items, 16 + i, icons[i]) }
+}

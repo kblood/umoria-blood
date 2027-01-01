@@ -15,7 +15,7 @@
 #define GL_CLAMP_TO_EDGE 0x812F
 #endif
 
-enum { EV_NONE = 0, EV_KEY = 1, EV_MOUSE = 2, EV_RESIZE = 3, EV_CLOSE = 4 };
+enum { EV_NONE = 0, EV_KEY = 1, EV_MOUSE = 2, EV_RESIZE = 3, EV_CLOSE = 4, EV_MOTION = 5 };
 
 static struct {
     Display *dpy;
@@ -71,7 +71,7 @@ static int make_window(Visual *visual, int depth, int w, int h) {
     a.colormap = g.cmap;
     a.background_pixel = 0;
     a.border_pixel = 0;
-    a.event_mask = KeyPressMask | ButtonPressMask | StructureNotifyMask | ExposureMask;
+    a.event_mask = KeyPressMask | ButtonPressMask | PointerMotionMask | StructureNotifyMask | ExposureMask;
     g.win = XCreateWindow(g.dpy, root, 0, 0, (unsigned)w, (unsigned)h, 0, depth, InputOutput,
                           visual, CWColormap | CWBackPixel | CWBorderPixel | CWEventMask, &a);
     XSync(g.dpy, False);
@@ -297,6 +297,7 @@ static int key_code(XKeyEvent *ev) {
     case XK_F4: return 1012;
     case XK_F5: return 1013;
     case XK_F6: return 1014;
+    case XK_F7: return 1015;
     /* Keypad diagonals with Num Lock off. */
     case XK_KP_Home: return '7';
     case XK_KP_Prior: return '9';
@@ -334,6 +335,11 @@ int umoria_win_poll_event(int *out_type, int *out_a, int *out_b, int *out_mods) 
             *out_a = ev.xbutton.x;
             *out_b = ev.xbutton.y;
             *out_mods = (int)ev.xbutton.button;
+            return 1;
+        case MotionNotify:
+            *out_type = EV_MOTION;
+            *out_a = ev.xmotion.x;
+            *out_b = ev.xmotion.y;
             return 1;
         case ConfigureNotify:
             /* A drag queues many of these; only the newest size matters. */

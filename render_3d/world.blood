@@ -73,7 +73,7 @@ priv fn solid_texture(gs: umoria_core.GameState, c: umoria_core.Coord, t: umoria
     if f == umoria_core.TILE_BOUNDARY_WALL {
         // Town shops are built from permanent wall: only the level edge is obsidian.
         let inner = gs.dungeon.level == 0 && gs.dungeon.is_interior(c)
-        return .Some(if inner { T_GRANITE } else { T_OBSIDIAN })
+        return .Some(if inner { if (c.x + c.y) % 3 == 0 { 29 } else { 17 } } else { T_OBSIDIAN })
     }
     if f == umoria_core.TILE_NULL_WALL || f > umoria_core.MAX_CAVE_FLOOR { return .Some(T_GRANITE) }
     let tv = tile_tval(gs, t)

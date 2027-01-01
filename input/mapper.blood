@@ -26,6 +26,7 @@ pub enum KeyCode {
     F4
     F5
     F6
+    F7
     Home
     End
     PageUp
@@ -93,7 +94,89 @@ pub fn control_scheme_name(scheme: umoria_core.ControlScheme) -> str {
 /// The action for a key in the game as it is now: the view and facing decide how the arrow and
 /// WASD keys move.
 pub fn map_key_at(gs: umoria_core.GameState, ev: KeyInput) -> umoria_core.Action {
+    if gs.render_mode == .Board && gs.screen is .Playing {
+        if board_key(gs.controls, gs.board_turn, ev) is .Some(action) { return action }
+    }
     map_key_view(gs.controls, gs.render_mode, gs.player.facing, gs.screen, ev)
+}
+
+// ------------------------------------------------------------------ board view
+
+/// In the board view, movement keys step relative to the screen: the square "up" is always the
+/// one away from the camera, whatever the turn. Q and E turn the camera and + and - zoom it.
+/// None for every other key, which keeps its usual meaning.
+priv fn board_key(scheme: umoria_core.ControlScheme, turn: i32, ev: KeyInput) -> Option<umoria_core.Action> {
+    if ev.ctrl { return .None }
+    match ev.key {
+        .Up | .Down | .Left | .Right => {
+            let screen: i32 = match ev.key {
+                .Up => 0
+                .Right => 2
+                .Down => 4
+                _ => 6
+            }
+            return .Some(board_step(turn, screen, ev.shift))
+        }
+        .Char(raw) => {
+            let (ch, shift) = normalize_char(raw, ev.shift)
+            if !shift && (ch == 'q' || ch == 'e') {
+                return .Some(.TurnBoard(if ch == 'q' { -1 } else { 1 }))
+            }
+            if ch == '+' { return .Some(.ZoomBoard(1)) }
+            if ch == '-' { return .Some(.ZoomBoard(-1)) }
+            match board_screen_char(scheme, ch) {
+                .Some(screen) => return .Some(board_step(turn, screen, shift)),
+                .None => return .None,
+            }
+        }
+        _ => return .None,
+    }
+}
+
+/// The move for a screen direction, walking or running.
+priv fn board_step(turn: i32, screen: i32, run: bool) -> umoria_core.Action {
+    let dir = umoria_core.board_world_dir(turn, screen)
+    if run { .Run(dir) } else { .Move(dir) }
+}
+
+/// The screen direction for a letter or digit that moves, by control scheme.
+priv fn board_screen_char(scheme: umoria_core.ControlScheme, ch: u8) -> Option<i32> {
+    if scheme == .Modern || scheme == .Wasd3D {
+        match ch {
+            'w' => return .Some(0)
+            'd' => return .Some(2)
+            's' => return .Some(4)
+            'a' => return .Some(6)
+            _ => {}
+        }
+    }
+    if scheme == .Modern || scheme == .ArrowsNumpad {
+        match ch {
+            '7' => return .Some(7)
+            '8' => return .Some(0)
+            '9' => return .Some(1)
+            '4' => return .Some(6)
+            '6' => return .Some(2)
+            '1' => return .Some(5)
+            '2' => return .Some(4)
+            '3' => return .Some(3)
+            _ => {}
+        }
+    }
+    if scheme == .ClassicVi {
+        match ch {
+            'y' => return .Some(7)
+            'k' => return .Some(0)
+            'u' => return .Some(1)
+            'h' => return .Some(6)
+            'l' => return .Some(2)
+            'b' => return .Some(5)
+            'j' => return .Some(4)
+            'n' => return .Some(3)
+            _ => {}
+        }
+    }
+    .None
 }
 
 /// `map_key_view` for the top-down view, where keys walk the compass.
@@ -121,6 +204,7 @@ pub fn map_key_view(
         .F3 => return .SetRenderMode(.FirstPerson3D),
         .F4 => return .SetControlScheme(next_control_scheme(scheme)),
         .F5 => return .CycleRenderMode,
+        .F7 => return .SetRenderMode(.Board),
         _ => {}
     }
 

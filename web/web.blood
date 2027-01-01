@@ -12,6 +12,10 @@ struct Session {
     seed: u32
     /// The demo. While it is on, `gs` is the demo game and the player's game is kept in here.
     auto: umoria_core.Autoplay
+    /// The pointer over the board, in canvas pixels, and the canvas size it was measured on.
+    pointer: Option<(i32, i32)>
+    pointer_w: u32
+    pointer_h: u32
 }
 
 priv const DIRTY: u32 = 1
@@ -25,7 +29,7 @@ pub fn web_new(seed: u32, terrain: [u8], entities: [u8], items: [u8]) -> u64 {
     let i = copy_of(items)
     let solid = umoria_3d.Atlas3D { terrain: t.clone(), entities: e.clone(), items: i.clone() }
     let tiles = umoria_2d.atlas_from_raw(move t, move e, move i)
-    let s = Session { gs: fresh(seed), tiles, solid, seed, auto: umoria_core.Autoplay.new() }
+    let s = Session { gs: fresh(seed), tiles, solid, seed, auto: umoria_core.Autoplay.new(), pointer: .None, pointer_w: 0, pointer_h: 0 }
     match std.hot.try_box_new(move s) {
         .Ok(h) => h
         .Err(_) => 0
@@ -70,6 +74,7 @@ priv fn key_of(code: u32) -> Option<umoria_input.KeyCode> {
         else if code == 267 { .F4 }
         else if code == 268 { .F5 }
         else if code == 269 { .F6 }
+        else if code == 270 { .F7 }
         else if code == ' ' { .Space }
         else if code > ' ' && code < 127 { .Char(code.to_u8()) }
         else { return .None }
@@ -154,11 +159,25 @@ priv fn apply(mut s: Session, action: umoria_core.Action) -> u32 {
     if changed { DIRTY } else { 0 }
 }
 
-/// A click at a frame pixel. Only the tile view has a grid to click on.
+/// A click at a frame pixel. The tile view and the board have a grid to click on, and the wheel
+/// (buttons 4 and 5) zooms the board.
 @export("umoria_click")
 pub fn web_click(h: u64, w: u32, height: u32, px: i32, py: i32, button: u32) -> u32 {
     std.hot.try_with_box_mut(h, |mut s: Session| {
         if interrupt(mut s) { return DIRTY }
+        if s.gs.render_mode == .Board && (button == 4 || button == 5) {
+            return apply(mut s, .ZoomBoard(if button == 4 { 1 } else { -1 }))
+        }
+        if s.gs.render_mode == .Board {
+            if button == 0 || button > 3 { return 0 }
+            return match umoria_board.board_click_offset(s.gs, w, height, px, py) {
+                .Some(at) => {
+                    let which: u8 = if button == 1 { 0 } else if button == 3 { 2 } else { 1 }
+                    apply(mut s, umoria_input.map_mouse(s.gs.screen, umoria_input.MouseInput.new(at.x, at.y, which)))
+                }
+                .None => 0
+            }
+        }
         if s.gs.render_mode != .Tiles2D || button == 0 || button > 3 { return 0 }
         match umoria_2d.tile_offset_at(w, height, px, py) {
             .Some(at) => {
@@ -171,6 +190,28 @@ pub fn web_click(h: u64, w: u32, height: u32, px: i32, py: i32, button: u32) -> 
     }) ?? 0
 }
 
+/// The pointer over the canvas, in canvas pixels of a `w` by `height` canvas; a negative `px`
+/// means the pointer has left. Bit 0: the square under it changed, so draw again.
+@export("umoria_hover")
+pub fn web_hover(h: u64, w: u32, height: u32, px: i32, py: i32) -> u32 {
+    std.hot.try_with_box_mut(h, |mut s: Session| {
+        let before = hovered(s)
+        s.pointer = if px < 0 { .None } else { .Some((px, py)) }
+        s.pointer_w = w
+        s.pointer_h = height
+        if hovered(s) != before { DIRTY } else { 0 }
+    }) ?? 0
+}
+
+/// The square under the stored pointer, in the board view only.
+priv fn hovered(s: Session) -> Option<umoria_core.Coord> {
+    if s.gs.render_mode != .Board { return .None }
+    match s.pointer {
+        .Some((px, py)) => umoria_board.board_tile_at(s.gs, s.pointer_w, s.pointer_h, px, py)
+        .None => .None
+    }
+}
+
 /// Draws the current view as RGBA into `out`, which must hold `w * height * 4` bytes.
 @export("umoria_frame")
 pub fn web_frame(h: u64, w: u32, height: u32, mut out: [u8]) -> bool {
@@ -179,6 +220,11 @@ pub fn web_frame(h: u64, w: u32, height: u32, mut out: [u8]) -> bool {
             .Ascii => umoria_ascii.render_ascii_to_rgba(umoria_ascii.render_ascii_frame(s.gs, 80, 24, true), w, height)
             .Tiles2D => umoria_2d.render_2d_frame(s.gs, s.tiles, w, height)
             .FirstPerson3D => umoria_3d.render_3d_frame(s.gs, s.solid, w, height)
+            .Board => {
+                // The pointer is measured on the canvas it was sent for; a new size clears it.
+                let hover: Option<umoria_core.Coord> = if s.pointer_w == w && s.pointer_h == height { hovered(s) } else { .None }
+                umoria_board.render_board_frame(s.gs, s.tiles, w, height, hover)
+            }
         }
         if s.auto.is_on() { umoria_ascii.stamp_banner(mut rgba, w, height, "DEMO") }
         rgba
@@ -307,6 +353,7 @@ pub fn web_state(h: u64, mut out: [u8]) -> u64 {
             .Ascii => "ascii"
             .Tiles2D => "2d"
             .FirstPerson3D => "3d"
+            .Board => "board"
         }
         "screen\t${umoria_core.screen_name(s.gs.screen)}\nmode\t$mode\ncontrols\t${umoria_input.control_scheme_name(s.gs.controls)}\n"
     }) ?? ""
@@ -314,7 +361,8 @@ pub fn web_state(h: u64, mut out: [u8]) -> u64 {
 }
 
 /// Turns the player: `steps` quarter turns right if positive, left if negative, at most eight
-/// in one call. Only on the playing screen. Same bits as `umoria_key`.
+/// in one call. On the board it turns the camera instead. Only on the playing screen. Same bits
+/// as `umoria_key`.
 @export("umoria_turn")
 pub fn web_turn(h: u64, steps: i32) -> u32 {
     std.hot.try_with_box_mut(h, |mut s: Session| {
@@ -322,7 +370,9 @@ pub fn web_turn(h: u64, steps: i32) -> u32 {
         if !(s.gs.screen is .Playing) { return 0 }
         let count: i32 = if steps < 0 { 0 - steps } else { steps }
         if count > 8 { count = 8 }
-        let action = if steps < 0 { umoria_core.Action.TurnLeft } else { umoria_core.Action.TurnRight }
+        let action = if s.gs.render_mode == .Board {
+            if steps < 0 { umoria_core.Action.TurnBoard(-1) } else { umoria_core.Action.TurnBoard(1) }
+        } else if steps < 0 { umoria_core.Action.TurnLeft } else { umoria_core.Action.TurnRight }
         let bits: u32 = 0
         for _ in 0..count.to_u64() { bits |= apply(mut s, action) }
         bits

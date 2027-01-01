@@ -147,7 +147,7 @@ priv fn wooden_door(mut g: Grid) {
 }
 
 priv fn fallback_terrain() -> Vec<u8> {
-    let out: Vec<u8> = Vec.filled(ATLAS_BYTES, 0)
+    let out: Vec<u8> = Vec.filled(umoria_core.TERRAIN_BYTES, 0)
     masonry(mut out, 0, 32, 16, 0x77726A, 0x2C2A28)
     masonry(mut out, 1, 32, 16, 0x6E7076, 0x2C2C30)
     veins(mut out, 1, 0xF4FAFF, 0xA8C4DC)
@@ -243,7 +243,7 @@ priv fn robed(mut g: Grid, robe: u32, trim: u32, face: u32, eyes: u32) {
 }
 
 priv fn fallback_entities() -> Vec<u8> {
-    let out: Vec<u8> = Vec.filled(ATLAS_BYTES, 0)
+    let out: Vec<u8> = Vec.filled(umoria_core.ENTITY_BYTES, 0)
 
     let hero = Grid.new()
     figure(mut hero, 0xC8D0DC, 0x2C58B8, 0x9AA4B4)
@@ -411,7 +411,7 @@ priv fn potion(mut g: Grid, liquid: u32, shine: u32) {
 }
 
 priv fn fallback_items() -> Vec<u8> {
-    let out: Vec<u8> = Vec.filled(ATLAS_BYTES, 0)
+    let out: Vec<u8> = Vec.filled(umoria_core.ITEM_BYTES, 0)
 
     let red = Grid.new()
     potion(mut red, 0xD02020, 0xFFA0A0)

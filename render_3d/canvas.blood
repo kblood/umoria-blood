@@ -96,7 +96,7 @@ priv enum Turn { Keep, MirrorX, MirrorY }
 /// Copies one atlas cell, scaled to `size` pixels, with alpha and a brightness of `k`/256.
 priv fn blit_cell(mut cv: Canvas, atlas: [u8], cell: u8, x: i32, y: i32, size: i32, turn: Turn, k: u32) {
     if size <= 0 { return }
-    let base = cell_base(cell)
+    let base = cell_base(cell.to_u16())
     let x0 = std.num.max(x, 0)
     let x1 = std.num.min(x + size, cv.w)
     for yy in std.num.max(y, 0)..std.num.min(y + size, cv.h) {

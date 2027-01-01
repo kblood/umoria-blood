@@ -270,7 +270,7 @@ priv fn scene_props(gs: umoria_core.GameState) -> Vec<str> {
         if !m.alive || !m.lit || !near_player(gs, m.pos.x, m.pos.y) { continue }
         let kind = umoria_core.get_creature(m.creature_id)
         let cell = creature_cell(kind)
-        let (shape, tint, glow) = creature_look(cell)
+        let (shape, tint, glow) = creature_look(umoria_core.art_family(kind.id))
         out.push(prop_line(kind.name, shape, m.pos.x, m.pos.y, entity_height(cell), tint, glow))
     }
     let r = reach(gs, SCENE_RADIUS)

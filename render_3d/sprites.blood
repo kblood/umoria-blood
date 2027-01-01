@@ -13,7 +13,7 @@ priv enum Cutout { Alpha, Stairs, Rubble, Doorway }
 @derive(Copy)
 priv struct Sprite {
     sheet: Sheet
-    cell: u8
+    cell: u16
     cut: Cutout
     x: f32
     y: f32
@@ -50,7 +50,7 @@ priv fn collect_sprites(gs: umoria_core.GameState, w: World, e: Eye) -> Vec<Spri
         add_sprite(mut out, Sprite {
             sheet: .Entities, cell, cut: .Alpha
             x: m.pos.x.to_f32() + 0.5, y: m.pos.y.to_f32() + 0.5
-            size: entity_height(cell), glow: if cell == E_BALROG { 200 } else { 44 }
+            size: entity_height(cell), glow: if m.creature_id == umoria_core.BALROG_CREATURE_ID { 200 } else { 44 }
             d2: 0.0, spans_x: false
         }, e)
     }
@@ -72,21 +72,21 @@ priv fn tile_sprite(item: umoria_core.Item, w: World, x: i32, y: i32) -> Option<
         sheet: .Terrain, cell: 0, cut: .Stairs, x: x.to_f32() + 0.5, y: y.to_f32() + 0.5
         size: 0.96, glow: 24, d2: 0.0, spans_x: false
     }
-    if tv == umoria_core.TV_UP_STAIR { return .Some(Sprite { cell: T_UP_STAIRS, ..s }) }
-    if tv == umoria_core.TV_DOWN_STAIR { return .Some(Sprite { cell: T_DOWN_STAIRS, ..s }) }
-    if tv == umoria_core.TV_RUBBLE { return .Some(Sprite { cell: T_RUBBLE, cut: .Rubble, size: 0.8, ..s }) }
+    if tv == umoria_core.TV_UP_STAIR { return .Some(Sprite { cell: T_UP_STAIRS.to_u16(), ..s }) }
+    if tv == umoria_core.TV_DOWN_STAIR { return .Some(Sprite { cell: T_DOWN_STAIRS.to_u16(), ..s }) }
+    if tv == umoria_core.TV_RUBBLE { return .Some(Sprite { cell: T_RUBBLE.to_u16(), cut: .Rubble, size: 0.8, ..s }) }
     if tv == umoria_core.TV_OPEN_DOOR {
         let spans_x = solid_at(w, x - 1, y) != 0 && solid_at(w, x + 1, y) != 0
-        return .Some(Sprite { cell: T_OPEN_DOOR, cut: .Doorway, size: 1.0, spans_x, ..s })
+        return .Some(Sprite { cell: T_OPEN_DOOR.to_u16(), cut: .Doorway, size: 1.0, spans_x, ..s })
     }
     // Known traps are painted on the floor. Unknown ones and secret doors stay hidden.
     if tv == umoria_core.TV_NOTHING || tv > umoria_core.TV_MAX_PICK_UP { return .None }
     if tv == umoria_core.TV_CHEST {
-        return .Some(Sprite { sheet: .Entities, cell: E_CHEST, cut: .Alpha, size: 0.5, ..s })
+        return .Some(Sprite { sheet: .Entities, cell: E_CHEST.to_u16(), cut: .Alpha, size: 0.5, ..s })
     }
     let magic = tv == umoria_core.TV_AMULET || tv == umoria_core.TV_WAND || tv == umoria_core.TV_STAFF
     .Some(Sprite {
-        sheet: .Items, cell: item_cell(tv, item.sval), cut: .Alpha
+        sheet: .Items, cell: item_cell(tv, item.sval).to_u16(), cut: .Alpha
         size: 0.42, glow: if magic || tv == umoria_core.TV_GOLD { 110 } else { 56 }, ..s
     })
 }
@@ -131,7 +131,7 @@ priv fn draw_sprites(mut cv: Canvas, gs: umoria_core.GameState, atlas: Atlas3D, 
 
 /// The first empty row below a picture. The picture stands on the floor there, and whatever
 /// lies lower belongs to the cell beneath it in the atlas.
-priv fn foot_row(sheet: [u8], cell: u8) -> u64 {
+priv fn foot_row(sheet: [u8], cell: u16) -> u64 {
     let base = cell_base(cell)
     for v in 40..CELL {
         let solid = false

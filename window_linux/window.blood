@@ -24,6 +24,7 @@ pub const KEY_F3: u32 = 1011
 pub const KEY_F4: u32 = 1012
 pub const KEY_F5: u32 = 1013
 pub const KEY_F6: u32 = 1014
+pub const KEY_F7: u32 = 1015
 
 /// Largest accepted window or image side.
 pub const MAX_SIDE: u32 = 16384
@@ -34,6 +35,8 @@ pub enum WinEvent {
     Key { code: u32, shift: bool, ctrl: bool }
     /// Window pixels, not framebuffer pixels. Buttons 4 and 5 are the scroll wheel.
     Mouse { x: i32, y: i32, button: u32 }
+    /// The pointer moved, with no button change. Window pixels.
+    Motion { x: i32, y: i32 }
     Resize { w: u32, h: u32 }
     Close
 }
@@ -75,6 +78,7 @@ pub fn HostWindow.poll_event(win: HostWindow) -> Option<WinEvent> needs { X11Hos
         2 => .Some(.Mouse { x: a, y: b, button: mods.to_u32() }),
         3 => .Some(.Resize { w: a.to_u32(), h: b.to_u32() }),
         4 => .Some(.Close),
+        5 => .Some(.Motion { x: a, y: b }),
         _ => .None,
     }
 }

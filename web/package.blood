@@ -10,5 +10,6 @@ Package {
         Dep { name: "umoria_ascii" }
         Dep { name: "umoria_2d" }
         Dep { name: "umoria_3d" }
+        Dep { name: "umoria_board" }
     ]
 }

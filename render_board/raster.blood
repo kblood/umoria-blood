@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A small z-buffered triangle rasteriser: flat colours and atlas pictures, with perspective-
+// correct texture coordinates, optional board grid lines and a blended overlay for the hover.
+
+namespace umoria_board
+
+/// Points closer to the eye than this (in cells) are clipped away.
+const NEAR: f32 = 0.3
+/// Board grid lines: the band at a square's edge (in texture units) and how dark it gets.
+const GRID_EDGE: f32 = 0.035
+const GRID_DARK: u32 = 150
+
+/// Where to draw: the canvas, its depth buffer (`1 / depth`, larger is nearer) and the camera.
+priv struct Pen {
+    canvas: umoria_2d.Canvas
+    depth: Vec<f32>
+    cam: BoardCamera
+    clip: umoria_2d.Rect
+}
+
+/// How a surface is painted. A flat paint uses `color`; a picture reads the atlas cell `cell`
+/// and its texels with alpha below 128 are not drawn when `cut` is set.
+@derive(Copy)
+priv struct Paint {
+    flat: bool
+    color: u32
+    cell: u16
+    /// Brightness, 0..=256; 256 leaves colours as they are.
+    light: u32
+    /// Fraction of colour removed, 0..=256.
+    grey: u32
+    cut: bool
+    grid: bool
+    /// Blend over what is drawn, 0..=256. Zero draws opaquely and writes the depth buffer.
+    over: u32
+}
+
+priv fn flat(color: u32, light: u32) -> Paint {
+    Paint { flat: true, color, cell: 0, light, grey: 0, cut: false, grid: false, over: 0 }
+}
+
+priv fn picture(cell: u16, light: u32) -> Paint {
+    Paint { flat: false, color: 0, cell, light, grey: 0, cut: false, grid: false, over: 0 }
+}
+
+/// A corner of a triangle after the projection's first step, with its depth and texture
+/// coordinates.
+@derive(Copy)
+priv struct Vertex { sx: f32, sy: f32, iz: f32, uw: f32, vw: f32 }
+
+/// The texel at (u, v) of the atlas cell, as 0xAARRGGBB. `sheet` is a 256px-wide RGBA atlas.
+priv fn texel(sheet: [u8], cell: u16, u: f32, v: f32) -> u32 {
+    let c = cell.to_u64()
+    let tx = std.num.clamp<f32>(u * 64.0, 0.0, 63.0).to_u64()
+    let ty = std.num.clamp<f32>(v * 64.0, 0.0, 63.0).to_u64()
+    let i = (c / 4) * 65536 + (c % 4) * 256 + ty * 1024 + tx * 4
+    (sheet[i + 3].to_u32() << 24) | (sheet[i].to_u32() << 16) | (sheet[i + 1].to_u32() << 8) | sheet[i + 2].to_u32()
+}
+
+priv fn vertex(cam: BoardCamera, p: ViewPoint) -> Vertex {
+    let iz = 1.0 / p.zc
+    Vertex {
+        sx: cam.cx + cam.focal * p.xc * iz
+        sy: cam.cy - cam.focal * p.yc * iz
+        iz
+        uw: p.u * iz
+        vw: p.v * iz
+    }
+}
+
+/// The point where the segment from `p` (in front) to `q` (behind) crosses the near plane.
+priv fn cut_at_near(p: ViewPoint, q: ViewPoint) -> ViewPoint {
+    let t = (NEAR - p.zc) / (q.zc - p.zc)
+    ViewPoint {
+        xc: p.xc + (q.xc - p.xc) * t
+        yc: p.yc + (q.yc - p.yc) * t
+        zc: NEAR
+        u: p.u + (q.u - p.u) * t
+        v: p.v + (q.v - p.v) * t
+    }
+}
+
+/// Draws a triangle, clipped to the near plane first.
+priv fn tri(mut pen: Pen, sheet: [u8], paint: Paint, a: ViewPoint, b: ViewPoint, c: ViewPoint) {
+    let in_a = a.zc >= NEAR
+    let in_b = b.zc >= NEAR
+    let in_c = c.zc >= NEAR
+    if in_a && in_b && in_c {
+        fill(mut pen, sheet, paint, vertex(pen.cam, a), vertex(pen.cam, b), vertex(pen.cam, c))
+        return
+    }
+    if !in_a && !in_b && !in_c { return }
+    let pts = [a, b, c]
+    let poly: Vec<ViewPoint> = []
+    for i in 0..3u64 {
+        let p = pts[i]
+        let q = pts[(i + 1) % 3]
+        let pin = p.zc >= NEAR
+        if pin { poly.push(p) }
+        if pin != (q.zc >= NEAR) { poly.push(cut_at_near(p, q)) }
+    }
+    if poly.len() < 3 { return }
+    for k in 1..poly.len() - 1 {
+        fill(mut pen, sheet, paint, vertex(pen.cam, poly[0]), vertex(pen.cam, poly[k]), vertex(pen.cam, poly[k + 1]))
+    }
+}
+
+/// Two triangles for the quad a, b, c, d (in order around its edge).
+priv fn quad(mut pen: Pen, sheet: [u8], paint: Paint, a: ViewPoint, b: ViewPoint, c: ViewPoint, d: ViewPoint) {
+    tri(mut pen, sheet, paint, a, b, c)
+    tri(mut pen, sheet, paint, a, c, d)
+}
+
+/// Fills one screen triangle inside the clip rectangle.
+priv fn fill(mut pen: Pen, sheet: [u8], paint: Paint, a: Vertex, b: Vertex, c: Vertex) {
+    let area = (b.sx - a.sx) * (c.sy - a.sy) - (c.sx - a.sx) * (b.sy - a.sy)
+    if std.f32.abs(area) < 0.000001 { return }
+    let lo_x = std.num.max(pen.clip.x, std.f32.floor(std.f32.min(a.sx, std.f32.min(b.sx, c.sx))).to_i32())
+    let hi_x = std.num.min(pen.clip.x + pen.clip.w, std.f32.ceil(std.f32.max(a.sx, std.f32.max(b.sx, c.sx))).to_i32() + 1)
+    let lo_y = std.num.max(pen.clip.y, std.f32.floor(std.f32.min(a.sy, std.f32.min(b.sy, c.sy))).to_i32())
+    let hi_y = std.num.min(pen.clip.y + pen.clip.h, std.f32.ceil(std.f32.max(a.sy, std.f32.max(b.sy, c.sy))).to_i32() + 1)
+    if lo_x >= hi_x || lo_y >= hi_y { return }
+    let width = pen.canvas.w.to_u64()
+    for y in lo_y..hi_y {
+        let py = y.to_f32() + 0.5
+        for x in lo_x..hi_x {
+            let px = x.to_f32() + 0.5
+            let w0 = ((b.sx - px) * (c.sy - py) - (c.sx - px) * (b.sy - py)) / area
+            let w1 = ((c.sx - px) * (a.sy - py) - (a.sx - px) * (c.sy - py)) / area
+            let w2 = 1.0 - w0 - w1
+            if w0 < -0.0001 || w1 < -0.0001 || w2 < -0.0001 { continue }
+            let iz = w0 * a.iz + w1 * b.iz + w2 * c.iz
+            let at = y.to_u64() * width + x.to_u64()
+            if paint.over == 0 {
+                if iz <= pen.depth[at] { continue }
+            } else if iz < pen.depth[at] * 0.999 {
+                // An overlay is drawn where its surface is the nearest one.
+                continue
+            }
+            let t: u32 = 0xFF000000 | paint.color
+            // A grid line darkens the band at a square's edge.
+            let k = paint.light
+            if !paint.flat {
+                let u = (w0 * a.uw + w1 * b.uw + w2 * c.uw) / iz
+                let v = (w0 * a.vw + w1 * b.vw + w2 * c.vw) / iz
+                t = texel(sheet, paint.cell, u, v)
+                if paint.grid && std.f32.min(std.f32.min(u, 1.0 - u), std.f32.min(v, 1.0 - v)) < GRID_EDGE {
+                    k = k * GRID_DARK >> 8
+                }
+            }
+            if paint.cut && (t >> 24) < 128 { continue }
+            let r = (t >> 16) & 255
+            let g = (t >> 8) & 255
+            let b = t & 255
+            let r2 = r * k >> 8
+            let g2 = g * k >> 8
+            let b2 = b * k >> 8
+            if paint.grey > 0 {
+                let luma = (r2 * 77 + g2 * 150 + b2 * 29) >> 8
+                let keep = 256 - paint.grey
+                r2 = (r2 * keep + luma * paint.grey) >> 8
+                g2 = (g2 * keep + luma * paint.grey) >> 8
+                b2 = (b2 * keep + luma * paint.grey) >> 8
+            }
+            let o = at * 4
+            if paint.over == 0 {
+                pen.canvas.px[o] = r2.to_u8()
+                pen.canvas.px[o + 1] = g2.to_u8()
+                pen.canvas.px[o + 2] = b2.to_u8()
+                pen.canvas.px[o + 3] = 255
+                pen.depth[at] = iz
+            } else {
+                let keep = 256 - paint.over
+                pen.canvas.px[o] = ((pen.canvas.px[o].to_u32() * keep + r2 * paint.over) >> 8).to_u8()
+                pen.canvas.px[o + 1] = ((pen.canvas.px[o + 1].to_u32() * keep + g2 * paint.over) >> 8).to_u8()
+                pen.canvas.px[o + 2] = ((pen.canvas.px[o + 2].to_u32() * keep + b2 * paint.over) >> 8).to_u8()
+            }
+        }
+    }
+}

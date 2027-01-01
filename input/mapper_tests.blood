@@ -547,3 +547,68 @@ test "map_key_at reads the view and facing from the game" {
     assert map_key_at(gs, ch('w')) == umoria_core.Action.StepForward
     assert map_key_at(gs, shifted_ch('w')) == umoria_core.Action.Run(.E)
 }
+
+// ------------------------------------------------------------------ board view
+
+priv fn board_game(turn: i32) -> umoria_core.GameState {
+    let gs = umoria_core.new_game(42, 0, 0, "Tester", .ClassicMoria, .Board, .Modern)
+    gs.screen = .Playing
+    gs.board_turn = turn
+    gs
+}
+
+test "board movement keys are relative to the screen at every turn" {
+    for turn in 0i32..4i32 {
+        let gs = board_game(turn)
+        let k = turn * 2
+        let up = umoria_core.dir_of_compass(k)
+        assert map_key_at(gs, KeyInput.new(.Up)) == .Move(up)
+        assert map_key_at(gs, KeyInput.new(.Right)) == .Move(umoria_core.dir_of_compass(k + 2))
+        assert map_key_at(gs, KeyInput.new(.Down)) == .Move(umoria_core.dir_of_compass(k + 4))
+        assert map_key_at(gs, KeyInput.new(.Left)) == .Move(umoria_core.dir_of_compass(k + 6))
+        assert map_key_at(gs, ch('w')) == .Move(up)
+        assert map_key_at(gs, ch('d')) == .Move(umoria_core.dir_of_compass(k + 2))
+        assert map_key_at(gs, ch('s')) == .Move(umoria_core.dir_of_compass(k + 4))
+        assert map_key_at(gs, ch('a')) == .Move(umoria_core.dir_of_compass(k + 6))
+        assert map_key_at(gs, ch('9')) == .Move(umoria_core.dir_of_compass(k + 1))
+        assert map_key_at(gs, ch('1')) == .Move(umoria_core.dir_of_compass(k + 5))
+        assert map_key_at(gs, shifted_ch('w')) == .Run(up)
+        assert map_key_at(gs, KeyInput.shifted(.Up)) == .Run(up)
+        // "Up" really is away from the camera: a step that way goes along the camera's forward.
+        let f = umoria_core.board_forward(turn)
+        let d = umoria_core.dir_delta(up)
+        assert f.x * d.x + f.y * d.y > 0
+    }
+}
+
+test "board movement keys work in every scheme that uses them" {
+    for scheme in [umoria_core.ControlScheme.ClassicVi, umoria_core.ControlScheme.ArrowsNumpad, umoria_core.ControlScheme.Wasd3D] {
+        let gs = board_game(1)
+        gs.controls = scheme
+        assert map_key_at(gs, KeyInput.new(.Up)) == .Move(umoria_core.dir_of_compass(2))
+    }
+    let vi = board_game(0)
+    vi.controls = umoria_core.ControlScheme.ClassicVi
+    assert map_key_at(vi, ch('k')) == .Move(.N)
+    assert map_key_at(vi, ch('l')) == .Move(.E)
+}
+
+test "Q and E turn the board camera, + and - zoom it, and F7 selects it" {
+    let gs = board_game(0)
+    assert map_key_at(gs, ch('e')) == .TurnBoard(1)
+    assert map_key_at(gs, ch('q')) == .TurnBoard(-1)
+    assert map_key_at(gs, ch('+')) == .ZoomBoard(1)
+    assert map_key_at(gs, ch('-')) == .ZoomBoard(-1)
+    assert map_key_at(gs, KeyInput.new(.F7)) == .SetRenderMode(.Board)
+    assert map_key_at(gs, KeyInput.new(.Space)) == .Context
+}
+
+test "outside the board view the arrows and Q and E keep their usual meaning" {
+    let gs = umoria_core.new_game(42, 0, 0, "Tester", .ClassicMoria, .Tiles2D, .ArrowsNumpad)
+    gs.screen = .Playing
+    assert map_key_at(gs, KeyInput.new(.Up)) == .Move(.N)
+    assert map_key_at(gs, KeyInput.new(.F7)) == .SetRenderMode(.Board)
+    gs.render_mode = .FirstPerson3D
+    gs.controls = umoria_core.ControlScheme.Modern
+    assert map_key_at(gs, ch('e')) == .TurnRight
+}

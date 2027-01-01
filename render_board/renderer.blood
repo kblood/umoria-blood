@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The board view as an RGBA8 frame: the board with its camera, the message line on top, the
+// sidebar on the left and the key hints below. It only reads the game state; the camera turn and
+// zoom live in the state too, so saves keep them.
+
+namespace umoria_board
+
+const GOLD: umoria_2d.Rgb = umoria_2d.Rgb { r: 240, g: 200, b: 88 }
+const BONE: umoria_2d.Rgb = umoria_2d.Rgb { r: 232, g: 222, b: 198 }
+const DIM: umoria_2d.Rgb = umoria_2d.Rgb { r: 160, g: 150, b: 132 }
+const BRONZE: umoria_2d.Rgb = umoria_2d.Rgb { r: 168, g: 124, b: 60 }
+const PANEL: umoria_2d.Rgb = umoria_2d.Rgb { r: 14, g: 12, b: 16 }
+const HP_RED: umoria_2d.Rgb = umoria_2d.Rgb { r: 220, g: 70, b: 60 }
+const MP_BLUE: umoria_2d.Rgb = umoria_2d.Rgb { r: 90, g: 140, b: 240 }
+
+/// The side panel is left out of frames narrower than this.
+const SIDE_MIN_W: i32 = 480
+const SIDE_W: i32 = 220
+const TOP_H: i32 = 34
+const BOTTOM_H: i32 = 40
+
+/// Where the parts of a board frame go. `view` is the board itself.
+@derive(Copy)
+struct BoardLayout { side: umoria_2d.Rect, messages: umoria_2d.Rect, view: umoria_2d.Rect, keys: umoria_2d.Rect }
+
+priv fn board_layout(w: i32, h: i32) -> BoardLayout {
+    let side_w = if w >= SIDE_MIN_W { SIDE_W } else { 0 }
+    let top = std.num.min(TOP_H, h)
+    let bottom = std.num.min(BOTTOM_H, h - top)
+    BoardLayout {
+        side: umoria_2d.Rect { x: 0, y: 0, w: side_w, h }
+        messages: umoria_2d.Rect { x: side_w, y: 0, w: w - side_w, h: top }
+        view: umoria_2d.Rect { x: side_w, y: top, w: w - side_w, h: h - top - bottom }
+        keys: umoria_2d.Rect { x: side_w, y: h - bottom, w: w - side_w, h: bottom }
+    }
+}
+
+/// Draws the game as a board frame of exactly `out_w * out_h * 4` bytes, row-major from the top
+/// left, always opaque. `hover` is the square under the pointer, if any. Menus, the title and
+/// the other screens are drawn by the 2D view, which has the panels for them.
+pub fn render_board_frame(gs: umoria_core.GameState, atlas: umoria_2d.TileAtlas, out_w: u32, out_h: u32,
+                          hover: Option<umoria_core.Coord>) -> Vec<u8> {
+    if out_w == 0 || out_h == 0 { return [] }
+    if !(gs.screen is .Playing) || !board_art_ok(atlas) {
+        return umoria_2d.render_2d_frame(gs, atlas, out_w, out_h)
+    }
+    let w = out_w.to_i32()
+    let h = out_h.to_i32()
+    let l = board_layout(w, h)
+    let cam = board_camera(gs.board_turn, gs.board_zoom, gs.player.pos, l.view)
+    let canvas = umoria_2d.Canvas.new(w, h)
+    canvas.fill(umoria_2d.Rect { x: 0, y: 0, w, h }, rgb_of(TABLE), 256)
+    let depth: Vec<f32> = Vec.filled(out_w.to_u64() * out_h.to_u64(), 0.0)
+    let pen = Pen { canvas, depth, cam, clip: l.view }
+    draw_board(mut pen, atlas, gs, board_range(gs.board_zoom), hover)
+    let Pen { canvas, .. } = move pen
+    let c = canvas
+    draw_messages(mut c, gs, l.messages)
+    if l.side.w > 0 { draw_side(mut c, gs, l.side, hover) }
+    draw_keys(mut c, l.keys)
+    c.px
+}
+
+/// The board needs the three atlases at their full size; anything else is drawn in 2D.
+pub fn board_art_ok(atlas: umoria_2d.TileAtlas) -> bool {
+    atlas.loaded && atlas.terrain.len() == umoria_2d.ATLAS_BYTES
+        && atlas.entities.len() == umoria_2d.ENTITY_BYTES && atlas.items.len() == umoria_2d.ITEM_BYTES
+}
+
+/// The window pixel at the centre of square `at`, in a frame of `out_w` by `out_h` pixels. The
+/// square may lie off the level, and the pixel may lie outside the board.
+pub fn board_pixel_of(gs: umoria_core.GameState, out_w: u32, out_h: u32, at: umoria_core.Coord) -> (f32, f32) {
+    let l = board_layout(out_w.to_i32(), out_h.to_i32())
+    let cam = board_camera(gs.board_turn, gs.board_zoom, gs.player.pos, l.view)
+    cell_pixel(cam, at)
+}
+
+priv fn rgb_of(hex: u32) -> umoria_2d.Rgb {
+    umoria_2d.Rgb { r: (hex >> 16) & 255, g: (hex >> 8) & 255, b: hex & 255 }
+}
+
+/// The square under a window pixel of the board, for hover and clicks. None outside the board or
+/// off the level. `out_w` and `out_h` are the frame size the pixel belongs to.
+pub fn board_tile_at(gs: umoria_core.GameState, out_w: u32, out_h: u32, px: i32, py: i32) -> Option<umoria_core.Coord> {
+    if out_w == 0 || out_h == 0 || !(gs.screen is .Playing) { return .None }
+    let l = board_layout(out_w.to_i32(), out_h.to_i32())
+    let v = l.view
+    if px < v.x || py < v.y || px >= v.x + v.w || py >= v.y + v.h { return .None }
+    let cam = board_camera(gs.board_turn, gs.board_zoom, gs.player.pos, v)
+    match pick_cell(cam, px.to_f32() + 0.5, py.to_f32() + 0.5) {
+        .Some(at) => if gs.dungeon.in_bounds(at) { .Some(at) } else { .None }
+        .None => .None
+    }
+}
+
+/// The square a click or a hover at a frame pixel means, relative to the hero (`y` south, `x`
+/// east), for the same rules as the 2D view. None outside the board.
+pub fn board_click_offset(gs: umoria_core.GameState, out_w: u32, out_h: u32, px: i32, py: i32) -> Option<umoria_core.Coord> {
+    match board_tile_at(gs, out_w, out_h, px, py) {
+        .Some(at) => .Some(umoria_core.Coord { y: at.y - gs.player.pos.y, x: at.x - gs.player.pos.x })
+        .None => .None
+    }
+}
+
+// --------------------------------------------------------------------- bars
+
+/// The two newest messages, the newest at the bottom.
+priv fn draw_messages(mut c: umoria_2d.Canvas, gs: umoria_core.GameState, r: umoria_2d.Rect) {
+    c.fill(r, rgb_of(0x0C0A0E), 200)
+    c.fill(umoria_2d.Rect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, BRONZE, 256)
+    let n = gs.messages.len()
+    if n >= 2 { c.text(r.x + 10, r.y + 6, gs.messages[n - 2], DIM, 1, r.w - 20) }
+    if n >= 1 { c.text(r.x + 10, r.y + 20, gs.messages[n - 1], BONE, 1, r.w - 20) }
+}
+
+priv fn draw_keys(mut c: umoria_2d.Canvas, r: umoria_2d.Rect) {
+    if r.h <= 0 || r.w <= 0 { return }
+    c.fill(r, rgb_of(0x0C0A0E), 255)
+    c.fill(umoria_2d.Rect { x: r.x, y: r.y, w: r.w, h: 1 }, BRONZE, 256)
+    c.text(r.x + 10, r.y + 6, "[F1:ASCII] [F2:2D] [F3:3D] [F7:Board] [Q/E:turn] [+/-:zoom] [Click:step] [Space:act]", GOLD, 1, r.w - 20)
+}
+
+/// The sidebar: the hero, the camera, and what is under the pointer.
+priv fn draw_side(mut c: umoria_2d.Canvas, gs: umoria_core.GameState, r: umoria_2d.Rect, hover: Option<umoria_core.Coord>) {
+    c.fill(r, PANEL, 255)
+    c.fill(umoria_2d.Rect { x: r.w - 1, y: 0, w: 1, h: r.h }, BRONZE, 256)
+    let x = 12
+    let width = r.w - 24
+    c.text(x, 12, gs.player.name, GOLD, 2, width)
+    let race = umoria_ascii.race_name(gs.player.race_id)
+    let class = umoria_ascii.class_name(gs.player.class_id)
+    c.text(x, 40, "$race $class", BONE, 1, width)
+    let depth = if gs.dungeon.level == 0 { "Town" } else { "${gs.dungeon.level * 50} ft" }
+    c.text(x, 56, "Level ${gs.player.level}   $depth", BONE, 1, width)
+    gauge(mut c, umoria_2d.Rect { x, y: 80, w: width, h: 14 }, "HP", "${gs.player.hp}/${gs.player.max_hp}", gs.player.hp, gs.player.max_hp, HP_RED)
+    if gs.player.max_mana > 0 {
+        gauge(mut c, umoria_2d.Rect { x, y: 102, w: width, h: 14 }, "SP", "${gs.player.mana}/${gs.player.max_mana}", gs.player.mana, gs.player.max_mana, MP_BLUE)
+    }
+    c.text(x, 128, "Gold ${gs.player.gold}", GOLD, 1, width)
+    let facing = ["north", "east", "south", "west"]
+    c.text(x, 146, "Camera: ${facing[umoria_core.board_turn_norm(gs.board_turn).to_u64()]}, zoom ${gs.board_zoom + 1}/5", DIM, 1, width)
+    c.fill(umoria_2d.Rect { x, y: 170, w: width, h: 1 }, BRONZE, 256)
+    c.text(x, 180, "Under the pointer", GOLD, 1, width)
+    if hover is .Some(at) {
+        let lines = describe(gs, at)
+        let y = 198
+        for line in lines {
+            c.text(x, y, line.clone(), BONE, 1, width)
+            y += 16
+        }
+    } else {
+        c.text(x, 198, "Point at a square.", DIM, 1, width)
+    }
+}
+
+/// A bar with a label, the value and a fill that shows `value` out of `full`.
+priv fn gauge(mut c: umoria_2d.Canvas, r: umoria_2d.Rect, label: str, text: str, value: i32, full: i32, col: umoria_2d.Rgb) {
+    c.fill(r, rgb_of(0x1E1A22), 255)
+    let filled = if full > 0 { std.num.clamp<i32>(value * r.w / full, 0, r.w) } else { 0 }
+    c.fill(umoria_2d.Rect { x: r.x, y: r.y, w: filled, h: r.h }, col, 255)
+    c.text(r.x + 4, r.y + 3, "$label $text", BONE, 1, r.w - 8)
+}
+
+/// The lines describing a square: what is there, and whether it is seen or remembered.
+priv fn describe(gs: umoria_core.GameState, at: umoria_core.Coord) -> Vec<str> {
+    let out: Vec<str> = []
+    let s = sight_of(gs, at)
+    if s is .Hidden {
+        out.push("Unexplored.")
+        return out
+    }
+    let t = gs.dungeon.get_tile(at)
+    let what = "Open floor"
+    match block_of(gs, at, t) {
+        .Some((_, top)) => {
+            what = if top == T_CLOSED_DOOR { "Closed door" }
+                else if top == T_SHOP_DOOR { "Shop door" }
+                else if top == T_RUBBLE { "Rubble" }
+                else if top == T_OBSIDIAN { "Boundary wall" }
+                else { "Wall" }
+        }
+        .None => {
+            let cell = floor_cell(gs, t)
+            if cell == T_UP_STAIRS { what = "Stairs up" }
+            if cell == T_DOWN_STAIRS { what = "Stairs down" }
+            if cell == T_OPEN_DOOR { what = "Open door" }
+            if cell == T_SPIKE_TRAP || cell == T_RUNE { what = "Known trap" }
+        }
+    }
+    out.push(if s is .Seen { what } else { "$what (remembered)" })
+    if item_piece(gs, t) is .Some((_, _)) {
+        out.push(gs.items[t.treasure_id.to_u64()].name.clone())
+    }
+    for m in gs.monsters {
+        if m.alive && m.lit && m.pos == at {
+            out.push(umoria_core.get_creature(m.creature_id).name.clone())
+        }
+    }
+    if at == gs.player.pos { out.push("You stand here.") }
+    out
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "umoria_board"
+    caps: []
+    deps: [
+        Dep { name: "umoria_core" }
+        Dep { name: "umoria_2d" }
+        Dep { name: "umoria_ascii" }
+    ]
+}

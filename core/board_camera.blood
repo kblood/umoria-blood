@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The board view's rules for turning the camera. The keys and the renderer both use these, so
+// "up" on the screen is the same square in both.
+
+namespace umoria_core
+
+/// Zoom levels of the board view: 0 is the widest, `BOARD_ZOOM_MAX` the closest.
+pub const BOARD_ZOOM_MAX: i32 = 4
+
+/// The compass direction for an index, clockwise from north: 0 N, 1 NE, 2 E ... 7 NW.
+pub fn dir_of_compass(i: i32) -> Dir {
+    match ((i % 8) + 8) % 8 {
+        0 => .N
+        1 => .NE
+        2 => .E
+        3 => .SE
+        4 => .S
+        5 => .SW
+        6 => .W
+        _ => .NW
+    }
+}
+
+/// The world direction that a screen direction points at while the camera has `turn` quarter
+/// turns. `screen` counts clockwise from screen-up: 0 up, 2 right, 4 down, 6 left, and the odd
+/// values are the diagonals.
+pub fn board_world_dir(turn: i32, screen: i32) -> Dir {
+    dir_of_compass(screen + 2 * turn)
+}
+
+/// The unit step, in cells, that points away from the camera (screen-up) for `turn`.
+pub fn board_forward(turn: i32) -> Coord {
+    dir_delta(dir_of_compass(2 * turn))
+}
+
+/// A turn count kept within 0..=3.
+pub fn board_turn_norm(turn: i32) -> i32 {
+    ((turn % 4) + 4) % 4
+}

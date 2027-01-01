@@ -15,7 +15,7 @@ const SAVE_KEY = 'umoria-blood.save';
 const NAMED = {
   Enter: 256, Escape: 257, Backspace: 258, Tab: 259,
   ArrowUp: 260, ArrowDown: 261, ArrowLeft: 262, ArrowRight: 263,
-  F1: 264, F2: 265, F3: 266, F4: 267, F5: 268, F6: 269,
+  F1: 264, F2: 265, F3: 266, F4: 267, F5: 268, F6: 269, F7: 270,
 };
 // The demo plays one action this often, whatever the frame rate.
 const DEMO_MS = 250;
@@ -429,6 +429,28 @@ canvas.addEventListener('click', (event) => {
   }
   click(event, 1);
 });
+// The board view highlights the square under the pointer; the game reads canvas pixels.
+function hoverAt(event) {
+  if (!game || mode !== 'board') return;
+  const box = canvas.getBoundingClientRect();
+  const x = Math.floor((event.clientX - box.left) * canvas.width / box.width);
+  const y = Math.floor((event.clientY - box.top) * canvas.height / box.height);
+  guard(() => {
+    if (wasm.umoria_hover(game, canvas.width, canvas.height, x, y) & 1) redraw();
+  });
+}
+canvas.addEventListener('pointerleave', () => {
+  if (!game || mode !== 'board') return;
+  guard(() => {
+    if (wasm.umoria_hover(game, canvas.width, canvas.height, -1, -1) & 1) redraw();
+  });
+});
+// The wheel zooms the board; elsewhere the page keeps its scrolling.
+canvas.addEventListener('wheel', (event) => {
+  if (!game || mode !== 'board') return;
+  event.preventDefault();
+  click({ clientX: event.clientX, clientY: event.clientY }, event.deltaY < 0 ? 4 : 5);
+}, { passive: false });
 canvas.addEventListener('contextmenu', (event) => {
   event.preventDefault();
   openWheel(event.clientX, event.clientY);
@@ -452,6 +474,7 @@ canvas.addEventListener('pointerdown', (event) => {
   }
 });
 canvas.addEventListener('pointermove', (event) => {
+  hoverAt(event);
   if (!press || event.pointerId !== press.id) return;
   if (press.timer && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 12) {
     clearTimeout(press.timer);
@@ -569,7 +592,7 @@ function pollPad(now) {
     repeat('move', moveKeyNow, now, true, (k) => moveKey(k, down[7]));
     const turn = axis(2) > STICK_DEAD ? 'r' : axis(2) < -STICK_DEAD ? 'l' : down[5] ? 'r' : down[4] ? 'l' : null;
     repeat('turn', turn, now, true, (k) => {
-      if (mode === '3d') turnBy(k === 'r' ? 1 : -1);
+      if (mode === '3d' || mode === 'board') turnBy(k === 'r' ? 1 : -1);
     });
     if (fresh(0)) keyAct(KEY.space);
     if (fresh(3)) keyAct(KEY.inventory);

@@ -309,3 +309,13 @@ test "the OBJ has sound records and indices" {
     assert faces > 36 + 80 + 80
     assert v == faces * 4
 }
+
+test "the last creature and last shop sign do not wrap onto the first page" {
+    let last = creature_cell(umoria_core.get_creature(278))
+    assert last == 294
+    assert cell_base(last) + 63 * ATLAS_STRIDE + 255 < umoria_core.ENTITY_BYTES
+    for level in 0..MIP_LEVELS {
+        assert mip_base(level, 24) > mip_base(level, 15)
+        assert mip_base(level, 24) + (MIP_SIZE[level] - 1) * MIP_STRIDE[level] + MIP_SIZE[level] * 4 <= MIP_BYTES
+    }
+}

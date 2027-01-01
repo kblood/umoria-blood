@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The board camera: a perspective view from above and behind the hero, turned in quarter steps.
+// Drawing and picking both use this file, so a click lands on the square that was drawn.
+
+namespace umoria_board
+
+/// The camera's pitch above the board, in radians (about 50 degrees).
+const PITCH: f32 = 0.8727
+/// Vertical field of view, in radians (about 38 degrees).
+const FOV: f32 = 0.6632
+/// Camera distance from the hero's square, in cells, at each zoom level.
+const DISTANCES: [f32; 5] = [19.0, 15.5, 12.5, 10.0, 8.0]
+
+/// The camera in world space, in cells: x grows east, y grows south and z grows up. `forward`
+/// (v) points from the eye into the board, `right` (r) is screen-right and `up` (u) is
+/// screen-up. Right and up are at right angles, and both are at right angles to forward.
+@derive(Copy)
+pub struct BoardCamera {
+    pub ex: f32
+    pub ey: f32
+    pub ez: f32
+    pub vx: f32
+    pub vy: f32
+    pub vz: f32
+    pub rx: f32
+    pub ry: f32
+    pub ux: f32
+    pub uy: f32
+    pub uz: f32
+    /// Pixels per unit of view-plane distance.
+    pub focal: f32
+    /// The centre of the viewport, in window pixels.
+    pub cx: f32
+    pub cy: f32
+}
+
+/// A point after the camera: `xc` to the right, `yc` up and `zc` ahead, all in cells.
+@derive(Copy)
+pub struct ViewPoint { pub xc: f32, pub yc: f32, pub zc: f32, pub u: f32, pub v: f32 }
+
+/// The zoom level kept in range.
+pub fn board_zoom_norm(zoom: i32) -> i32 {
+    std.num.clamp<i32>(zoom, 0, umoria_core.BOARD_ZOOM_MAX)
+}
+
+/// How far the board is drawn from the hero, in cells (Chebyshev distance). Points beyond it
+/// are not drawn, and the viewport never shows them.
+pub fn board_range(zoom: i32) -> i32 {
+    std.f32.ceil(DISTANCES[board_zoom_norm(zoom).to_u64()]).to_i32() + 9
+}
+
+/// The camera that looks at the centre of cell `target` inside the viewport `vp`.
+pub fn board_camera(turn: i32, zoom: i32, target: umoria_core.Coord, vp: umoria_2d.Rect) -> BoardCamera {
+    let f = umoria_core.board_forward(turn)
+    let fx = f.x.to_f32()
+    let fy = f.y.to_f32()
+    let dist = DISTANCES[board_zoom_norm(zoom).to_u64()]
+    let cp = std.f32.cos(PITCH)
+    let sp = std.f32.sin(PITCH)
+    let tx = target.x.to_f32() + 0.5
+    let ty = target.y.to_f32() + 0.5
+    let vx = fx * cp
+    let vy = fy * cp
+    let vz = 0.0 - sp
+    BoardCamera {
+        ex: tx - vx * dist
+        ey: ty - vy * dist
+        ez: sp * dist
+        vx
+        vy
+        vz
+        rx: 0.0 - fy
+        ry: fx
+        ux: fx * sp
+        uy: fy * sp
+        uz: cp
+        focal: vp.h.to_f32() * 0.5 / (std.f32.sin(FOV * 0.5) / std.f32.cos(FOV * 0.5))
+        cx: vp.x.to_f32() + vp.w.to_f32() * 0.5
+        cy: vp.y.to_f32() + vp.h.to_f32() * 0.5
+    }
+}
+
+/// The view-space point of a world point.
+pub fn view_point(cam: BoardCamera, x: f32, y: f32, z: f32, u: f32, v: f32) -> ViewPoint {
+    let dx = x - cam.ex
+    let dy = y - cam.ey
+    let dz = z - cam.ez
+    ViewPoint {
+        xc: dx * cam.rx + dy * cam.ry
+        yc: dx * cam.ux + dy * cam.uy + dz * cam.uz
+        zc: dx * cam.vx + dy * cam.vy + dz * cam.vz
+        u
+        v
+    }
+}
+
+/// The window pixel of a world point, and its depth in front of the eye (`zc`). A point behind
+/// the eye has a depth of zero or less, and its pixel is meaningless.
+pub fn project(cam: BoardCamera, x: f32, y: f32, z: f32) -> (f32, f32, f32) {
+    let p = view_point(cam, x, y, z, 0.0, 0.0)
+    (cam.cx + cam.focal * p.xc / p.zc, cam.cy - cam.focal * p.yc / p.zc, p.zc)
+}
+
+/// The window pixel of a cell's centre on the board.
+pub fn cell_pixel(cam: BoardCamera, at: umoria_core.Coord) -> (f32, f32) {
+    let (sx, sy, _) = project(cam, at.x.to_f32() + 0.5, at.y.to_f32() + 0.5, 0.0)
+    (sx, sy)
+}
+
+/// The board square under a window pixel, where the ray through the pixel meets the board
+/// (z = 0). None above the horizon. The square can lie off the level: check it.
+pub fn pick_cell(cam: BoardCamera, px: f32, py: f32) -> Option<umoria_core.Coord> {
+    let nx = (px - cam.cx) / cam.focal
+    let ny = (cam.cy - py) / cam.focal
+    let dx = cam.vx + nx * cam.rx + ny * cam.ux
+    let dy = cam.vy + nx * cam.ry + ny * cam.uy
+    let dz = cam.vz + ny * cam.uz
+    if dz >= 0.0 - 0.000001 { return .None }
+    let t = (0.0 - cam.ez) / dz
+    let hx = cam.ex + t * dx
+    let hy = cam.ey + t * dy
+    .Some(umoria_core.Coord { y: std.f32.floor(hy).to_i32(), x: std.f32.floor(hx).to_i32() })
+}

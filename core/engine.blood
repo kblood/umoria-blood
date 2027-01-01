@@ -325,8 +325,17 @@ priv fn eg_handle(mut gs: GameState, action: Action) -> EgResult {
             gs.render_mode = match gs.render_mode {
                 .Ascii => .Tiles2D
                 .Tiles2D => .FirstPerson3D
-                .FirstPerson3D => .Ascii
+                .FirstPerson3D => .Board
+                .Board => .Ascii
             }
+            return .Free
+        }
+        .TurnBoard(d) => {
+            gs.board_turn = board_turn_norm(gs.board_turn + d)
+            return .Free
+        }
+        .ZoomBoard(d) => {
+            gs.board_zoom = std.num.clamp<i32>(gs.board_zoom + d, 0, BOARD_ZOOM_MAX)
             return .Free
         }
         .ToggleRealTime => {

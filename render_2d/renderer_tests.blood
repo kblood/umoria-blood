@@ -101,7 +101,7 @@ test "the fallback atlases have the right size and no blank tiles" {
     assert !atlas.loaded
     for kind in [AtlasKind.Terrain, .Entities, .Items] {
         let sheet = atlas_sheet(atlas, kind)
-        assert sheet.len() == 256 * 256 * 4
+        assert sheet.len() == match kind { .Terrain => ATLAS_BYTES, .Entities => ENTITY_BYTES, .Items => ITEM_BYTES }
         for tile in 0..16u32 {
             let solid: u32 = 0
             for y in 0..TILE_PX {
@@ -117,12 +117,12 @@ test "the fallback atlases have the right size and no blank tiles" {
 }
 
 test "raw atlases are kept, and bad sizes give the fallback" {
-    let good = atlas_from_raw(Vec.filled(ATLAS_BYTES, 9), Vec.filled(ATLAS_BYTES, 8), Vec.filled(ATLAS_BYTES, 7))
+    let good = atlas_from_raw(Vec.filled(ATLAS_BYTES, 9), Vec.filled(ENTITY_BYTES, 8), Vec.filled(ITEM_BYTES, 7))
     assert good.loaded
     assert good.terrain[0] == 9 && good.entities[0] == 8 && good.items[0] == 7
-    let bad = atlas_from_raw(Vec.filled(ATLAS_BYTES, 9), [], Vec.filled(ATLAS_BYTES, 7))
+    let bad = atlas_from_raw(Vec.filled(ATLAS_BYTES, 9), [], Vec.filled(ITEM_BYTES, 7))
     assert !bad.loaded
-    assert bad.entities.len() == ATLAS_BYTES
+    assert bad.entities.len() == ENTITY_BYTES
 }
 
 // ---------------------------------------------------------------- mappings
@@ -143,22 +143,22 @@ test "terrain maps to its atlas tile" {
 test "every item category maps to its picture" {
     for (tval, kind, want) in [
         (umoria_core.TV_CHEST, AtlasKind.Entities, 15u32),
-        (umoria_core.TV_SLING_AMMO, .Items, 5), (umoria_core.TV_BOLT, .Items, 5),
-        (umoria_core.TV_ARROW, .Items, 5), (umoria_core.TV_BOW, .Items, 5),
-        (umoria_core.TV_SPIKE, .Items, 3), (umoria_core.TV_SWORD, .Items, 3),
-        (umoria_core.TV_LIGHT, .Items, 14),
-        (umoria_core.TV_HAFTED, .Items, 4), (umoria_core.TV_POLEARM, .Items, 4),
-        (umoria_core.TV_DIGGING, .Items, 4),
-        (umoria_core.TV_BOOTS, .Items, 7), (umoria_core.TV_GLOVES, .Items, 7),
-        (umoria_core.TV_CLOAK, .Items, 7), (umoria_core.TV_HARD_ARMOR, .Items, 7),
+        (umoria_core.TV_SLING_AMMO, .Items, 25), (umoria_core.TV_BOLT, .Items, 24),
+        (umoria_core.TV_ARROW, .Items, 24), (umoria_core.TV_BOW, .Items, 5),
+        (umoria_core.TV_SPIKE, .Items, 23), (umoria_core.TV_SWORD, .Items, 3),
+        (umoria_core.TV_LIGHT, .Items, 26),
+        (umoria_core.TV_HAFTED, .Items, 34), (umoria_core.TV_POLEARM, .Items, 20),
+        (umoria_core.TV_DIGGING, .Items, 19),
+        (umoria_core.TV_BOOTS, .Items, 16), (umoria_core.TV_GLOVES, .Items, 17),
+        (umoria_core.TV_CLOAK, .Items, 18), (umoria_core.TV_HARD_ARMOR, .Items, 7),
         (umoria_core.TV_SOFT_ARMOR, .Items, 7),
         (umoria_core.TV_HELM, .Items, 8), (umoria_core.TV_SHIELD, .Items, 6),
         (umoria_core.TV_AMULET, .Items, 10), (umoria_core.TV_RING, .Items, 9),
         (umoria_core.TV_STAFF, .Items, 12), (umoria_core.TV_WAND, .Items, 11),
         (umoria_core.TV_SCROLL1, .Items, 2), (umoria_core.TV_SCROLL2, .Items, 2),
-        (umoria_core.TV_MAGIC_BOOK, .Items, 2), (umoria_core.TV_PRAYER_BOOK, .Items, 2),
+        (umoria_core.TV_MAGIC_BOOK, .Items, 21), (umoria_core.TV_PRAYER_BOOK, .Items, 21),
         (umoria_core.TV_POTION1, .Items, 0), (umoria_core.TV_POTION2, .Items, 1),
-        (umoria_core.TV_FLASK, .Items, 0), (umoria_core.TV_FOOD, .Items, 13),
+        (umoria_core.TV_FLASK, .Items, 40), (umoria_core.TV_FOOD, .Items, 13),
         (umoria_core.TV_GOLD, .Items, 15),
         (umoria_core.TV_VIS_TRAP, .Terrain, 13), (umoria_core.TV_RUBBLE, .Terrain, 14),
         (umoria_core.TV_OPEN_DOOR, .Terrain, 9), (umoria_core.TV_CLOSED_DOOR, .Terrain, 8),
@@ -171,35 +171,21 @@ test "every item category maps to its picture" {
     // The strange rune that teleports.
     assert item_icon_index(umoria_core.TV_VIS_TRAP, 8) == 15
     for tval in 0..256u32 {
-        for sval in [0u8, 1, 4, 5, 13, 99, 255] { assert item_icon_index(tval.to_u8(), sval) < 16 }
+        for sval in [0u8, 1, 4, 5, 13, 99, 255] { assert item_icon_index(tval.to_u8(), sval) < 48 }
     }
 }
 
-test "monster letters map to their sprites" {
-    // Letters: @ o s k r b T S / j m D d G W L z / p t B
-    for (letter, want) in [
-        (64u8, 0u32), (111u8, 1), (115u8, 3), (107u8, 4), (114u8, 5), (98u8, 5), (84u8, 6), (83u8, 7),
-        (106u8, 8), (109u8, 8), (68u8, 9), (100u8, 9), (71u8, 10), (87u8, 10), (76u8, 10), (122u8, 10),
-        (112u8, 12), (116u8, 12), (66u8, 14),
-    ] {
-        assert monster_sprite_index(letter, 0) == want
-    }
+test "creatures sharing a letter can have different art" {
+    assert monster_sprite_index('@', 0) == 0
+    assert monster_sprite_index('p', 0) != monster_sprite_index('p', 1)
+    assert monster_sprite_index('$', 52) != 15
 }
 
-test "creature ids refine the sprite, and every creature has one" {
-    for (id, name, want) in [
-        (278u16, "Balrog", 14u32), (277, "Evil Iggy", 13), (213, "Mage", 11), (246, "Necromancer", 11),
-        (117, "Hobgoblin", 2), (77, "Orc", 1), (16, "Kobold", 4), (58, "Jackal", 5),
-        (106, "Giant White Tick", 7), (0, "Filthy Street Urchin", 12), (52, "Creeping Copper Coins", 15),
-    ] {
-        let kind = umoria_core.get_creature(id)
-        assert kind.name == name
-        assert monster_sprite_index(kind.sprite, id) == want
-    }
+test "every template has a non-hero sprite on the entity sheet" {
     for id in 0..umoria_core.MON_MAX_CREATURES {
         let index = monster_sprite_index(umoria_core.get_creature(id.to_u16()).sprite, id.to_u16())
         // No monster may look like the hero.
-        assert index > 0 && index < 16
+        assert index > 0 && index == id.to_u32() + 16
     }
 }
 
@@ -263,7 +249,7 @@ test "every screen draws something of its own" {
 
 test "unseen tiles are fog, remembered ones are dim and blue, lit ones are warm" {
     let gs = room_game()
-    let atlas = atlas_from_raw(Vec.filled(ATLAS_BYTES, 200), Vec.filled(ATLAS_BYTES, 0), Vec.filled(ATLAS_BYTES, 0))
+    let atlas = atlas_from_raw(Vec.filled(ATLAS_BYTES, 200), Vec.filled(ENTITY_BYTES, 0), Vec.filled(ITEM_BYTES, 0))
     let far = umoria_core.Coord.new(30, 108)
     let t = umoria_core.Tile.of_feature(umoria_core.TILE_CORR_FLOOR)
     t.permanent_light = true
@@ -397,4 +383,11 @@ test "frame pixels map back to tiles" {
     assert tile_offset_at(960, 600, cx, cy) == Option.Some(umoria_core.Coord.new(0, 0))
     assert tile_offset_at(960, 600, 100, 300) == .None
     assert tile_offset_at(960, 600, 500, 5) == .None
+}
+
+test "equipment and consumables distinguish subtypes" {
+    assert item_icon_index(umoria_core.TV_LIGHT, 0) != item_icon_index(umoria_core.TV_LIGHT, 192)
+    assert item_icon_index(umoria_core.TV_BOW, 20) != item_icon_index(umoria_core.TV_BOW, 10)
+    assert item_icon_index(umoria_core.TV_FOOD, 64) != item_icon_index(umoria_core.TV_FOOD, 90)
+    assert item_icon_index(umoria_core.TV_MISC, 4) != item_icon_index(umoria_core.TV_MISC, 5)
 }

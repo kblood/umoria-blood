@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What the board shows: the squares the player has seen or remembers, raised walls and doors,
+// and the pieces (hero, monsters, items) standing on round bases.
+
+namespace umoria_board
+
+/// Atlas cells of the terrain sheet used on the board (the same cells as the 3D view).
+const T_GRANITE: u8 = 0
+const T_QUARTZ: u8 = 1
+const T_MAGMA: u8 = 2
+const T_OBSIDIAN: u8 = 3
+const T_LIT_FLOOR: u8 = 4
+const T_DARK_FLOOR: u8 = 5
+const T_CORRIDOR: u8 = 6
+const T_STREET: u8 = 7
+const T_CLOSED_DOOR: u8 = 8
+const T_OPEN_DOOR: u8 = 9
+const T_UP_STAIRS: u8 = 10
+const T_DOWN_STAIRS: u8 = 11
+const T_SHOP_DOOR: u8 = 12
+const T_SPIKE_TRAP: u8 = 13
+const T_RUBBLE: u8 = 14
+const T_RUNE: u8 = 15
+
+/// Heights of the raised blocks, in squares.
+const WALL_H: f32 = 0.5
+const DOOR_H: f32 = 0.3
+const RUBBLE_H: f32 = 0.22
+
+const HERO_E: u16 = 0
+
+const TABLE: u32 = 0x1B2A24
+const RIM: u32 = 0x1A1410
+const HERO_BASE: u32 = 0xD9B04C
+const MONSTER_BASE: u32 = 0x8E3A2E
+const ITEM_BASE: u32 = 0x9A8A62
+const HIGHLIGHT: u32 = 0xF2C14E
+
+/// Whether a square is seen now, remembered, or not drawn at all.
+@derive(Copy, Eq)
+pub enum Sight { Hidden, Remembered, Seen }
+
+/// What the player can see of a square: seen now, remembered from earlier, or unexplored.
+/// Blindness keeps the remembered squares and hides the seen ones.
+pub fn sight_of(gs: umoria_core.GameState, at: umoria_core.Coord) -> Sight {
+    if !gs.dungeon.in_bounds(at) { return .Hidden }
+    let i = gs.dungeon.tile_idx(at)
+    let t = gs.dungeon.tiles[i]
+    if gs.player.status.blind == 0 && (t.temporary_light || t.permanent_light) { return .Seen }
+    if (i < gs.explored.len() && gs.explored[i]) || t.field_mark { return .Remembered }
+    .Hidden
+}
+
+/// Every square the board draws within `range` of the hero, row by row.
+pub fn board_cells(gs: umoria_core.GameState, range: i32) -> Vec<umoria_core.Coord> {
+    let out: Vec<umoria_core.Coord> = []
+    let me = gs.player.pos
+    for dy in -range..range + 1 {
+        for dx in -range..range + 1 {
+            let at = umoria_core.Coord { y: me.y + dy, x: me.x + dx }
+            if !(sight_of(gs, at) is .Hidden) { out.push(at) }
+        }
+    }
+    out
+}
+
+/// The type of the object on a square, or `TV_NOTHING`.
+priv fn tile_tval(gs: umoria_core.GameState, t: umoria_core.Tile) -> u8 {
+    let id = t.treasure_id.to_u64()
+    if id == 0 || id >= gs.items.len() { return umoria_core.TV_NOTHING }
+    gs.items[id].tval
+}
+
+/// The raised block on a square, as its height and top picture, or None for open ground.
+priv fn block_of(gs: umoria_core.GameState, at: umoria_core.Coord, t: umoria_core.Tile) -> Option<(f32, u8)> {
+    let f = t.feature_id
+    if f == umoria_core.TILE_MAGMA_WALL { return .Some((WALL_H, T_MAGMA)) }
+    if f == umoria_core.TILE_QUARTZ_WALL { return .Some((WALL_H, T_QUARTZ)) }
+    if f == umoria_core.TILE_BOUNDARY_WALL {
+        // Town shops are built from permanent wall: only the level edge is obsidian.
+        let inner = gs.dungeon.level == 0 && gs.dungeon.is_interior(at)
+        if inner { return .Some((0.82, 16)) }
+        return .Some((WALL_H, T_OBSIDIAN))
+    }
+    if f == umoria_core.TILE_NULL_WALL || f > umoria_core.MAX_CAVE_FLOOR { return .Some((WALL_H, T_GRANITE)) }
+    let tv = tile_tval(gs, t)
+    if tv == umoria_core.TV_CLOSED_DOOR { return .Some((DOOR_H, T_CLOSED_DOOR)) }
+    if tv == umoria_core.TV_STORE_DOOR { return .Some((0.82, 18 + gs.items[t.treasure_id.to_u64()].sval % 10)) }
+    if tv == umoria_core.TV_SECRET_DOOR { return .Some((WALL_H, T_GRANITE)) }
+    if tv == umoria_core.TV_RUBBLE { return .Some((RUBBLE_H, T_RUBBLE)) }
+    .None
+}
+
+/// The picture on the ground of an open square.
+priv fn floor_cell(gs: umoria_core.GameState, t: umoria_core.Tile) -> u8 {
+    let tv = tile_tval(gs, t)
+    if tv == umoria_core.TV_UP_STAIR { return T_UP_STAIRS }
+    if tv == umoria_core.TV_DOWN_STAIR { return T_DOWN_STAIRS }
+    if tv == umoria_core.TV_OPEN_DOOR { return T_OPEN_DOOR }
+    if tv == umoria_core.TV_VIS_TRAP {
+        if gs.items[t.treasure_id.to_u64()].name.contains("rune") { return T_RUNE }
+        if gs.items[t.treasure_id.to_u64()].name.contains("rock") { return T_RUBBLE }
+        return T_SPIKE_TRAP
+    }
+    if gs.dungeon.level == 0 { return T_STREET }
+    if t.feature_id == umoria_core.TILE_LIGHT_FLOOR { return T_LIT_FLOOR }
+    if t.feature_id == umoria_core.TILE_DARK_FLOOR { return T_DARK_FLOOR }
+    T_CORRIDOR
+}
+
+/// Objects that are part of the board itself rather than pieces standing on it.
+priv fn is_fixture(tv: u8) -> bool {
+    tv == umoria_core.TV_UP_STAIR || tv == umoria_core.TV_DOWN_STAIR || tv == umoria_core.TV_OPEN_DOOR
+        || tv == umoria_core.TV_CLOSED_DOOR || tv == umoria_core.TV_STORE_DOOR || tv == umoria_core.TV_SECRET_DOOR
+        || tv == umoria_core.TV_RUBBLE || tv == umoria_core.TV_VIS_TRAP || tv >= umoria_core.TV_INVIS_TRAP
+}
+
+/// Light and desaturation for a square: seen squares fall off with distance from the hero,
+/// remembered ones are dim and grey.
+priv fn shade_of(s: Sight, dist: f32, range: i32) -> (u32, u32) {
+    if s is .Remembered { return (100, 170) }
+    let k = std.num.clamp<f32>(dist / range.to_f32(), 0.0, 1.0)
+    ((256.0 - 90.0 * k * k).to_u32(), 0)
+}
+
+priv fn paint_of(cell: u16, light: u32, grey: u32) -> Paint {
+    Paint { grey, ..picture(cell, light) }
+}
+
+/// One square of open ground.
+priv fn ground(mut pen: Pen, sheet: [u8], at: umoria_core.Coord, cell: u8, light: u32, grey: u32) {
+    let x0 = at.x.to_f32()
+    let y0 = at.y.to_f32()
+    let p = Paint { grid: true, ..paint_of(cell.to_u16(), light, grey) }
+    let cam = pen.cam
+    quad(mut pen, sheet, p,
+        view_point(cam, x0, y0, 0.0, 0.0, 0.0), view_point(cam, x0 + 1.0, y0, 0.0, 1.0, 0.0),
+        view_point(cam, x0 + 1.0, y0 + 1.0, 0.0, 1.0, 1.0), view_point(cam, x0, y0 + 1.0, 0.0, 0.0, 1.0))
+}
+
+/// A raised block filling a square. Only the faces that look at the camera are drawn: the
+/// block's top, and each side the eye is past.
+priv fn block(mut pen: Pen, sheet: [u8], gs: umoria_core.GameState, at: umoria_core.Coord, h: f32, top: u8, side: u8, light: u32, grey: u32) {
+    let x0 = at.x.to_f32()
+    let y0 = at.y.to_f32()
+    let x1 = x0 + 1.0
+    let y1 = y0 + 1.0
+    let cam = pen.cam
+    let north = h
+    let south = h
+    let roof_light = light
+    let surface = top
+    if top == 16 || top >= 19 {
+        let n = umoria_2d.roof_run(gs, at, -1)
+        let s = umoria_2d.roof_run(gs, at, 1)
+        north += 0.52 * std.num.min(n, s + 1).to_f32()
+        south += 0.52 * std.num.min(n + 1, s).to_f32()
+        surface = if n == s || n + 1 == s { 26 } else { 16 }
+        if north < south { roof_light = light * 3 / 5 }
+        if top >= 19 {
+            // Crop the plaque from the entrance and align it with the view plane.
+            let c = view_point(cam, x0 + 0.5, y0 + 0.5, std.num.max(north, south) + 0.52, 0.0, 0.0)
+            quad(mut pen, sheet, paint_of(top.to_u16(), light, grey),
+                ViewPoint { xc: c.xc - 0.36, yc: c.yc + 0.30, u: 0.23, v: 0.40, ..c },
+                ViewPoint { xc: c.xc + 0.36, yc: c.yc + 0.30, u: 0.77, v: 0.40, ..c },
+                ViewPoint { xc: c.xc + 0.36, yc: c.yc - 0.30, u: 0.77, v: 0.85, ..c },
+                ViewPoint { xc: c.xc - 0.36, yc: c.yc - 0.30, u: 0.23, v: 0.85, ..c })
+        }
+    }
+    quad(mut pen, sheet, Paint { grid: top < 16, ..paint_of(surface.to_u16(), roof_light, grey) },
+        view_point(cam, x0, y0, north, 0.0, 0.0), view_point(cam, x1, y0, north, 1.0, 0.0),
+        view_point(cam, x1, y1, south, 1.0, 1.0), view_point(cam, x0, y1, south, 0.0, 1.0))
+    // North and south faces are darker than east and west, as if lit from the east.
+    let ns = (light * 158) >> 8
+    let ew = (light * 205) >> 8
+    let wall = if top >= 19 { 18u16 } else { side.to_u16() }
+    let front = if top == 16 && at.x % 3 == 0 { 29u16 } else { wall }
+    let end = if top == 16 && at.y % 3 == 0 { 29u16 } else { wall }
+    if cam.ey < y0 { face(mut pen, sheet, paint_of(front, ns, grey), x0, y0, x1, y0, h, h) }
+    if cam.ey > y1 { face(mut pen, sheet, paint_of(front, ns, grey), x1, y1, x0, y1, h, h) }
+    if cam.ex < x0 { end_wall(mut pen, sheet, paint_of(end, ew, grey), x0, y1, y0, h, south, north) }
+    if cam.ex > x1 { end_wall(mut pen, sheet, paint_of(end, ew, grey), x1, y0, y1, h, north, south) }
+}
+
+priv fn end_wall(mut pen: Pen, sheet: [u8], p: Paint, x: f32, a: f32, b: f32, h: f32, ha: f32, hb: f32) {
+    face(mut pen, sheet, p, x, a, x, b, h, h)
+    if ha == h && hb == h { return }
+    let cam = pen.cam
+    quad(mut pen, sheet, Paint { cell: 28, ..p },
+        view_point(cam, x, a, h, 0.0, 1.0), view_point(cam, x, b, h, 1.0, 1.0),
+        view_point(cam, x, b, hb, 1.0, 0.0), view_point(cam, x, a, ha, 0.0, 0.0))
+}
+
+/// A vertical face from (ax, ay) to (bx, by), with independent end heights. The picture runs along it, top to bottom.
+priv fn face(mut pen: Pen, sheet: [u8], paint: Paint, ax: f32, ay: f32, bx: f32, by: f32, ha: f32, hb: f32) {
+    let cam = pen.cam
+    quad(mut pen, sheet, paint,
+        view_point(cam, ax, ay, 0.0, 0.0, 1.0), view_point(cam, bx, by, 0.0, 1.0, 1.0),
+        view_point(cam, bx, by, hb, 1.0, 0.0), view_point(cam, ax, ay, ha, 0.0, 0.0))
+}
+
+/// A flat disc on the board, `r` cells across, at height `z`.
+priv fn disc(mut pen: Pen, x: f32, y: f32, r: f32, z: f32, color: u32, light: u32, grey: u32) {
+    let cam = pen.cam
+    let paint = Paint { grey, ..flat(color, light) }
+    let centre = view_point(cam, x, y, z, 0.0, 0.0)
+    let n: u64 = 16
+    for i in 0..n {
+        let a0 = std.f32.TAU * i.to_f32() / n.to_f32()
+        let a1 = std.f32.TAU * (i + 1).to_f32() / n.to_f32()
+        tri(mut pen, [], paint, centre,
+            view_point(cam, x + r * std.f32.cos(a0), y + r * std.f32.sin(a0), z, 0.0, 0.0),
+            view_point(cam, x + r * std.f32.cos(a1), y + r * std.f32.sin(a1), z, 0.0, 0.0))
+    }
+}
+
+/// A piece standing on a round base at the centre of square `at`: a figure from the atlas `cell`
+/// that is `height` squares tall and faces the camera.
+priv fn piece(mut pen: Pen, sheet: [u8], at: umoria_core.Coord, cell: u16, base: f32, height: f32,
+              color: u32, light: u32, grey: u32) {
+    let x = at.x.to_f32() + 0.5
+    let y = at.y.to_f32() + 0.5
+    disc(mut pen, x, y, base * 1.12, 0.01, RIM, light, grey)
+    disc(mut pen, x, y, base * 0.8, 0.025, color, light, grey)
+    let cam = pen.cam
+    let hw = height * 0.5
+    let bx = cam.rx * hw
+    let by = cam.ry * hw
+    let p = Paint { cut: true, ..paint_of(cell, light, grey) }
+    quad(mut pen, sheet, p,
+        view_point(cam, x - bx, y - by, 0.03, 0.0, 1.0), view_point(cam, x + bx, y + by, 0.03, 1.0, 1.0),
+        view_point(cam, x + bx, y + by, height, 1.0, 0.0), view_point(cam, x - bx, y - by, height, 0.0, 0.0))
+}
+
+/// The type and sub-type of the item that lies on a square, if it is a piece: not a door, stair,
+/// trap or rubble.
+priv fn item_piece(gs: umoria_core.GameState, t: umoria_core.Tile) -> Option<(u8, u8)> {
+    let id = t.treasure_id.to_u64()
+    if id == 0 || id >= gs.items.len() { return .None }
+    let tval = gs.items[id].tval
+    if tval == umoria_core.TV_NOTHING || is_fixture(tval) { return .None }
+    .Some((tval, gs.items[id].sval))
+}
+
+/// Draws every visible or remembered square, its block or ground, its item, then the monsters
+/// and the hero, and last the hover. The depth buffer keeps the nearest surface in each pixel.
+priv fn draw_board(mut pen: Pen, atlas: umoria_2d.TileAtlas, gs: umoria_core.GameState, range: i32, hover: Option<umoria_core.Coord>) {
+    let me = gs.player.pos
+    let cam = pen.cam
+    for at in board_cells(gs, range) {
+        let s = sight_of(gs, at)
+        let dx = (at.x - me.x).to_f32()
+        let dy = (at.y - me.y).to_f32()
+        let (light, grey) = shade_of(s, std.f32.sqrt(dx * dx + dy * dy), range)
+        let (cx, cy) = (at.x.to_f32() + 0.5, at.y.to_f32() + 0.5)
+        if view_point(cam, cx, cy, 0.0, 0.0, 0.0).zc < -2.0 { continue }
+        let t = gs.dungeon.get_tile(at)
+        match block_of(gs, at, t) {
+            .Some((h, top)) => block(mut pen, atlas.terrain, gs, at, h, top, if top == 16 { 17 } else { top }, light, grey)
+            .None => ground(mut pen, atlas.terrain, at, floor_cell(gs, t), light, grey)
+        }
+        if item_piece(gs, t) is .Some((tval, sval)) {
+            let sheet = match umoria_2d.item_icon_atlas(tval, sval) {
+                .Terrain => atlas.terrain
+                .Entities => atlas.entities
+                .Items => atlas.items
+            }
+            piece(mut pen, sheet, at, umoria_2d.item_icon_index(tval, sval).to_u16(), 0.2, 0.5,
+                  ITEM_BASE, light, grey)
+        }
+    }
+    for m in gs.monsters {
+        if !m.alive || !m.lit { continue }
+        if !gs.dungeon.in_bounds(m.pos) { continue }
+        let kind = umoria_core.get_creature(m.creature_id)
+        let dx = (m.pos.x - me.x).to_f32()
+        let dy = (m.pos.y - me.y).to_f32()
+        let (light, grey) = shade_of(.Seen, std.f32.sqrt(dx * dx + dy * dy), range)
+        let cell = umoria_2d.monster_sprite_index(kind.sprite, m.creature_id).to_u16()
+        piece(mut pen, atlas.entities, m.pos, cell, 0.34, 0.95, MONSTER_BASE, light, grey)
+    }
+    piece(mut pen, atlas.entities, me, HERO_E, 0.38, 1.05, HERO_BASE, 256, 0)
+    if hover is .Some(h) {
+        if !(sight_of(gs, h) is .Hidden) { highlight(mut pen, h) }
+    }
+}
+
+/// The translucent square under the pointer.
+priv fn highlight(mut pen: Pen, at: umoria_core.Coord) {
+    let cam = pen.cam
+    let x0 = at.x.to_f32()
+    let y0 = at.y.to_f32()
+    let p = Paint { over: 96, ..flat(HIGHLIGHT, 256) }
+    quad(mut pen, [], p,
+        view_point(cam, x0, y0, 0.006, 0.0, 0.0), view_point(cam, x0 + 1.0, y0, 0.006, 1.0, 0.0),
+        view_point(cam, x0 + 1.0, y0 + 1.0, 0.006, 1.0, 1.0), view_point(cam, x0, y0 + 1.0, 0.006, 0.0, 1.0))
+}

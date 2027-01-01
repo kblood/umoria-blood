@@ -123,7 +123,7 @@ priv fn sample(sheet: [u8], tile: u32, sx: i32, sy: i32, w: i32, h: i32) -> (Rgb
     let x1 = std.num.max((sx + 1) * TILE_PX / w, x0 + 1)
     let y1 = std.num.max((sy + 1) * TILE_PX / h, y0 + 1)
     let left = (tile % 4).to_i32() * TILE_PX
-    let top = (tile / 4 % 4).to_i32() * TILE_PX
+    let top = (tile / 4).to_i32() * TILE_PX
     let r: u32 = 0
     let g: u32 = 0
     let b: u32 = 0
@@ -146,7 +146,7 @@ priv fn sample(sheet: [u8], tile: u32, sx: i32, sy: i32, w: i32, h: i32) -> (Rgb
 
 /// Draws atlas tile `tile` scaled to `dst`, limited to `clip`.
 fn Canvas.sprite(mut c: Canvas, sheet: [u8], tile: u32, dst: Rect, tint: Tint, clip: Rect) {
-    if sheet.len() != ATLAS_BYTES { return }
+    if tile.to_u64() >= sheet.len() / 16384 { return }
     let r = dst.overlap(clip).overlap(c.bounds())
     for y in r.y..r.y + r.h {
         let at = c.offset(r.x, y)

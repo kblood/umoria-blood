@@ -140,10 +140,10 @@ fn Light.tint(l: Light, d2: i32, tile: i32) -> Tint {
 
 // ---------------------------------------------------------------- map view
 
-/// All 16 terrain tiles scaled to `size` pixels, one after another.
+/// All terrain tiles scaled to `size` pixels, one after another.
 priv fn scaled_terrain(sheet: [u8], size: i32) -> Vec<Rgb> {
-    let out: Vec<Rgb> = Vec.with_capacity(16 * (size * size).to_u64())
-    for tile in 0..16u32 {
+    let out: Vec<Rgb> = Vec.with_capacity(32 * (size * size).to_u64())
+    for tile in 0..32u32 {
         for y in 0..size {
             for x in 0..size {
                 let (col, _) = sample(sheet, tile, x, y, size, size)
@@ -187,6 +187,30 @@ priv fn ground_index(gs: umoria_core.GameState, t: umoria_core.Tile) -> u32 {
         if item.tval > umoria_core.TV_INVIS_TRAP { return item_icon_index(item.tval, item.sval) }
     }
     terrain_tile_index(t, gs.dungeon.level == 0)
+}
+
+/// Distance to the north or south eave, counting a shop entrance as part of the building.
+pub fn roof_run(gs: umoria_core.GameState, at: umoria_core.Coord, step: i32) -> i32 {
+    let c = at
+    let run = 0
+    loop {
+        c.y += step
+        if !gs.dungeon.is_interior(c) { break }
+        let t = gs.dungeon.get_tile(c)
+        if t.feature_id != umoria_core.TILE_BOUNDARY_WALL && ground_index(gs, t) != 12 { break }
+        run += 1
+    }
+    run
+}
+
+priv fn house_cell(gs: umoria_core.GameState, at: umoria_core.Coord) -> u32 {
+    let s = roof_run(gs, at, 1)
+    if s == 0 { return if at.x % 3 == 0 { 29 } else { 17 } }
+    let n = roof_run(gs, at, -1)
+    if n == s || n + 1 == s { return 26 }
+    if n > s { return 16 }
+    if n == 0 && at.x % 7 == 0 { return 27 }
+    25
 }
 
 priv fn atlas_sheet(atlas: TileAtlas, kind: AtlasKind) -> [u8] {
@@ -242,10 +266,20 @@ priv fn draw_map_view(mut c: Canvas, gs: umoria_core.GameState, atlas: TileAtlas
             if light == .Unseen { continue }
             let tile = gs.dungeon.get_tile(at)
             let spot = Rect { x: o.x + dx * t, y: o.y + dy * t, w: t, h: t }
-            draw_ground(mut c, tiles, ground_index(gs, tile), spot, light, l)
+            let ground = ground_index(gs, tile)
+            if gs.dungeon.level == 0 && ground == 0 {
+                if !gs.dungeon.is_interior(at) { ground = 3 }
+                else {
+                    ground = house_cell(gs, at)
+                }
+            }
+            if atlas.loaded && ground == 12 && item_on(gs, tile) is .Some(shop) {
+                ground = 18 + (shop.sval % 10).to_u32()
+            }
+            draw_ground(mut c, tiles, ground, spot, light, l)
             if item_on(gs, tile) is .Some(item) {
                 let tint = light.tint((dy * dy + dx * dx) * t * t, t)
-                if item.tval == umoria_core.TV_STORE_DOOR && item.sval > 100 {
+                if !atlas.loaded && item.tval == umoria_core.TV_STORE_DOOR && item.sval > 100 {
                     let number = item.sval - 100
                     c.text(spot.x + t / 2 - 8, spot.y + t / 2 - 8, "$number", GOLD, 2, 48)
                 } else if item.tval != umoria_core.TV_NOTHING && item.tval < umoria_core.TV_INVIS_TRAP {

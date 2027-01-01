@@ -297,7 +297,11 @@ priv fn draw_hands(mut cv: Canvas, gs: umoria_core.GameState, atlas: Atlas3D, vi
         let x = size * 12 / 100
         let y = view_h - s * 84 / 100 - sway
         draw_glow(mut cv, x + s * 62 / 100, y + s * 26 / 100, s * 70 / 100, view_h, torch_strength(gs))
-        blit_clipped(mut cv, atlas.items, I_TORCH, x, y, s, .Keep, 272, view_h)
+        let lamp = umoria_core.EQUIP_LIGHT
+        let cell = if lamp < p.inventory.len() && p.inventory[lamp].tval == umoria_core.TV_LIGHT {
+            item_cell(umoria_core.TV_LIGHT, p.inventory[lamp].sval)
+        } else { I_TORCH }
+        blit_clipped(mut cv, atlas.items, cell, x, y, s, .Keep, 272, view_h)
     }
 }
 

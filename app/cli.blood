@@ -4,7 +4,7 @@
 namespace umoria_app
 
 @derive(Copy, Eq)
-enum Mode { Ascii, Tui, Tiles2D, FirstPerson3D }
+enum Mode { Ascii, Tui, Tiles2D, FirstPerson3D, Board }
 
 /// What the user asked for. A `.None` was not given, so a loaded game keeps its own setting.
 struct Cli {
@@ -54,7 +54,8 @@ fn parse_args(args: Vec<str>) -> Cli fails { Usage } {
                 "tui" => .Tui
                 "2d" => .Tiles2D
                 "3d" => .FirstPerson3D
-                _ => { fail one_of(flag, "ascii, tui, 2d, 3d", value) }
+                "board" => .Board
+                _ => { fail one_of(flag, "ascii, tui, 2d, 3d, board", value) }
             })
         } else if flag == "--gen" {
             cli.gen_kind = .Some(match value {
@@ -122,6 +123,7 @@ fn render_mode_of(m: Mode) -> umoria_core.RenderMode {
         .Ascii | .Tui => .Ascii
         .Tiles2D => .Tiles2D
         .FirstPerson3D => .FirstPerson3D
+        .Board => .Board
     }
 }
 
@@ -132,8 +134,8 @@ Brug / Usage:
   umoria-blood [options]
 
 Visning / View:
-  --mode ascii|tui|2d|3d     Vindue med ASCII, fliser eller 3D; tui = ren terminal
-                             Window with ASCII, tiles or 3D; tui = plain terminal  [2d]
+  --mode ascii|tui|2d|3d|board  Vindue med ASCII, fliser, 3D eller brættet; tui = ren terminal
+                             Window with ASCII, tiles, 3D or the board; tui = plain terminal  [2d]
   --width N  --height N      Vinduets eller billedets størrelse / Window or image size  [960 600]
   --assets DIR               Mappe med atlas_*.rgba / Folder with atlas_*.rgba  [assets]
 
@@ -157,7 +159,7 @@ Uden skærm / Without a display:
   --help                     Denne hjælp / This help
 
 Taster / Keys:
-  F1 ASCII   F2 2D   F3 3D   F5 næste visning / next view   F4 taster / key layout
+  F1 ASCII   F2 2D   F3 3D   F7 bræt / board   F5 næste visning / next view   F4 taster / key layout
   F6                        Demo: en bot spiller / a bot plays; en tast stopper / any key stops
   WASD / arrows         Gå / walk (3D: frem, tilbage, sidelæns / forward, back, strafe)
   Q E / ←  →          Drej i 3D / turn in 3D

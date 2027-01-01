@@ -127,9 +127,6 @@ priv struct Column {
     haze: u32
     /// Bright texels of magma and quartz ignore the dark.
     glows: bool
-    /// Shop number painted on the door sign, or 0.
-    sign: u8
-    u: f32
 }
 
 priv fn mip_level(texels_per_pixel: f32) -> u64 {
@@ -140,7 +137,7 @@ priv fn mip_level(texels_per_pixel: f32) -> u64 {
 }
 
 priv fn mip_base(level: u64, cell: u8) -> u64 {
-    let c = (cell & 15).to_u64()
+    let c = cell.to_u64()
     MIP_OFFSET[level] + (c / 4) * MIP_SIZE[level] * MIP_STRIDE[level] + (c % 4) * MIP_SIZE[level] * 4
 }
 
@@ -159,31 +156,20 @@ priv fn wall_column(gs: umoria_core.GameState, w: World, e: Eye, x: i32, hit: Hi
     let sign: u8 = 0
     if hit.tex == T_SHOP_DOOR {
         let id = gs.dungeon.get_tile(hit.cell).treasure_id.to_u64()
-        if id < gs.items.len() { sign = gs.items[id].sprite }
+        if id < gs.items.len() { sign = gs.items[id].sval % 10 }
     }
     Column {
         top: std.num.max(0, std.f32.ceil(edge - 0.5).to_i32())
         bottom: std.num.min(e.h, std.f32.ceil(edge + height - 0.5).to_i32())
         edge
         step: size.to_f32() / height
-        base: mip_base(level, hit.tex) + (hit.u * size.to_f32()).to_u64() * 4
+        base: mip_base(level, if sign > 0 { 18 + sign } else { hit.tex }) + (hit.u * size.to_f32()).to_u64() * 4
         stride: MIP_STRIDE[level]
         last: size - 1
         shade: if hit.side { dim(shade, 196) } else { shade }
         haze: f.haze
         glows: hit.tex == T_MAGMA || hit.tex == T_QUARTZ
-        sign
-        u: hit.u
     }
-}
-
-/// The painted digit at a texel of the shop sign.
-priv fn sign_ink(sign: u8, u: f32, v: f32) -> bool {
-    if sign <= 32 || sign > 126 { return false }
-    let gx = std.f32.floor(u * 64.0 - 28.0).to_i32()
-    let gy = std.f32.floor((v * 64.0 - 28.5) * 1.18).to_i32()
-    if gx < 0 || gx >= GLYPH_W || gy < 0 || gy >= GLYPH_H { return false }
-    FONT_8X13[(sign.to_u64() - 32) * 13 + gy.to_u64()] & (0x80u8 >> gx.to_u8()) != 0
 }
 
 @inline
@@ -254,9 +240,6 @@ priv fn draw_row(mut cv: Canvas, w: World, e: Eye, tex: Vec<u8>, columns: Vec<Co
             let s = c.shade
             if c.glows && ((r > 196 && b < 120) || b > 205) {
                 s = Shade { r: std.num.max(s.r, 250u32), g: std.num.max(s.g, if b > 205 { 150u32 } else { 236u32 }), b: std.num.max(s.b, 170u32) }
-            }
-            if c.sign != 0 && sign_ink(c.sign, c.u, (yc - c.edge) * c.step / (c.last + 1).to_f32()) {
-                s = dim(s, 60)
             }
             cv.px[i] = lit_channel(r, s.r, (c.haze >> 16) & 255)
             cv.px[i + 1] = lit_channel(g, s.g, (c.haze >> 8) & 255)

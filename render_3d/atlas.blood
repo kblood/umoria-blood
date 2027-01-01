@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Texture atlases: 256x256 RGBA8, a 4x4 grid of 64x64 cells.
+// Texture atlases: 256px wide RGBA8, four columns of 64x64 cells.
 
 namespace umoria_3d
 
-/// The three raw RGBA8 atlases. Each must be exactly `ATLAS_BYTES` long; otherwise
+/// The three raw RGBA8 atlases. If their sizes differ from the expected layout,
 /// `render_3d_frame` falls back to `atlas3d_procedural`.
 pub struct Atlas3D { pub terrain: Vec<u8>, pub entities: Vec<u8>, pub items: Vec<u8> }
 
-pub const ATLAS_BYTES: u64 = 262144
+pub const ATLAS_BYTES: u64 = umoria_core.TERRAIN_BYTES
 
 const CELL: u64 = 64
 const ATLAS_STRIDE: u64 = 1024
@@ -32,10 +32,6 @@ const T_RUNE: u8 = 15
 
 // Cells of the entity atlas that the code names.
 const E_HERO: u8 = 0
-const E_MERCHANT: u8 = 12
-const E_NECROMANCER: u8 = 11
-const E_IGGY: u8 = 13
-const E_BALROG: u8 = 14
 const E_CHEST: u8 = 15
 
 const I_SWORD: u8 = 3
@@ -43,42 +39,25 @@ const I_TORCH: u8 = 14
 
 /// True when all three atlases have the expected size.
 pub fn Atlas3D.is_valid(a: Atlas3D) -> bool {
-    a.terrain.len() == ATLAS_BYTES && a.entities.len() == ATLAS_BYTES && a.items.len() == ATLAS_BYTES
+    a.terrain.len() == ATLAS_BYTES && a.entities.len() == umoria_core.ENTITY_BYTES && a.items.len() == umoria_core.ITEM_BYTES
 }
 
 @inline
-priv fn cell_base(cell: u8) -> u64 {
-    let c = (cell & 15).to_u64()
+priv fn cell_base(cell: u16) -> u64 {
+    let c = cell.to_u64()
     (c / 4) * CELL * ATLAS_STRIDE + (c % 4) * CELL * 4
 }
 
 // ------------------------------------------------------------- sprite choice
 
 /// The entity cell that best shows a creature.
-priv fn creature_cell(c: umoria_core.CreatureTemplate) -> u8 {
-    if c.id == umoria_core.EVIL_IGGY_CREATURE_ID { return E_IGGY }
-    if c.id == umoria_core.BALROG_CREATURE_ID { return E_BALROG }
-    match c.sprite {
-        'o' => 1
-        'H' | 'h' | 'q' | 'y' => 2
-        's' | 'M' => 3
-        'k' | 'R' | 'n' => 4
-        'r' | 'b' | 'j' | 'Z' => 5
-        'T' | 'P' | 'O' | 'Y' | 'U' | 'X' | 'g' => 6
-        'S' | 'a' | 'c' | 'K' | 't' | 'l' | 'F' | 'I' => 7
-        'd' | 'D' => 9
-        'G' | 'W' | 'E' | 'v' => 10
-        'L' | 'V' => E_NECROMANCER
-        'B' => E_BALROG
-        '$' => E_CHEST
-        'p' => if c.level > 0 && c.spells != 0 { E_NECROMANCER } else { E_MERCHANT }
-        _ => 8
-    }
+priv fn creature_cell(c: umoria_core.CreatureTemplate) -> u16 {
+    umoria_core.creature_cell_index(c.id)
 }
 
 /// Billboard height in cells for each entity cell.
-priv fn entity_height(cell: u8) -> f32 {
-    match cell {
+priv fn entity_height(cell: u16) -> f32 {
+    match umoria_core.art_family(cell - 16) {
         4 | 5 | 7 | 8 | 15 => 0.62
         2 => 0.72
         6 | 13 => 1.0
@@ -89,26 +68,7 @@ priv fn entity_height(cell: u8) -> f32 {
 
 /// The item cell for an item type.
 priv fn item_cell(tval: u8, sval: u8) -> u8 {
-    if tval == umoria_core.TV_POTION1 || tval == umoria_core.TV_POTION2 { return sval & 1 }
-    if tval == umoria_core.TV_FLASK { return 0 }
-    if tval == umoria_core.TV_SCROLL1 || tval == umoria_core.TV_SCROLL2 { return 2 }
-    if tval == umoria_core.TV_MAGIC_BOOK || tval == umoria_core.TV_PRAYER_BOOK { return 2 }
-    if tval == umoria_core.TV_SWORD || tval == umoria_core.TV_SPIKE { return 3 }
-    if tval == umoria_core.TV_HAFTED || tval == umoria_core.TV_POLEARM { return 4 }
-    if tval == umoria_core.TV_DIGGING { return 4 }
-    if tval == umoria_core.TV_BOW || tval == umoria_core.TV_ARROW { return 5 }
-    if tval == umoria_core.TV_BOLT || tval == umoria_core.TV_SLING_AMMO { return 5 }
-    if tval == umoria_core.TV_SHIELD { return 6 }
-    if tval == umoria_core.TV_HELM { return 8 }
-    if tval >= umoria_core.TV_BOOTS && tval <= umoria_core.TV_SOFT_ARMOR { return 7 }
-    if tval == umoria_core.TV_RING { return 9 }
-    if tval == umoria_core.TV_AMULET { return 10 }
-    if tval == umoria_core.TV_WAND { return 11 }
-    if tval == umoria_core.TV_STAFF { return 12 }
-    if tval == umoria_core.TV_FOOD { return 13 }
-    if tval == umoria_core.TV_LIGHT { return I_TORCH }
-    if tval == umoria_core.TV_GOLD { return 15 }
-    8
+    umoria_core.inventory_cell(tval, sval)
 }
 
 // ------------------------------------------------------- procedural fallback
@@ -134,7 +94,7 @@ priv fn scale_rgb(c: u32, k: u32) -> u32 {
 }
 
 priv fn put_texel(mut t: Vec<u8>, cell: u8, x: u64, y: u64, c: u32, a: u8) {
-    let i = cell_base(cell) + y * ATLAS_STRIDE + x * 4
+    let i = cell_base(cell.to_u16()) + y * ATLAS_STRIDE + x * 4
     t[i] = ((c >> 16) & 255).to_u8()
     t[i + 1] = ((c >> 8) & 255).to_u8()
     t[i + 2] = (c & 255).to_u8()
@@ -240,8 +200,8 @@ priv fn item_texel(cell: u8, x: u32, y: u32) -> (u32, u8) {
 pub fn atlas3d_procedural() -> Atlas3D {
     let a = Atlas3D {
         terrain: Vec.filled<u8>(ATLAS_BYTES, 0)
-        entities: Vec.filled<u8>(ATLAS_BYTES, 0)
-        items: Vec.filled<u8>(ATLAS_BYTES, 0)
+        entities: Vec.filled<u8>(umoria_core.ENTITY_BYTES, 0)
+        items: Vec.filled<u8>(umoria_core.ITEM_BYTES, 0)
     }
     for c in 0..16u64 {
         let cell = c.to_u8()
@@ -257,16 +217,17 @@ pub fn atlas3d_procedural() -> Atlas3D {
             }
         }
     }
+    umoria_core.expand_art(mut a.entities, mut a.terrain, mut a.items)
     a
 }
 
 // -------------------------------------------------------------------- mipmaps
 
 const MIP_LEVELS: u64 = 4
-const MIP_OFFSET: [u64; 4] = [0, 262144, 327680, 344064]
+const MIP_OFFSET: [u64; 4] = [0, umoria_core.TERRAIN_BYTES, 655360, 688128]
 const MIP_STRIDE: [u64; 4] = [1024, 512, 256, 128]
 const MIP_SIZE: [u64; 4] = [64, 32, 16, 8]
-const MIP_BYTES: u64 = 348160
+const MIP_BYTES: u64 = 696320
 
 /// The terrain atlas followed by three half-size levels. Cells stay grid-aligned at every
 /// level, so neighbouring textures never mix.
@@ -275,7 +236,7 @@ priv fn terrain_mips(terrain: Vec<u8>) -> Vec<u8> requires terrain.len() == ATLA
     out.append_copy(terrain)
     out.resize_u8(MIP_BYTES, 0)
     // The dark floor is painted dark already: torchlight must still pick it out.
-    let dark = cell_base(T_DARK_FLOOR)
+    let dark = cell_base(T_DARK_FLOOR.to_u16())
     for y in 0..CELL {
         for x in 0..CELL * 4 {
             let i = dark + y * ATLAS_STRIDE + x
@@ -287,7 +248,7 @@ priv fn terrain_mips(terrain: Vec<u8>) -> Vec<u8> requires terrain.len() == ATLA
         let ss = MIP_STRIDE[level - 1]
         let dst = MIP_OFFSET[level]
         let ds = MIP_STRIDE[level]
-        for y in 0..ds / 4 {
+        for y in 0..ds / 2 {
             let a = src + y * 2 * ss
             let d = dst + y * ds
             for i in 0..ds {

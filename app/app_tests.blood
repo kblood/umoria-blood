@@ -191,3 +191,30 @@ test "demo report over eight seeds: the demo leaves town, never stalls" {
         assert free_all == 0
     }
 }
+
+test "a click on a neighbouring square of the board steps that way, at every turn" {
+    let gs = umoria_core.new_game(42, 0, 0, "Tester", .ClassicMoria, .Board, .Modern)
+    gs.screen = .Playing
+    let size = Size { w: 1280, h: 800 }
+    for turn in 0i32..4i32 {
+        gs.board_turn = turn
+        for d in 0i32..8i32 {
+            let dir = umoria_core.dir_of_compass(d)
+            let delta = umoria_core.dir_delta(dir)
+            let target = umoria_core.Coord { y: gs.player.pos.y + delta.y, x: gs.player.pos.x + delta.x }
+            let (px, py) = umoria_board.board_pixel_of(gs, size.w, size.h, target)
+            assert click_action(gs, size, size, px.to_i32(), py.to_i32(), 1) == .Move(dir)
+        }
+        // A click on the hero's own square picks up, and the wheel zooms.
+        let (hx, hy) = umoria_board.board_pixel_of(gs, size.w, size.h, gs.player.pos)
+        assert click_action(gs, size, size, hx.to_i32(), hy.to_i32(), 1) == .PickUp
+        assert click_action(gs, size, size, 700, 400, 4) == .ZoomBoard(1)
+        assert click_action(gs, size, size, 700, 400, 5) == .ZoomBoard(-1)
+    }
+}
+
+test "the tile view still clicks as before" {
+    let gs = umoria_core.new_game(42, 0, 0, "Tester", .ClassicMoria, .Tiles2D, .ArrowsNumpad)
+    gs.screen = .Playing
+    assert click_action(gs, Size { w: 960, h: 600 }, Size { w: 960, h: 600 }, 0, 0, 4) == .NoOp
+}

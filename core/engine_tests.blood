@@ -125,6 +125,7 @@ test "moves cost a turn; turning and settings do not" {
 
     assert step(mut gs, .CycleRenderMode) && gs.render_mode == .Tiles2D
     assert step(mut gs, .CycleRenderMode) && gs.render_mode == .FirstPerson3D
+    assert step(mut gs, .CycleRenderMode) && gs.render_mode == .Board
     assert step(mut gs, .CycleRenderMode) && gs.render_mode == .Ascii
     assert step(mut gs, .ShowInventory) && gs.screen == .Inventory
     assert step(mut gs, .SetRenderMode(.FirstPerson3D)) && gs.render_mode == .FirstPerson3D
@@ -419,4 +420,22 @@ test "long random play keeps the world consistent" {
         }
         assert deserialize_save(serialize_save(gs)).is_some()
     }
+}
+
+test "the board camera turns in quarter steps and zooms within its range" {
+    let gs = umoria_core.GameState.new(1)
+    assert gs.board_turn == 0 && gs.board_zoom == 2
+    assert step(mut gs, .TurnBoard(-1)) && gs.board_turn == 3
+    assert step(mut gs, .TurnBoard(1)) && gs.board_turn == 0
+    assert step(mut gs, .TurnBoard(5)) && gs.board_turn == 1
+    assert step(mut gs, .ZoomBoard(10)) && gs.board_zoom == BOARD_ZOOM_MAX
+    assert step(mut gs, .ZoomBoard(-20)) && gs.board_zoom == 0
+}
+
+test "the board view and its camera come back from a save" {
+    let gs = new_game(77, 2, 1, "Bilbo", .ClassicMoria, .Board, .Modern)
+    gs.board_turn = 3
+    gs.board_zoom = 4
+    let back = deserialize_save(serialize_save(gs)) ?? gs
+    assert back.render_mode == .Board && back.board_turn == 3 && back.board_zoom == 4
 }

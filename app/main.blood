@@ -187,12 +187,14 @@ priv fn read_atlas(dir: str, name: str) -> Vec<u8> needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => [] }
 }
 
-/// The frame for the current view, with a DEMO badge while the demo plays.
-fn draw(gs: umoria_core.GameState, art: Art, size: Size, demo: bool) -> Vec<u8> {
+/// The frame for the current view, with a DEMO badge while the demo plays. `hover` is the square
+/// under the pointer, for the board view.
+fn draw(gs: umoria_core.GameState, art: Art, size: Size, demo: bool, hover: Option<umoria_core.Coord>) -> Vec<u8> {
     let rgba = match gs.render_mode {
         .Ascii => draw_ascii(gs, size)
         .Tiles2D => umoria_2d.render_2d_frame(gs, art.tiles, size.w, size.h)
         .FirstPerson3D => umoria_3d.render_3d_frame(gs, art.solid, size.w, size.h)
+        .Board => umoria_board.render_board_frame(gs, art.tiles, size.w, size.h, hover)
     }
     if demo { umoria_ascii.stamp_banner(mut rgba, size.w, size.h, "DEMO") }
     rgba
@@ -211,10 +213,13 @@ priv fn run_window(mut gs: umoria_core.GameState, win: umoria_window.HostWindow,
     let dirty = true
     let auto = umoria_core.Autoplay.new()
     let pace = std.time.Timer.start()
+    // Where the pointer is, in window pixels: the board shows the square under it.
+    let pointer: Option<(i32, i32)> = .None
     while !gs.quit_requested {
         if dirty {
             let frame = frame_size(window)
-            let _ = win.present_rgba(draw(gs, art, frame, auto.is_on()), frame.w, frame.h)
+            let hover = hover_at(gs, frame, window, pointer)
+            let _ = win.present_rgba(draw(gs, art, frame, auto.is_on(), hover), frame.w, frame.h)
             dirty = false
         }
         let idle = true
@@ -229,8 +234,15 @@ priv fn run_window(mut gs: umoria_core.GameState, win: umoria_window.HostWindow,
                     }
                 }
                 .Mouse { x, y, button } => {
+                    pointer = .Some((x, y))
                     let action = click_action(gs, frame_size(window), window, x, y, button)
                     if perform(mut gs, mut auto, .Play(action), cli.save) { dirty = true }
+                }
+                .Motion { x, y } => {
+                    // Only a change of square needs a new frame.
+                    let before = hover_at(gs, frame_size(window), window, pointer)
+                    pointer = .Some((x, y))
+                    if hover_at(gs, frame_size(window), window, pointer) != before { dirty = true }
                 }
                 .Resize { w, h } => {
                     window = Size { w, h }
@@ -248,6 +260,18 @@ priv fn run_window(mut gs: umoria_core.GameState, win: umoria_window.HostWindow,
             idle = false
         }
         if idle { win.sleep_ms(16) }
+    }
+}
+
+/// The square under a window pixel in the board view, and none in the other views.
+fn hover_at(gs: umoria_core.GameState, frame: Size, window: Size, pointer: Option<(i32, i32)>) -> Option<umoria_core.Coord> {
+    if gs.render_mode != .Board { return .None }
+    match pointer {
+        .Some((x, y)) => {
+            let (px, py) = frame_point(frame, window, x, y)
+            umoria_board.board_tile_at(gs, frame.w, frame.h, px, py)
+        }
+        .None => .None
     }
 }
 
@@ -356,7 +380,7 @@ priv fn print(s: str) needs { std.sys.Stdio } fails { Failed } {
 priv fn write_screenshot(gs: umoria_core.GameState, cli: Cli, path: str)
     needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let size = Size { w: cli.width, h: cli.height }
-    let rgba = if gs.render_mode == .Ascii { draw_ascii(gs, size) } else { draw(gs, load_art(cli.assets), size, false) }
+    let rgba = if gs.render_mode == .Ascii { draw_ascii(gs, size) } else { draw(gs, load_art(cli.assets), size, false, .None) }
     make_parent(path)?
     if !umoria_window.save_png(path, rgba, size.w, size.h) { fail Failed { msg: "cannot write $path" } }
     print("$path\n")?
