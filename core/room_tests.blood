@@ -134,6 +134,16 @@ test "the developer room carves a lit room and places skeletons and kobolds in i
     assert skeletons >= 1
 }
 
+test "the developer room's creatures are all awake, and the hero is sturdy" {
+    let gs = et_arena(0)
+    let placed = room_dev_setup(mut gs)
+    assert placed >= 4
+    for m in gs.monsters {
+        if m.alive && m.lit { assert m.sleep_count == 0 }
+    }
+    assert gs.player.max_hp > 150 && gs.player.hp == gs.player.max_hp
+}
+
 test "the developer room does nothing off the map" {
     let gs = et_arena(0)
     gs.screen = .Title

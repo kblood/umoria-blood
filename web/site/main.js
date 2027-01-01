@@ -290,6 +290,13 @@ function roomShown() {
   return document.body.classList.contains('room-on');
 }
 
+// The clock waits while the 3D room is still loading, so that nothing acts before the room can show
+// it: the room's code and the hero's model, and any creature's model that has come into view. Until
+// it is ready the page passes no real-time ticks and no auto or walk steps in real time.
+function clockHeld() {
+  return mode === 'room' && !roomFailed && (!room || !room.ready());
+}
+
 // Loads the 3D room the first time it is asked for: its code, three.js and the models, which then
 // load when a creature needs them. Until then the 2D map stays on screen.
 function loadRoom() {
@@ -1014,7 +1021,9 @@ function loop(now) {
   const dt = clockAt ? now - clockAt : 0;
   clockAt = now;
   if (game && !dead && !document.hidden) {
-    if (realtimeOn()) {
+    // In real time nothing acts while the 3D room is still loading, not even the hero (see clockHeld).
+    const held = realtimeOn() && clockHeld();
+    if (realtimeOn() && !held) {
       owed = Math.min(owed + dt, CLOCK_CAP_MS);
       const ms = Number(wasm.umoria_realtime_ms(game));
       let ticked = 0;
@@ -1033,7 +1042,7 @@ function loop(now) {
       owed = 0;
     }
     // Auto mode acts on its own pace in turn-based play, and as fast as the clock allows in real time.
-    if (autoOn() && (realtimeOn() || now - autoAt >= AUTO_MS)) {
+    if (autoOn() && !held && (realtimeOn() || now - autoAt >= AUTO_MS)) {
       autoAt = now;
       const flags = guard(() => wasm.umoria_auto_tick(game)) || 0;
       handle(flags);
@@ -1042,7 +1051,7 @@ function loop(now) {
       autoAt = now;
     }
     // A walk started by a tap goes one step at a time, and any input stops it.
-    if (walkingOn() && (realtimeOn() || now - walkAt >= WALK_MS)) {
+    if (walkingOn() && !held && (realtimeOn() || now - walkAt >= WALK_MS)) {
       walkAt = now;
       const flags = guard(() => wasm.umoria_walk_tick(game)) || 0;
       handle(flags);

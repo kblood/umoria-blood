@@ -23,6 +23,8 @@ struct Session {
     /// Click-to-attack: the monster (its slot) being pursued. In real time it is followed until it
     /// dies, the player does something else, or it is danger; in turn mode it is one action.
     chase: Option<u64>
+    /// The 3D room runs in real time. This is the clock the player had before it, put back on leaving.
+    room_clock: umoria_core.TimeMode
 }
 
 priv const DIRTY: u32 = 1
@@ -36,7 +38,7 @@ pub fn web_new(seed: u32, terrain: [u8], entities: [u8], items: [u8]) -> u64 {
     let i = copy_of(items)
     let solid = umoria_3d.Atlas3D { terrain: t.clone(), entities: e.clone(), items: i.clone() }
     let tiles = umoria_2d.atlas_from_raw(move t, move e, move i)
-    let s = Session { gs: fresh(seed), tiles, solid, seed, auto: umoria_core.Autoplay.new(), pointer: .None, pointer_w: 0, pointer_h: 0, walk: .None, walk_hp: 0, walk_seen: 0, chase: .None }
+    let s = Session { gs: fresh(seed), tiles, solid, seed, auto: umoria_core.Autoplay.new(), pointer: .None, pointer_w: 0, pointer_h: 0, walk: .None, walk_hp: 0, walk_seen: 0, chase: .None, room_clock: .TurnBased }
     match std.hot.try_box_new(move s) {
         .Ok(h) => h
         .Err(_) => 0
@@ -61,6 +63,8 @@ pub fn web_load(h: u64, text: [u8]) -> bool {
     let done = std.hot.try_with_box_mut(h, |mut s: Session| {
         s.gs = gs.clone()
         s.auto = umoria_core.Autoplay.new()
+        // A saved game keeps its clock, but not the clock before its room, which is not saved.
+        s.room_clock = .TurnBased
     })
     done is .Some(_)
 }
@@ -155,7 +159,34 @@ priv fn interrupt(mut s: Session) -> bool {
     true
 }
 
+/// Carries out an action, and moves the clock with the 3D room: entering the room turns real time on,
+/// and leaving it puts back the clock the player had. Every input reaches the game through here.
 priv fn apply(mut s: Session, action: umoria_core.Action) -> u32 {
+    let was_room = s.gs.render_mode == .Room3D
+    let bits = carry_out(mut s, action)
+    room_clock(mut s, was_room)
+    bits
+}
+
+/// Moves the clock when the view has just entered or left the 3D room (`was_room` is the old view).
+priv fn room_clock(mut s: Session, was_room: bool) {
+    let is_room = s.gs.render_mode == .Room3D
+    if is_room && !was_room {
+        s.room_clock = s.gs.time_mode
+        set_clock(mut s, .RealTime)
+    } else if was_room && !is_room {
+        set_clock(mut s, s.room_clock)
+    }
+}
+
+/// Sets the clock without a message, as the F8 key does. Changing it ends any run or rest, as F8 does.
+priv fn set_clock(mut s: Session, clock: umoria_core.TimeMode) {
+    if s.gs.time_mode == clock { return }
+    s.gs.time_mode = clock
+    umoria_core.rt_reset(mut s.gs)
+}
+
+priv fn carry_out(mut s: Session, action: umoria_core.Action) -> u32 {
     if action is .Save {
         umoria_core.add_message(mut s.gs, "Game saved in this browser.")
         return DIRTY | SAVE
@@ -170,6 +201,7 @@ priv fn apply(mut s: Session, action: umoria_core.Action) -> u32 {
         // A page cannot close itself; quitting goes back to the title with a new town.
         s.seed = s.seed.wrapping_add(1)
         s.gs = fresh(s.seed)
+        s.room_clock = .TurnBased
         return DIRTY
     }
     if changed { DIRTY } else { 0 }
@@ -567,7 +599,11 @@ pub fn web_room_click(h: u64, y: i32, x: i32, button: u32) -> u32 {
 pub fn web_dev_room(h: u64) -> u64 {
     std.hot.try_with_box_mut(h, |mut s: Session| {
         let placed = umoria_core.room_dev_setup(mut s.gs)
-        if placed > 0 { s.gs.render_mode = .Room3D }
+        if placed > 0 {
+            let was_room = s.gs.render_mode == .Room3D
+            s.gs.render_mode = .Room3D
+            room_clock(mut s, was_room)
+        }
         placed
     }) ?? 0
 }

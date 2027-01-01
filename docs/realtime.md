@@ -36,6 +36,9 @@ turn-based: it has no clock, so F8 there only says so.
 - **Window** (`app/main.blood`, `run_window`): the same accumulator, driven by the window loop.
   It keeps its own timer, so the clock does not depend on the frame rate.
 - **Terminal**: none. Real time is refused there with a message.
+- **3D room** (`docs/threejs-view.md`): opening the room turns real time on, and leaving it puts back
+  the clock the player had before. F8 can still turn it off inside the room. The page holds ticks,
+  auto and walk steps while the room's models are loading, so no turn passes before the player can act.
 
 ## Indicator
 

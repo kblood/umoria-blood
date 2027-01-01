@@ -28,7 +28,12 @@ class Design:
     tail: float = 1.0
     claws: bool = True
     clothes: bool = True
+    tunic: bool = False
+    boots: str = ""
+    hair: str = ""
     weapon: bool = True
+    sword: bool = False
+    swing: float = 1.0
     skin: str = "a55238"
     underside: str = "e8a869"
     ear_color: str = "6a302f"
@@ -202,6 +207,10 @@ def build(d):
             gear.ellipsoid(hp(.049,-.402,-.073),(.023*h,.022*h,.012*h), 8, ("skull","shadow"))
             gear.ellipsoid(hp(.104,-.30,-.151),(.022*h,.024*h,.025*h), 7, ("skull","horn"))
 
+    if d.hair:
+        # A cap of hair over the crown and back of the skull, clear of the eyes and brow.
+        gear.ellipsoid((0,head_y+.05*h,head_z+.09*h),(.233*h,.22*h,.16*h),10,("skull","hair"))
+
     if d.tail:
         tip = d.tail
         tail_points = [(0,.106,waist-.067),(0,.247,waist-.12),
@@ -251,11 +260,20 @@ def build(d):
             weapon.rings([grip+Vector((0,.14,0)),grip+Vector((0,.10,0)),
                          grip+Vector((0,-.16,0))],[(.037,.036),(.028,.031),(.027,.031)],
                          8,("handR","leather"))
-            weapon.rings([grip+Vector((0,-.129,0)),grip+Vector((0,-.166,0)),
-                         grip+Vector((0,-.211,.002)),grip+Vector((0,-.316,.012)),
-                         grip+Vector((0,-.451,.037)),grip+Vector((0,-.519,.094))],
-                         [(.021,.031),(.027,.059),(.022,.052),(.019,.084),(.014,.064),(.003,.004)],
-                         4,("handR","blade"))
+            if d.sword:
+                # A straight sword: a cross-guard across the grip, then a long, narrow blade.
+                weapon.ellipsoid(grip+Vector((0,-.135,0)),(.115,.024,.03),8,("handR","blade"))
+                weapon.rings([grip+Vector((0,-.129,0)),grip+Vector((0,-.20,0)),
+                             grip+Vector((0,-.36,0)),grip+Vector((0,-.56,0)),
+                             grip+Vector((0,-.70,0)),grip+Vector((0,-.80,0))],
+                             [(.016,.028),(.02,.036),(.018,.034),(.014,.026),(.009,.016),(.002,.003)],
+                             4,("handR","blade"))
+            else:
+                weapon.rings([grip+Vector((0,-.129,0)),grip+Vector((0,-.166,0)),
+                             grip+Vector((0,-.211,.002)),grip+Vector((0,-.316,.012)),
+                             grip+Vector((0,-.451,.037)),grip+Vector((0,-.519,.094))],
+                             [(.021,.031),(.027,.059),(.022,.052),(.019,.084),(.014,.064),(.003,.004)],
+                             4,("handR","blade"))
 
     body = skin.mesh("Continuous body")
     activate(body)
@@ -318,7 +336,8 @@ def build(d):
     bind(body, rig, (weights(vertex.co) for vertex in body.data.vertices))
     palette = {key: linear(getattr(d,key)) for key in
                ("skin","underside","ear_color","cloth","leather","horn","blade","iris")}
-    palette.update(shadow=linear("2a201f"),gold=palette["iris"])
+    palette.update(shadow=linear("2a201f"),gold=palette["iris"],boots=linear(d.boots or "2a201f"),
+                   hair=linear(d.hair or "2a201f"))
     matte = material("Dyed surfaces", 0)
     metal = material("Blade and grip", .32)
 
@@ -349,13 +368,24 @@ def build(d):
                 dorsal = fade(y,.29,.43)*fade(normal.z,.15,.65)
                 bars = fade(sin((y+.20*x)*48),.03,.86)
                 color = mix(color,palette["ear_color"],dorsal*bars*.62)
+        worn = 0
         if d.clothes:
             hem = waist-.166+.074*min(1,abs(x)/(.22*w))+.024*(x > 0)
-            cloth_mask = fade(z,hem-.021,hem+.023)*(1-fade(z,waist+.073,waist+.102))
-            cloth_mask *= (1-fade(y,.164*k,.227*k))*(1-fade(abs(x),.254*w*k,.324*w*k))
-            color = mix(color,palette["cloth"],cloth_mask)
+            worn = fade(z,hem-.021,hem+.023)*(1-fade(z,waist+.073,waist+.102))
+            worn *= (1-fade(y,.164*k,.227*k))*(1-fade(abs(x),.254*w*k,.324*w*k))
+            color = mix(color,palette["cloth"],worn)
+        if d.tunic:
+            # A tunic covers the chest up to the shoulders. The arms stay bare.
+            bodice = fade(z,waist+.05,waist+.09)*(1-fade(z,shoulder_z-.07,shoulder_z-.03))
+            bodice *= 1-fade(abs(x),.17*w,.2*w)
+            color = mix(color,palette["cloth"],bodice)
+            worn = max(worn,bodice)
+        if d.clothes or d.tunic:
             belt = fade(z,waist+.008,waist+.029)*(1-fade(z,waist+.057,waist+.083))
-            color = mix(color,palette["leather"],belt*cloth_mask)
+            color = mix(color,palette["leather"],belt*worn)
+        if d.boots:
+            # Boots cover the feet and the shins up to just above the ankle.
+            color = mix(color,palette["boots"],1-fade(z,.235,.285))
         return color
 
     body.data.update()
@@ -385,7 +415,7 @@ def build(d):
         bind(obj, rig, (by_vertex[i] for i in range(len(obj.data.vertices))))
 
     attach(gear,"Eyes, teeth and talons",matte)
-    attach(weapon,"Flaked bronze knife",metal)
+    attach(weapon,"Weapon",metal)
     return rig, head_z+.31*h
 
 
@@ -394,7 +424,7 @@ def animate(rig, d):
     scene = bpy.context.scene
     scene.render.fps = 24
     scene.frame_start = 0
-    for clip,length in [("idle",64),("walk",24),("attack",32)]:
+    for clip,length in [("idle",64),("walk",24),("attack",32),("hit",12),("death",36)]:
         action = bpy.data.actions.new(clip)
         action.use_fake_user = True
         rig.animation_data.action = action
@@ -423,6 +453,8 @@ def animate(rig, d):
                         u += (next_u-u)*q
                         f += (next_f-f)*q
                         break
+                # The swing is scaled by `swing`: the wind-up and follow-through go further.
+                u, f = u*d.swing, f*d.swing
                 location = (-.037*u+.046*f,.035*u-.07*f,-.025*u-.025*f)
                 pose.update(chest=(2-12*u+16*f,6*u-5*f,-3+27*u-29*f),
                             skull=(-2+8*u-11*f,0,3-19*u+21*f),
@@ -434,6 +466,18 @@ def animate(rig, d):
                     pose["thigh"+side] = (-12*u-12*f,0,0)
                     pose["shin"+side] = (22*u+22*f,0,0)
                     pose["foot"+side] = (-10*u-10*f,0,0)
+            if clip == "hit":
+                # A flinch: the chest and head snap back and the arms fly out, then the body settles.
+                k = sin(pi*frame/length)
+                location = (0,.05*k,0)
+                pose.update(chest=(-11*k,0,0),skull=(-16*k,0,0),armR=(-8+34*k,4,0),armL=(5+26*k,-4,0))
+            if clip == "death":
+                # The body falls backwards: the hips tip over and the back settles on the floor.
+                s = min(1,max(0,(frame/length-.1)/.6))
+                f = s*s*(3-2*s)
+                location = (0,0,-.57*f)
+                pose.update(hips=(-88*f,0,0),chest=(-4*f,0,0),skull=(-8*f,0,0),
+                            armR=(-8-40*f,4,20*f),armL=(5-30*f,-4,-20*f))
             for joint in rig.pose.bones:
                 joint.rotation_mode = "XYZ"
                 joint.rotation_euler = tuple(map(radians,pose.get(joint.name,(0,0,0))))

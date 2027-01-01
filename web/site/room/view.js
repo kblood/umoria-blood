@@ -14,7 +14,9 @@ const WALL_H = 1.25;
 // Remembered tiles and creatures out of the light are drawn at this brightness.
 const DIM = 0.42;
 // The model's height in tiles, by kind. Each GLB is scaled to it, whatever its own size.
-const HEIGHT = { skeleton: 1.75, kobold: 1.15 };
+const HEIGHT = { skeleton: 1.75, kobold: 1.15, hero: 1.8 };
+// Each kind's clip when its model has none of its own, in seconds.
+const CLIP_FALLBACK_S = { attack: 1.33, hit: 0.5, death: 1.5 };
 // Creature names that use a model. Everything else is a placeholder.
 const MODEL_OF = (name) => {
   if (/^Skeleton /.test(name)) return 'skeleton';
@@ -28,7 +30,6 @@ const TAP_MS = 450;
 const TAP_PX = 7;
 const SLIDE_MAX_MS = 520;
 const SLIDE_TURN_MS = 190;
-const ATTACK_FALLBACK_S = 1.33;
 
 const COLOR = {
   floor: 0x7a7060, rubble: 0x8c7c62, wall: 0x8e877b, wallTop: 0xa59e91, mineral: 0xa4835a,
@@ -40,6 +41,43 @@ const TVAL_HUE = (tval) => (tval * 67) % 360;
 
 function hueColor(hue, light) {
   return new Color().setHSL(hue / 360, 0.55, light);
+}
+
+// What the view keeps about a creature or the hero: where it stands, where it is going, what clip it
+// plays and for how long, and whether it is still loading its model.
+function newActor(uid, kind, name, root) {
+  return { uid, kind, name, root, cell: null, body: null, mixer: null, actions: {}, current: null,
+    clipSeconds: {}, from: null, to: null, slide: 0, slideMs: SLIDE_TURN_MS, sliding: false,
+    want: 0, attackS: 0, hitS: 0, flash: 0, dying: 0, downed: false, loading: false, bob: Math.random() * 6 };
+}
+
+// The blue ring on the floor under the hero, which stays when the model replaces the placeholder.
+function groundRing(color) {
+  const flat = new Mesh(new RingGeometry(0.32, 0.42, 24), new MeshLambertMaterial({ color, side: DoubleSide }));
+  flat.rotation.x = -Math.PI / 2;
+  flat.position.y = 0.02;
+  return flat;
+}
+
+// What an actor is doing, for the page's checks.
+function describe(a) {
+  const clip = a.current ? [...Object.entries(a.actions)].find(([, act]) => act === a.current)?.[0] : null;
+  return { uid: a.uid, name: a.name, kind: a.kind, cell: a.cell, action: clip ?? null,
+    sliding: !!a.sliding, attacking: a.attackS > 0, hit: a.hitS > 0, downed: !!a.downed, dying: !!a.dying,
+    model: !!a.mixer, facing: a.root.rotation.y };
+}
+
+// The clip's length in seconds, from the model, or the fallback for its name.
+function clipSeconds(actor, name) {
+  return actor.clipSeconds[name] ?? CLIP_FALLBACK_S[name] ?? 0.5;
+}
+
+// The name of the clip an actor plays now, from what it is doing: dying, attacking, hit, walking or idle.
+function pickAction(actor) {
+  if (actor.downed) return 'death';
+  if (actor.attackS > 0) return 'attack';
+  if (actor.hitS > 0) return 'hit';
+  return actor.sliding ? 'walk' : 'idle';
 }
 
 // Reads the snapshot: lines with tabs, as `room_snapshot` in core/room.blood writes them.
@@ -86,7 +124,7 @@ function labelSprite(text, color) {
   const texture = new CanvasTexture(canvas);
   texture.colorSpace = SRGBColorSpace;
   const sprite = new Sprite(new SpriteMaterial({ map: texture, depthTest: false, transparent: true }));
-  sprite.scale.set(2.0, 0.25, 1);
+  sprite.scale.set(1.3, 0.1625, 1);
   sprite.renderOrder = 10;
   return sprite;
 }
@@ -111,15 +149,19 @@ export async function createRoom(canvas, host) {
   world.add(itemGroup);
   const actors = new Map();
   const models = new Map();
+  // The hero is an actor, like the creatures. Its placeholder stands until its model has loaded.
   const heroRoot = new Group();
-  heroRoot.add(placeholderBody(COLOR.hero, COLOR.heroRing, true));
-  heroRoot.add(labelAt(labelSprite('You', '#8ee6ff'), 1.75));
+  const hero = newActor(0, 'hero', 'You', heroRoot);
+  hero.body = placeholderBody(COLOR.hero, COLOR.heroRing, true);
+  heroRoot.userData.actor = hero;
+  heroRoot.add(hero.body);
+  heroRoot.add(labelAt(labelSprite('You', '#8ee6ff'), HEIGHT.hero + 0.35));
   world.add(heroRoot);
-  let heroCell = null;
-  let heroFrom = null;
-  let heroTo = null;
-  let heroSlide = 0;
-  let heroSlideMs = SLIDE_TURN_MS;
+  hero.loading = true;
+  loadModel('hero')
+    .then((gltf) => attachModel(hero, gltf))
+    .catch((error) => console.error('3D room: hero model', error))
+    .finally(() => { hero.loading = false; });
   let mapKey = '';
   let mapSize = { h: 0, w: 0 };
   let cells = null;
@@ -129,7 +171,7 @@ export async function createRoom(canvas, host) {
   let sized = { w: 0, h: 0 };
   let raf = 0;
   let last = 0;
-  let orbit = { azimuth: 0.7, elevation: 0.95, distance: 12 };
+  let orbit = { azimuth: 0.7, elevation: 0.82, distance: 7.5 };
   const focus = new Vector3();
   const frames = [];
   // The time spent drawing each frame, as opposed to the gap between frames.
@@ -171,50 +213,51 @@ export async function createRoom(canvas, host) {
   function makeActor(uid, cell, name) {
     const kind = MODEL_OF(name);
     const root = new Group();
-    root.userData.actor = null;
-    const actor = { uid, kind, name, cell: { ...cell }, root, body: null, mixer: null,
-      actions: {}, current: null, from: null, to: null, slide: 0, slideMs: SLIDE_TURN_MS,
-      facing: 0, want: 0, attackS: 0, flash: 0, dying: 0, bob: Math.random() * 6 };
+    const actor = newActor(uid, kind, name, root);
+    actor.cell = { ...cell };
     root.userData.actor = actor;
     root.position.set(cell.x + 0.5, 0, cell.y + 0.5);
     // Each kind of creature gets its own colour for its stand-in, from its name.
     let hash = 0;
     for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) % 997;
     const hue = hash % 360;
-    const ring = placeholderBody(hueColor(hue, 0.58).getHex(), COLOR.foeRing, false);
-    if (!kind) {
-      actor.body = ring;
-      root.add(ring);
-    } else {
-      // The placeholder stands in until the model has loaded.
-      actor.body = ring;
-      root.add(ring);
+    // The placeholder stands in until the model has loaded.
+    actor.body = placeholderBody(hueColor(hue, 0.58).getHex(), COLOR.foeRing, false);
+    root.add(actor.body);
+    if (kind) {
+      actor.loading = true;
       loadModel(kind).then((gltf) => {
         if (!actors.has(uid) || actor.kind !== kind) return;
-        root.remove(ring);
-        const scene3 = SkeletonUtils.clone(gltf.scene);
-        scene3.updateMatrixWorld(true);
-        const box = new Box3().setFromObject(scene3);
-        const height = box.max.y - box.min.y;
-        const s = HEIGHT[kind] / Math.max(height, 1e-6);
-        scene3.scale.setScalar(s);
-        scene3.position.y = -box.min.y * s;
-        scene3.traverse((o) => {
-          if (o.isMesh) o.material = Array.isArray(o.material) ? o.material.map((m) => m.clone()) : o.material.clone();
-        });
-        actor.body = scene3;
-        root.add(scene3);
-        actor.mixer = new AnimationMixer(scene3);
-        for (const clip of gltf.animations) actor.actions[clip.name] = actor.mixer.clipAction(clip, scene3);
-        actor.clipSeconds = { attack: gltf.animations.find((c) => c.name === 'attack')?.duration ?? ATTACK_FALLBACK_S };
-        playAction(actor, actor.attackS > 0 ? 'attack' : 'idle', false);
+        attachModel(actor, gltf);
       }).catch((error) => {
         console.error(`3D room: ${kind} model`, error);
-      });
+      }).finally(() => { actor.loading = false; });
     }
     root.add(labelAt(labelSprite(name, '#ffd0c8'), kind ? HEIGHT[kind] + 0.35 : 1.75));
     world.add(root);
     return actor;
+  }
+
+  // Puts a loaded model in place of the actor's stand-in, scaled to its height in tiles. The hero
+  // keeps a blue ring on the floor under the model.
+  function attachModel(actor, gltf) {
+    const model = SkeletonUtils.clone(gltf.scene);
+    model.updateMatrixWorld(true);
+    const box = new Box3().setFromObject(model);
+    const s = HEIGHT[actor.kind] / Math.max(box.max.y - box.min.y, 1e-6);
+    model.scale.setScalar(s);
+    model.position.y = -box.min.y * s;
+    model.traverse((o) => {
+      if (o.isMesh) o.material = Array.isArray(o.material) ? o.material.map((m) => m.clone()) : o.material.clone();
+    });
+    actor.root.remove(actor.body);
+    if (actor.kind === 'hero') actor.root.add(groundRing(COLOR.heroRing));
+    actor.body = model;
+    actor.root.add(model);
+    actor.mixer = new AnimationMixer(model);
+    for (const clip of gltf.animations) actor.actions[clip.name] = actor.mixer.clipAction(clip, model);
+    actor.clipSeconds = Object.fromEntries(gltf.animations.map((c) => [c.name, c.duration]));
+    playAction(actor, 'idle', false);
   }
 
   function loadModel(kind) {
@@ -224,13 +267,14 @@ export async function createRoom(canvas, host) {
     return models.get(kind);
   }
 
+  // Attack, hit and death play once and hold their last pose.
   function playAction(actor, name, restart) {
     const action = actor.actions[name];
     if (!action) return;
     if (actor.current === action && !restart) return;
     const prev = actor.current;
     action.reset();
-    if (name === 'attack') {
+    if (name === 'attack' || name === 'hit' || name === 'death') {
       action.setLoop(LoopOnce, 1);
       action.clampWhenFinished = true;
     }
@@ -354,6 +398,7 @@ export async function createRoom(canvas, host) {
       for (const a of actors.values()) world.remove(a.root);
       actors.clear();
       lastSeq = 0;
+      Object.assign(hero, { cell: null, sliding: false, downed: false, attackS: 0, hitS: 0, flash: 0 });
     }
     const key = snap.rows.join('\n') + '\n' + snap.lit.join('\n');
     if (key !== mapKey || snap.h !== mapSize.h || snap.w !== mapSize.w) {
@@ -392,33 +437,40 @@ export async function createRoom(canvas, host) {
       }
     }
     if (snap.hero) {
-      if (!heroCell || heroCell.y !== snap.hero.y || heroCell.x !== snap.hero.x) {
-        if (heroCell) {
-          heroFrom = { x: heroRoot.position.x, z: heroRoot.position.z };
-          heroTo = { x: snap.hero.x + 0.5, z: snap.hero.y + 0.5 };
-          heroRoot.rotation.y = Math.atan2(heroTo.x - heroFrom.x, heroTo.z - heroFrom.z);
-          heroSlide = 0;
-          heroSlideMs = snap.realtime ? Math.min(SLIDE_MAX_MS, snap.tickMs * 0.85) : SLIDE_TURN_MS;
-        } else {
-          heroRoot.position.set(snap.hero.x + 0.5, 0, snap.hero.y + 0.5);
-        }
-        heroCell = { y: snap.hero.y, x: snap.hero.x };
+      const h = snap.hero;
+      if (!hero.cell) {
+        heroRoot.position.set(h.x + 0.5, 0, h.y + 0.5);
+        hero.cell = { y: h.y, x: h.x };
+      } else if (hero.cell.y !== h.y || hero.cell.x !== h.x) {
+        // The hero slides to the new square and turns to face the way it went.
+        hero.from = { x: heroRoot.position.x, z: heroRoot.position.z };
+        hero.to = { x: h.x + 0.5, z: h.y + 0.5 };
+        hero.slide = 0;
+        hero.sliding = true;
+        hero.slideMs = snap.realtime ? Math.min(SLIDE_MAX_MS, snap.tickMs * 0.85) : SLIDE_TURN_MS;
+        turnTo(hero, h.x - hero.cell.x, h.y - hero.cell.y);
+        hero.cell = { y: h.y, x: h.x };
       }
+      hero.downed = h.hp <= 0;
     }
+    // Events. The hero's own attacks and the blows it takes have uid 0, as the game records them.
     for (const e of snap.events) {
       if (e.seq <= lastSeq) continue;
-      const a = e.uid ? actors.get(e.uid) : null;
+      const a = e.uid === 0 ? hero : actors.get(e.uid);
       if (e.kind === 'move' && a) {
         turnTo(a, e.tx - e.fx, e.ty - e.fy);
-      } else if (e.kind === 'attack') {
-        if (a) {
-          turnTo(a, e.tx - e.fx, e.ty - e.fy);
-          a.attackS = a.clipSeconds?.attack ?? ATTACK_FALLBACK_S;
-          playAction(a, 'attack', true);
+      } else if (e.kind === 'attack' && a) {
+        // A swing, hit or miss. The attacker turns to the square it strikes.
+        turnTo(a, e.tx - e.fx, e.ty - e.fy);
+        a.attackS = clipSeconds(a, 'attack');
+        playAction(a, 'attack', true);
+      } else if (e.kind === 'hit' && a) {
+        a.flash = 0.25;
+        if (a === hero) {
+          // A flinch, unless the hero is mid-swing: the swing plays on.
+          hero.hitS = clipSeconds(hero, 'hit');
+          if (hero.attackS <= 0) playAction(hero, 'hit', true);
         }
-      } else if (e.kind === 'hit') {
-        if (a) a.flash = 0.25;
-        else if (e.uid === 0) heroFlash = 0.25;
       } else if (e.kind === 'die' && a) {
         a.dying = 1e-9;
         a.attackS = 0;
@@ -426,8 +478,6 @@ export async function createRoom(canvas, host) {
     }
     lastSeq = snap.seq;
   }
-
-  let heroFlash = 0;
 
   function turnTo(actor, dx, dz) {
     if (dx === 0 && dz === 0) return;
@@ -440,49 +490,10 @@ export async function createRoom(canvas, host) {
     if (last) frames.push(now - last);
     if (frames.length > 240) frames.splice(0, frames.length - 240);
     last = now;
-    // Creatures: slide, turn, animate, flash and fall.
-    for (const [uid, a] of actors) {
-      if (a.sliding) {
-        a.slide += dt * 1000;
-        const t = Math.min(1, a.slide / a.slideMs);
-        a.root.position.x = a.from.x + (a.to.x - a.from.x) * t;
-        a.root.position.z = a.from.z + (a.to.z - a.from.z) * t;
-        if (t >= 1) a.sliding = false;
-      }
-      a.root.rotation.y = lerpAngle(a.root.rotation.y, a.want, Math.min(1, dt * 12));
-      if (a.attackS > 0) a.attackS -= dt;
-      if (a.mixer) {
-        a.mixer.update(dt);
-        playAction(a, a.attackS > 0 ? 'attack' : (a.sliding ? 'walk' : 'idle'), false);
-      } else {
-        a.body.position.y = Math.abs(Math.sin(now / 260 + a.bob)) * 0.04 * (a.sliding ? 1 : 0);
-      }
-      if (a.flash > 0) {
-        a.flash -= dt;
-        setEmissive(a.body, a.flash > 0 ? 0.9 : 0);
-      }
-      if (a.dying) {
-        a.dying += dt;
-        const f = Math.min(1, a.dying / 0.6);
-        a.root.rotation.x = -f * Math.PI / 2;
-        a.root.position.y = -Math.max(0, a.dying - 0.9) * 0.6;
-        if (a.dying > 1.6) {
-          world.remove(a.root);
-          actors.delete(uid);
-        }
-      }
-    }
-    // The hero: slide, then follow with the camera.
-    if (heroTo) {
-      heroSlide += dt * 1000;
-      const t = Math.min(1, heroSlide / heroSlideMs);
-      heroRoot.position.x = heroFrom.x + (heroTo.x - heroFrom.x) * t;
-      heroRoot.position.z = heroFrom.z + (heroTo.z - heroFrom.z) * t;
-      if (t >= 1) heroTo = null;
-    }
-    if (heroFlash > 0) heroFlash -= dt;
-    if (heroFlash > 0) setEmissive(heroRoot, 0.7);
-    else setEmissive(heroRoot, 0);
+    // The hero, then the creatures: slide, turn, animate, flash and fall.
+    stepActor(hero, dt, now);
+    for (const a of [...actors.values()]) stepActor(a, dt, now);
+    // The hero is followed by the camera and the torch.
     const hx = heroRoot.position.x;
     const hz = heroRoot.position.z;
     torch.position.set(hx, 2.4, hz);
@@ -491,6 +502,42 @@ export async function createRoom(canvas, host) {
     focus.y = 0.9;
     placeCamera();
     renderer.render(scene, camera);
+  }
+
+  // One frame for one actor. A hero that is down holds its death pose, and a creature that has died
+  // falls over and sinks, then is removed.
+  function stepActor(a, dt, now) {
+    if (a.sliding) {
+      a.slide += dt * 1000;
+      const t = Math.min(1, a.slide / a.slideMs);
+      a.root.position.x = a.from.x + (a.to.x - a.from.x) * t;
+      a.root.position.z = a.from.z + (a.to.z - a.from.z) * t;
+      if (t >= 1) a.sliding = false;
+    }
+    a.root.rotation.y = lerpAngle(a.root.rotation.y, a.want, Math.min(1, dt * 12));
+    if (a.attackS > 0) a.attackS -= dt;
+    if (a.hitS > 0) a.hitS -= dt;
+    if (a.mixer) {
+      a.mixer.update(dt);
+      playAction(a, pickAction(a), false);
+    } else if (a.body) {
+      a.body.position.y = Math.abs(Math.sin(now / 260 + a.bob)) * 0.04 * (a.sliding ? 1 : 0);
+    }
+    if (a.flash > 0) {
+      // The hero's flash is softer, so that the hero stays readable when it is struck.
+      a.flash -= dt;
+      setEmissive(a.body ?? a.root, a.flash > 0 ? (a === hero ? 0.45 : 0.9) : 0);
+    }
+    if (a.dying) {
+      a.dying += dt;
+      const f = Math.min(1, a.dying / 0.6);
+      a.root.rotation.x = -f * Math.PI / 2;
+      a.root.position.y = -Math.max(0, a.dying - 0.9) * 0.6;
+      if (a.dying > 1.6) {
+        world.remove(a.root);
+        actors.delete(a.uid);
+      }
+    }
   }
 
   function setEmissive(root, amount) {
@@ -677,9 +724,16 @@ export async function createRoom(canvas, host) {
     },
     // What each creature in the room is doing, for the page's checks.
     debug() {
-      return [...actors.values()].map((a) => ({ uid: a.uid, name: a.name, kind: a.kind, cell: a.cell,
-        action: a.current ? [...Object.entries(a.actions)].find(([, act]) => act === a.current)?.[0] : null,
-        sliding: !!a.sliding, attacking: a.attackS > 0, dying: !!a.dying, model: !!a.mixer }));
+      return [...actors.values()].map(describe);
+    },
+    // The hero, for the page's checks: its model, the clip it plays and what it is doing.
+    hero() {
+      return describe(hero);
+    },
+    // True once the hero's model and the models of the creatures in view have loaded, or failed. The
+    // page holds the clock until then, so no creature acts while its model is still loading.
+    ready() {
+      return !hero.loading && ![...actors.values()].some((a) => a.loading && !a.dying);
     },
     // Frame times over the last frames, in milliseconds, for the page's checks.
     stats() {

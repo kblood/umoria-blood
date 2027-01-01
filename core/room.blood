@@ -8,6 +8,9 @@ namespace umoria_core
 /// Events kept for a renderer that polls less often than the game runs. Older events are dropped.
 pub const ROOM_EVENTS_KEPT: u64 = 256
 
+/// The least maximum hit points of the hero in the developer room, so that its fights last.
+pub const ROOM_DEV_HERO_HP: i32 = 200
+
 /// Records an event for the renderers. The hero's uid is 0.
 pub fn room_note(mut gs: GameState, kind: RoomEventKind, uid: u64, from: Coord, to: Coord) {
     gs.room_seq += 1
@@ -114,9 +117,9 @@ pub fn room_snapshot(gs: GameState, since: u64) -> str {
 
 /// The developer room, for the page's `?dev=room` test setup. It clears the level of its other
 /// creatures, carves a lit room of 13 by 9 round the hero, and places three skeletons and two
-/// kobolds in it. Four of them sleep, so a pursuit of one is not stopped by the others (see
-/// `pursue_stop_reason`); the kobold in the east wakes and walks up to the hero. It only changes the
-/// level in play, and the page never saves a developer game. Returns the number of creatures placed.
+/// kobolds in it, all awake. The hero gets at least `ROOM_DEV_HERO_HP` hit points, so it survives
+/// the fight. It only changes the level in play, and the page never saves a developer game. Returns
+/// the number of creatures placed.
 pub fn room_dev_setup(mut gs: GameState) -> u64 {
     if gs.screen != .Playing || gs.is_dead { return 0 }
     for i in MON_MIN_INDEX_ID..gs.monsters.len() {
@@ -143,9 +146,18 @@ pub fn room_dev_setup(mut gs: GameState) -> u64 {
             if i < gs.explored.len() { gs.explored[i] = true }
         }
     }
+    // The hero is made sturdy, so that a fight can be watched. Its maximum comes from the base hit
+    // points of each level (`cb_calc_hit_points`), which the bonuses recalculate, so those are raised
+    // and the bonuses are worked out again. A developer game is never saved.
+    for i in 0..gs.player.base_hp_levels.len() {
+        if gs.player.base_hp_levels[i] < ROOM_DEV_HERO_HP.to_u16() { gs.player.base_hp_levels[i] = ROOM_DEV_HERO_HP.to_u16() }
+    }
+    calc_player_bonuses(mut gs)
+    gs.player.hp = gs.player.max_hp
     let dys: [i32; 5] = [-2, 2, 0, -3, 0]
     let dxs: [i32; 5] = [-4, 4, -5, 4, 5]
-    // Skeleton Kobold, Skeleton Orc, Skeleton Human, then two kobolds. Only the last one is awake.
+    // Skeleton Kobold, Skeleton Orc, Skeleton Human, then two kobolds. All of them are awake, so they
+    // come at the hero and their attacks can be seen.
     let kinds: [u16; 5] = [63, 92, 124, 16, 16]
     let placed: u64 = 0
     for k in 0..kinds.len() {
@@ -153,7 +165,6 @@ pub fn room_dev_setup(mut gs: GameState) -> u64 {
         let slot = spawn_monster_at(mut gs, kinds[k], at, false)
         if slot == 0 { continue }
         placed += 1
-        if k != kinds.len() - 1 { gs.monsters[slot.to_u64()].sleep_count = 200 }
     }
     placed
 }
